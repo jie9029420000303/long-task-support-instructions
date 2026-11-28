@@ -98,6 +98,24 @@ for(const [platform,dir] of [['codex',codex],['claude',claude]]){
     }finally{await api.close();fs.rmSync(root,{recursive:true,force:true});}
   });
 
+  // 2026-11-29 工區 E: an uncertain delivery made the watcher restart every 50 seconds from 01:32 to 04:27; each restart
+  // began a new failing spell, so ten minutes never passed and no push went out. The outage counts from the send.
+  test(platform+': a watcher stuck on an uncertain delivery is reported 10 minutes after the send, across restarts',async()=>{
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'health-uncertain-')),api=await telegram();
+    Object.assign(process.env,env(root,api.url));
+    try{
+      const health=require(fresh(dir)+'/watch-health.cjs');
+      const stuck=at=>({phase:'needs_reconcile',inflight:{key:'review-progress-review-443',at},appHealth:{failingSince:minutesAgo(0.5),kind:'error',lastError:'Delivery uncertain: review-progress-review-443'}});
+      const run=codexRun(root,stuck(minutesAgo(4)));
+      assert.equal((await health.check(run)).outage,'watcher_error');assert.equal(api.messages.length,0,'four minutes after the send');
+      save(path.join(run,'daemon-state.json'),{threadTitles:{executor:'執行：開票分類',supervisor:'區分 Debug 與新功能需求'},...stuck(minutesAgo(12))});
+      await health.check(run);
+      assert.equal(api.messages.length,1,'a restart half a minute ago does not reset the outage');
+      assert.match(api.messages[0].text,/^【開發任務中止，需要開啟查看】/);
+    }finally{await api.close();fs.rmSync(root,{recursive:true,force:true});}
+  });
+
+
   test(platform+': a Claude receiver that exits after its handoff is not an outage; one gone while watching is',async()=>{
     const root=fs.mkdtempSync(path.join(os.tmpdir(),'health-claude-')),api=await telegram();
     Object.assign(process.env,env(root,api.url));

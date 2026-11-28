@@ -333,6 +333,32 @@ test('a delivery to a chat left in systemError by a failed turn is proven lost a
   }finally{await f.stop();}
 });
 
+// 2026-11-29 工區 E: an event sent at 01:32, while the App was failing, never reached the idle supervisor. No turn began
+// and none ended, so the old proof never held: the watcher restarted every 50 seconds until 04:27 and the executor's
+// 01:37 question waited behind it. An idle chat that started nothing for five minutes after the send never got it.
+test('a delivery to a chat that stayed idle with no new turn for five minutes is resent once; a fresher one waits',async()=>{
+  const lost=fixture({settings:fullAccess,mock:{supervisorIdle:true,supervisorQuietMinutes:20}}),fresh=fixture({settings:fullAccess,mock:{supervisorIdle:true,supervisorQuietMinutes:20}});
+  for(const [f,minutes] of [[lost,6],[fresh,2]]){
+    const state=read(f.statePath);
+    state.phase='needs_reconcile';state.inflight={target:f.binding.supervisorId,prompt:'Review event E1',key:'review-lost',at:minutesAgo(minutes),phase:'sent-awaiting-readback',sent:{}};
+    save(f.statePath,state);f.env.LONG_TASK_RECEIPT_RETRY_MS='20';
+    const supervisorLog=path.join(today(f.home),'rollout-t-supervisor-qa.jsonl');
+    line(supervisorLog,{timestamp:minutesAgo(30),type:'session_meta',payload:{id:'supervisor-qa',session_id:'supervisor-qa'}});
+    line(supervisorLog,{timestamp:minutesAgo(20),type:'event_msg',payload:{type:'task_complete'}});
+  }
+  lost.start();const freshChild=fresh.start(),freshExit=new Promise(resolve=>freshChild.once('exit',resolve));
+  try{
+    await until(()=>read(lost.statePath).messages.some(item=>item.key==='review-lost'));
+    assert.equal(lost.calls().length,1,'resent exactly once');
+    assert.match(lost.calls()[0].prompt,/^LONG_TASK_DELIVERY:review-lost\nReview event E1$/);
+    assert.equal(read(lost.statePath).lostDeliveries[0].key,'review-lost');
+    await freshExit;
+    assert.equal(read(fresh.statePath).phase,'needs_reconcile','two minutes idle is not yet proof the message was lost');
+    assert.equal(fresh.calls().length,0);
+  }finally{await lost.stop();await fresh.stop();}
+});
+
+
 // 2026-10-11 22:09: A's supervisor was refused on anthropic/claude-opus-5-5; the watcher restarted at 22:49 and read
 // usage from the end, so the live limit was never handled. A restart looks back; only a still-current refusal counts.
 test('a watcher restarted after a refusal still sees that limit, but not a refusal the thread already recovered from',()=>{
