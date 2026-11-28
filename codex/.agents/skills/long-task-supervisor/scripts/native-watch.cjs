@@ -42,6 +42,7 @@ const WAIT_MINUTE_MS = Number(process.env.CODEX_WAIT_MINUTE_MS) || 60000;
 // A delivery queued behind a running turn no longer holds the whole watcher (2026-11-21 review): after 10 minutes it
 // stays queued in the target's own message queue and is confirmed later, so rate limits and other events still run.
 const BUSY_LIMIT_MS = Number(process.env.LONG_TASK_BUSY_LIMIT_MS) || 10 * 60000;
+const LOST_IDLE_MS = Number(process.env.LONG_TASK_LOST_IDLE_MS) || 5 * 60000;
 const SWITCH_RESENDS = 3;
 // A quota reading younger than this counts as fresh for a switch; an older one is read again before the switch.
 const QUOTA_FRESH_MS = 60000;
@@ -318,8 +319,14 @@ async function provenLost(delivery) {
   const sentAt=Date.parse(delivery.at)/1000;
   // Any chat that is not running a turn has taken in or dropped the message; a turn that ended in an error leaves it
   // in systemError, not idle (2026-11-25 工區 E 11:59: an answer queued behind a turn Jay stopped was judged
-  // uncertain and the watcher stopped, model switching with it).
-  if (detail.thread?.status?.type==='active' || !(detail.turns||[]).some(turn=>Number(turn.completedAt)>sentAt)) return false;
+  // uncertain and the watcher stopped, model switching with it). A chat that took a message in starts a turn, so one
+  // that stayed idle with no turn begun since the send, for five minutes, never got it (2026-11-29 工區 E: an event
+  // sent at 01:32 while the App was failing never reached the idle supervisor; with no turn to finish, the watcher
+  // restarted every 50 seconds until 04:27 and the executor's 01:37 question never got through).
+  const turns=detail.turns||[];
+  const turnEnded=turns.some(turn=>Number(turn.completedAt)>sentAt);
+  const untouched=!turns.some(turn=>Number(turn.startedAt)>=sentAt) && Date.now()-Date.parse(delivery.at)>=LOST_IDLE_MS;
+  if (detail.thread?.status?.type==='active' || !(turnEnded || untouched)) return false;
   return !pace.markerIn(delivery.target,deliveryMarker(delivery.key)).found;
 }
 // A message sent while the target runs a turn waits in its queue until that turn ends; that is not an uncertain

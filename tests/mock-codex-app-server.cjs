@@ -55,7 +55,9 @@ function call(name,args) {
     const sends=data.receiptGate&&!fs.existsSync(data.receiptGate)?[]:(fs.existsSync(sentFile)?JSON.parse(fs.readFileSync(sentFile,'utf8')):[]);
     const activity=data.supervisorActivityGate && fs.existsSync(data.supervisorActivityGate);
     // supervisorIdle: the supervisor finished a turn just now and sits idle, as after a dropped queued message.
-    const latest={id:activity?'supervisor-new-turn':'supervisor-old-turn',status:'completed',completedAt:data.supervisorIdle?Math.floor(Date.now()/1000):0,
+    // supervisorQuietMinutes: the idle supervisor's last turn ended that long ago and nothing has started since.
+    const lastEnded=data.supervisorQuietMinutes?Math.floor(Date.now()/1000)-data.supervisorQuietMinutes*60:Math.floor(Date.now()/1000);
+    const latest={id:activity?'supervisor-new-turn':'supervisor-old-turn',status:'completed',startedAt:data.supervisorIdle?lastEnded-60:0,completedAt:data.supervisorIdle?lastEnded:0,
       items:[...(activity?[{type:'userMessage',id:'human-user-new',text:'Approval granted'}]:[]),{type:'agentMessage',id:activity?'supervisor-new-message':'supervisor-old-message',phase:'final_answer',text:'Supervisor status'}]};
     // supervisorCommandsGate: the supervisor's newest turn gains three finished commands and no new message, with the
     // chat not reported active (2026-11-17 zone E: work the message-only check could not see).

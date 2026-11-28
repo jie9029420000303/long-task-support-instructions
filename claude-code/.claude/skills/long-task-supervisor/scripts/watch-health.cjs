@@ -34,6 +34,9 @@ function outageOf(run,now=Date.now()){
     const lastSeen=Math.max(Date.parse(runtime.heartbeatAt)||0,Date.parse(runtime.endedAt)||0,Date.parse(runtime.startedAt)||0);
     return {...base,kind:'watcher_dead',since:lastSeen||now,detail:runtime.phase};
   }
+  // A delivery left uncertain makes the watcher exit and restart every few seconds; each restart begins a fresh failing
+  // spell, so the outage counts from the send (2026-11-29 工區 E: 01:32～04:27 restarting with no push).
+  if(state.phase==='needs_reconcile'&&state.inflight)return {...base,kind:'watcher_error',since:Date.parse(state.inflight.at)||now,detail:'Delivery uncertain: '+state.inflight.key};
   const health=state.appHealth;
   if(health?.failingSince)return {...base,kind:health.kind==='read'?'read_failing':'watcher_error',since:Date.parse(health.failingSince)||now,detail:health.lastError};
   return base;
