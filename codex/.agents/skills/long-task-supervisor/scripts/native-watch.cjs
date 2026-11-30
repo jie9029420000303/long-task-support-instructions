@@ -17,6 +17,9 @@ const executionWake = require('./execution-wake.cjs');
 const questions = require('./pending-decisions.cjs');
 const rework = require('./rework.cjs');
 const notify = require('./notify.cjs');
+const stall = require('./stall.cjs');
+const stateArchive = require('./state-archive.cjs');
+const subagentArchive = require('./subagent-archive.cjs');
 const { inspect:inspectDispatch, eventFor:dispatchEvent, markAnnounced, releaseAnnounced, stillCurrent, hold:holdDispatch } = require('./dispatch-audit.cjs');
 const { activityMarker, supervisorPollFromThread, observeActivity, due:progressDue, eventFor:progressEvent } = require('./progress-review.cjs');
 const run = path.resolve(process.argv[2] || '');
@@ -702,6 +705,7 @@ async function pendingDecision() {
     // A ruled review of the mainline's own work ends it; another one needs another note and another repeat.
     if(state.selfWorkEscalated&&event.dispatchIssueKeys?.includes(state.selfWorkEscalated.key))delete state.selfWorkEscalated;
     if(state.subagentBuildEscalated&&event.dispatchIssueKeys?.includes(state.subagentBuildEscalated.key))delete state.subagentBuildEscalated;
+    if(state.productionWriteEscalated&&event.dispatchIssueKeys?.includes(state.productionWriteEscalated.key))delete state.productionWriteEscalated;
   }
   if(event.kind==='progress_review'){
     const fresh=await waitExecutor();
@@ -850,7 +854,7 @@ async function reworkDecisions(){
   for(const alert of due.filter(item=>!asked.has(item.key)&&!(state.messages||[]).some(m=>m.key==='rework-decision-'+item.key))){
     const prompt='LONG_TASK_REWORK_DECISION：驗收條文 '+alert.criterionId+' 這一輪已 '+alert.failures+' 次不合格，研究也登記了 '+alert.studies.length+' 次，這條停止派工與送驗，其他工作照常。\n'+
       '請讀這 '+alert.failures+' 次交付、退件理由與研究結果（rework.cjs status、acceptance-history.jsonl），用 pending-decisions.cjs 在待決帳登記一題給 Jay：key '+alert.key+'、kind rework_decision，四段寫齊（情境、現況、選項含推薦、效果）。'+
-      '只走 Veda 每天 09:00、12:00、19:00 的彙整，不另外推播；Jay 在本對話在線時當場列出。Jay 裁決後，照錄他的原話用 rework.cjs resume 登記，這條才重新起算。\n'+rework.describe(alert,state.threadTitles?.supervisor);
+      '由 Veda 每天 07:00、13:00、19:00 的彙整問 Jay；整個任務停住時背景程式另外通知 Veda 背景執行序。Jay 在本對話在線時當場列出。Jay 裁決後，照錄他的原話用 rework.cjs resume 登記，這條才重新起算。\n'+rework.describe(alert,state.threadTitles?.supervisor);
     await sendAndRead(binding.supervisorId,prompt,'rework-decision-'+alert.key);
     state.cycleAlert={ok:true,key:alert.key,at:now()};checkpoint();return;
   }
@@ -898,6 +902,67 @@ async function subagentBuildNotice(){
       checkpoint();return;
     }
   }
+}
+// A database write or structure change on a production host (pace writeCommand, productionHit; Jay 2026-11-30 item 7 A),
+// by the mainline or a subagent: the production environment is only read back after a deploy, and writes are tried on
+// the test environment. The first one in a turn gets a note to the mainline; another in that same turn after the note
+// wakes the supervisor through a dispatch review. Commands from before the hosts were first read are not reported.
+function productionHosts(){try{const hosts=read(path.join(run,'production.json')).hosts;return Array.isArray(hosts)?hosts.filter(host=>typeof host==='string'&&host.trim()):[];}catch{return [];}}
+async function productionWriteNotice(){
+  if(isPaused()||state.inflight)return;
+  const hosts=productionHosts();
+  if(!hosts.length)return;
+  const since=state.productionWritesSince??=Date.now(),seen=state.productionWrites||={};
+  const sources=[{id:binding.executorId,name:'主線',main:true,writes:state.dbWrites||[]},
+    ...pace.agentRuns(binding).map(agent=>({id:agent.id,name:'子代理 '+(agent.path||agent.id),writes:agent.writes||[]}))];
+  for(const source of sources){
+    const hits=source.writes.filter(item=>Date.parse(item.at)>=since&&pace.productionHit(item.body,hosts));
+    if(!hits.length)continue;
+    const last=hits.at(-1),record=seen[source.id],host=pace.productionHit(last.body,hosts);
+    if(!record||record.turnId!==last.turnId){
+      seen[source.id]={turnId:last.turnId,noticeAt:Date.now()};checkpoint();
+      await sendAndRead(binding.executorId,'LONG_TASK_PRODUCTION_WRITE：背景程式看到'+source.name+'對正式機（'+host+'）下資料寫入或改結構的指令：'+last.command+'\n'+
+        '請立刻停手。正式環境只做部署後讀回，資料寫入、改結構與 migration 改到測試環境模擬。確定非在正式機做不可，先回報監督、等監督回覆再做。'+
+        (source.main?'':'請通知這個子代理停手。')+'這一則不叫醒監督；同一回合再下一次，背景程式會請監督處理。','production-write-'+fallback.hashId(source.id+'/'+last.turnId).slice(0,16));
+      return;
+    }
+    const again=hits.filter(item=>item.turnId===record.turnId&&Date.parse(item.at)>record.noticeAt);
+    if(again.length&&!record.escalated){
+      record.escalated=true;
+      state.productionWriteEscalated={key:'production-write-'+fallback.hashId(source.id+'/'+record.turnId),agent:source.name,turnId:record.turnId,
+        commands:again.slice(0,5).map(item=>({at:item.at,command:item.command})),at:now()};
+      checkpoint();return;
+    }
+  }
+}
+// The whole task stalled on Jay (stall.cjs): Veda's background thread hears it once, with every open question.
+async function stallNotice(){
+  let found=null;try{found=stall.check(run,binding,state,{paused:isPaused()});}catch{return;}
+  if(!found||!stall.due(state,found))return;
+  await stall.tell(run,state,found,{title:state.threadTitles?.supervisor,supervisorId:binding.supervisorId,platform:'codex',
+    sendToThread:(threadId,prompt)=>rpc('send_message_to_thread',{threadId,prompt})});
+  checkpoint();
+}
+// Finished subagents are archived by this watcher (subagent-archive.cjs idle; Jay 2026-11-30 item 6 A), at most 20 a
+// pass, every 10 minutes, and read back; the archive log is the run's archived-agents.jsonl.
+const ARCHIVE_EVERY_MS=Number(process.env.LONG_TASK_ARCHIVE_EVERY_MS)||10*60000;
+let archiveCheckAt=0;
+async function archiveIdleSubagents(){
+  if(Date.now()<archiveCheckAt||state.inflight||isPaused())return;
+  archiveCheckAt=Date.now()+ARCHIVE_EVERY_MS;
+  // A test run under the temp directory never reads the App's real state database.
+  if(notify.temporary(run)&&!process.env.LT_CODEX_STATE_DB)return;
+  let idle;try{idle=subagentArchive.idle(binding.executorId,{idleMs:ARCHIVE_EVERY_MS});}catch(error){state.subagentArchive={ok:false,error:String(error.message).slice(0,200),at:now()};return;}
+  const archived=[];
+  for(const item of idle.slice(0,20)){
+    try{await rpc('set_thread_archived',{threadId:item.threadId,archived:true});archived.push(item.threadId);}
+    catch(error){state.subagentArchive={ok:false,error:String(error.message).slice(0,200),at:now()};break;}
+  }
+  if(!archived.length)return;
+  try{const result=subagentArchive.verify({ids:archived,parent:binding.executorId,log:path.join(run,'archived-agents.jsonl')});
+    state.subagentArchive={ok:result.ok,count:archived.length,at:now()};}
+  catch(error){state.subagentArchive={ok:false,error:String(error.message).slice(0,200),at:now()};}
+  checkpoint();
 }
 // supervise.cjs amend, run while this watcher is alive, leaves Jay's authorization in amend-request.json. The watcher records
 // it at a safe point (no event waiting for a ruling, no unconfirmed delivery) under its own lock and keeps watching. The
@@ -987,7 +1052,7 @@ function probeRefusal(result,role,threadId) {
   const base={role,threadId,model:result.model,at:result.at,error};
   if(/credit_balance|insufficient_quota|billing/.test(code)&&fallback.billingAccount(result.model))return {...base,status:429,billing:true};
   if(code==='model_unavailable')return {...base,status:400,unsupported:true};
-  if(result.status===402)return {...base,status:402};
+  if(result.status===402||result.status===403&&/key limit exceeded/i.test(String(result.message||'')))return {...base,status:402};
   if(result.status===429||/rate_limit|usage_limit/.test(code))return {...base,status:429};
   return null;
 }
@@ -1001,6 +1066,7 @@ async function handleRateLimits({fresh=false}={}) {
   // thresholds (after v1.21.1 it kept the old thresholds' text until a step changed).
   const readBefore=state.claudeQuota?.at;
   if(await quota.refresh(state,Date.now(),run)||state.claudeQuota?.at!==readBefore)dirty=true;
+  if(fallback.applyOpenRouterCredit(state,state.claudeQuota?.openrouter))dirty=true;
   // The supervisor hears once when OpenCodex's plaintextV2AgentMessages is read off, and once when it is back on
   // (Jay 2026-11-28「背景程式加檢查 plaintext 設定還開著」). A shared supervisor hears it from its owner watcher only.
   const plain=state.claudeQuota?.plaintext?.enabled;
@@ -1264,6 +1330,10 @@ async function watch() {
     await reworkDecisions();
     await selfWorkNotice();
     await subagentBuildNotice();
+    await productionWriteNotice();
+    await stallNotice();
+    await archiveIdleSubagents();
+    if(stateArchive.due(state)&&stateArchive.trim(run,state))checkpoint();
     // The supervisor saw an outage warning: one short note once reads work again, so it does not act on a stale alarm.
     if (state.appHealth?.recoveryNotice && !state.inflight && !state.pending) {
       const since = state.appHealth.recoveryNotice;

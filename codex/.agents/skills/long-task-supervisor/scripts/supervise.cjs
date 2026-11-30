@@ -291,6 +291,18 @@ function freshQuote(binding, action, quote = other) {
     'compaction. Check the decision ledger and pause-history.jsonl before acting（這句不是本回合收到的話，可能是壓縮後重現的舊訊息；先查決策帳與暫停紀錄）');
 }
 // Jay's pause: the watcher keeps delivering real executor events but wakes no model for clocks or dispatch checks.
+// The production environment's hosts, as the aliases and addresses commands use (Jay 2026-11-30 item 7 A). The case's
+// environment table is text, so the watcher learns them here: the supervisor registers them from that table at the
+// opening and again when the table changes. Each call replaces the whole list.
+function production() {
+  const {binding} = load();
+  contractState.supervisorOnly(binding);
+  const hosts = [...new Set(process.argv.slice(4).map(host => host.trim()).filter(Boolean))];
+  need(hosts.length, 'Name the production hosts: supervise.cjs production RUN <alias or address>...');
+  need(hosts.every(host => /^[\w.:@-]+$/.test(host)), 'A host is one alias or address without spaces');
+  write(path.join(run, 'production.json'), {hosts, at:now()});
+  return { run, production:hosts };
+}
 function pause() {
   const {binding} = load();
   freshQuote(binding, 'Pause');
@@ -444,8 +456,9 @@ try {
     : command === 'dispatch-preflight' ? dispatchPreflight()
     : command === 'stop' ? stop()
     : command === 'pause' ? pause()
+    : command === 'production' ? production()
     : command === 'resume' ? resume()
-    : (() => { throw Error('Commands: init RUN INPUT, status RUN, brief RUN, context RUN EVENT_ID, authorization RUN, decision RUN FILE, pending RUN FILE, ask RUN, shown RUN KEY..., relocate-sources RUN FILE, attach-dispatch RUN, segments RUN FILE, efficiency RUN FILE, dispatch-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN'); })();
+    : (() => { throw Error('Commands: init RUN INPUT, production RUN HOST..., status RUN, brief RUN, context RUN EVENT_ID, authorization RUN, decision RUN FILE, pending RUN FILE, ask RUN, shown RUN KEY..., relocate-sources RUN FILE, attach-dispatch RUN, segments RUN FILE, efficiency RUN FILE, dispatch-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN'); })();
   Promise.resolve(result).then(value => console.log(JSON.stringify(value)), error => { console.error(error.message); process.exitCode = 1; });
 } catch (error) {
   console.error(error.message);

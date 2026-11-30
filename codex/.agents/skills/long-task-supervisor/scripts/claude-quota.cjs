@@ -225,6 +225,25 @@ function plaintext(){
     catch(caught){resolve({enabled:null,error:'unreadable ocx output: '+String(caught.message).slice(0,120)});}
   }));
 }
+// OpenRouter's key credit, read with the quota (Jay 2026-11-30 item 4 A): on 2026-11-30 the key's monthly limit was used
+// up ($100.12 of $100, reset 12/01 08:00) and every open-source request was refused with 403 "Key limit exceeded". The
+// key endpoint tells the remaining credit and the reset at any time, so the routes are skipped before a refusal.
+function creditOf(body){
+  const data=body?.data||body||{},budget=data.effective_budget||{};
+  const remaining=Number.isFinite(data.limit_remaining)?data.limit_remaining:Number.isFinite(budget.remaining_usd)?budget.remaining_usd:null;
+  return {remaining,limit:Number.isFinite(data.limit)?data.limit:null,resetsAt:Date.parse(budget.resets_at||'')||null,exhausted:remaining!==null&&remaining<=0};
+}
+function openrouterCredit(){
+  const fixture=process.env.LONG_TASK_OPENROUTER_KEY_FILE;
+  if(fixture){try{return Promise.resolve(creditOf(JSON.parse(fs.readFileSync(fixture,'utf8'))));}catch(error){return Promise.resolve({error:String(error.message).slice(0,200)});}}
+  if(process.env.LONG_TASK_CLAUDE_QUOTA_FILE)return Promise.resolve(null);
+  let provider;try{provider=JSON.parse(fs.readFileSync(path.join(process.env.OPENCODEX_HOME||path.join(os.homedir(),'.opencodex'),'config.json'),'utf8')).providers?.openrouter;}catch{return Promise.resolve(null);}
+  if(!provider||provider.disabled===true||!provider.apiKey)return Promise.resolve(null);
+  const base=String(provider.baseUrl||'https://openrouter.ai/api/v1').replace(/\/+$/,'');
+  return fetch(base+'/key',{headers:{authorization:'Bearer '+provider.apiKey},signal:AbortSignal.timeout(15000)})
+    .then(async response=>response.ok?creditOf(await response.json()):{error:'HTTP '+response.status})
+    .catch(error=>({error:String(error.message||error).slice(0,200)}));
+}
 // A worker of any provider under any mainline, only while the running OpenCodex says the setting is on. Unknown counts
 // as off: a task the worker cannot read stops the mainline's turn.
 function crossFamily(state){return state?.claudeQuota?.plaintext?.enabled===true;}
@@ -272,7 +291,7 @@ async function refresh(state,now=Date.now(),run=null,{force=false}={}){
   }
   // The ledger is read before OpenCodex, so a pause the other run just made shows in this reading.
   const file=stopsFile(run), ledger=loadStops(file);
-  const [reading,plain]=await Promise.all([read(),plaintext()]), data=reading.anthropic;
+  const [reading,plain,credit]=await Promise.all([read(),plaintext(),openrouterCredit()]), data=reading.anthropic;
   const actions=[];
   for(const provider of [data,reading.openai])if(provider&&!provider.error)actions.push(...await applyStops(provider,ledger,now));
   if(actions.some(action=>!action.error))saveStops(file,ledger);
@@ -283,11 +302,11 @@ async function refresh(state,now=Date.now(),run=null,{force=false}={}){
   if(failure){
     const readError={since:known?.readError?.since||now,at:now,message:String(failure)};
     if(Number.isFinite(known?.available)){
-      state.claudeQuota={...known,plaintext:plain,settings,nextReadAt:now+RETRY_MS,readError};
-      return known.plaintext?.enabled!==plain.enabled;
+      state.claudeQuota={...known,plaintext:plain,openrouter:credit,settings,nextReadAt:now+RETRY_MS,readError};
+      return known.plaintext?.enabled!==plain.enabled||known.openrouter?.exhausted!==credit?.exhausted;
     }
     state.claudeQuota={...evaluate(null,now,known),available:null,step:0,stops:[],openai:evaluateOpenAI(null,now),
-      nextReadAt:now+RETRY_MS,settings,plaintext:plain,readError:{...readError,noBaseline:true}};
+      nextReadAt:now+RETRY_MS,settings,plaintext:plain,openrouter:credit,readError:{...readError,noBaseline:true}};
     return !known||known.step!==0||known.plaintext?.enabled!==plain.enabled;
   }
   const result=evaluate(data,now,known,stoppedIds(ledger),reading.openai);
@@ -300,7 +319,9 @@ async function refresh(state,now=Date.now(),run=null,{force=false}={}){
   result.nextReadAt=nextReadAt(result,now);
   result.settings=settings;
   result.plaintext=plain;
-  const changed=!known||known.step!==result.step||known.openai?.held!==result.openai.held||known.plaintext?.enabled!==plain.enabled||actions.length>0;
+  result.openrouter=credit;
+  const changed=!known||known.step!==result.step||known.openai?.held!==result.openai.held||known.plaintext?.enabled!==plain.enabled||
+    known.openrouter?.exhausted!==credit?.exhausted||actions.length>0;
   state.claudeQuota=result;
   return changed;
 }
@@ -342,5 +363,5 @@ function describeOpenAI(quota){
   if(openai.held)return left+'：都已到停用線或只剩 '+openai.floor+'% 以下，留給你自己用，長任務改用下一順位到 '+when(openai.resetAt)+' 重置';
   return left+'：長任務照常可用'+(openai.error?'；讀取錯誤：'+openai.error:'');
 }
-module.exports={unreadableAlert,RETRY_MS,LADDER,LADDER_DELAY,FIVE_HOUR_HIGH,FIVE_HOUR_NEAR_MS,READ_EVERY_MS,OPENAI_FLOOR,weightOf,shared,evaluate,evaluateOpenAI,stepOf,floorOf,nextReadAt,read,temporary,refresh,
+module.exports={openrouterCredit,creditOf,unreadableAlert,RETRY_MS,LADDER,LADDER_DELAY,FIVE_HOUR_HIGH,FIVE_HOUR_NEAR_MS,READ_EVERY_MS,OPENAI_FLOOR,weightOf,shared,evaluate,evaluateOpenAI,stepOf,floorOf,nextReadAt,read,temporary,refresh,
   step,openaiHeld,describe,describeOpenAI,describePlaintext,plaintext,crossFamily,planStops,applyStops,stopsFile};

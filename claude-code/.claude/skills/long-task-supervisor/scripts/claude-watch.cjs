@@ -15,6 +15,8 @@ const pace=require('./pace.cjs');
 const executionWake=require('./execution-wake.cjs');
 const executionWatch=require('./execution-watch.cjs');
 const questions=require('./pending-decisions.cjs');
+const stall=require('./stall.cjs');
+const stateArchive=require('./state-archive.cjs');
 const activityCorrelation=require('./activity-correlation.cjs');
 const clockSafety=require('./clock-safety.cjs');
 const parallelTestReview=require('./parallel-test-review.cjs');
@@ -436,6 +438,14 @@ async function pushQuestions(){
   try{require('./rework.cjs').raiseAlerts(run,binding,{title:'Claude 的監督對話'});}
   catch(error){state.cycleAlert={ok:false,error:error.message,at:now()};}
 }
+// The whole task stalled on Jay (stall.cjs, Jay 2026-11-29). This watcher cannot reach a Codex chat, so the notice goes
+// to Jay's bot and says so.
+async function stallNotice(){
+  let found=null;try{found=stall.check(run,binding,state);}catch{return;}
+  if(!found||!stall.due(state,found))return;
+  await stall.tell(run,state,found,{title:'Claude 的監督對話',supervisorId:binding.supervisorId,platform:'claude'});
+  checkpoint();
+}
 async function waitChange(){
   await new Promise(resolve=>{
     let watcher;
@@ -571,7 +581,8 @@ async function watch(){
       state.lastRealEventAt=at;state.lastExecutorWorkAt=at;state.lastProgressReviewAt=at;state.unplanned={};}
     state.pausedSeen=isPaused;
     writeDashboard();
-    if(!isPaused&&!state.pending&&!state.message?.finalId)await pushQuestions();
+    if(!isPaused&&!state.pending&&!state.message?.finalId){await pushQuestions();await stallNotice();}
+    if(stateArchive.due(state)&&stateArchive.trim(run,state))checkpoint();
     // An unavailable source must not block other events. Recheck deferred reviews on the normal watcher cycle.
     if(!isPaused&&!state.pending&&!state.message?.finalId){
       const event=deferredDispatch.recheck(run,binding,state);

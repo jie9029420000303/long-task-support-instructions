@@ -14,7 +14,8 @@ const FILE='pending-decisions.json';
 // across four runs, 66 of 92 decisions took the recommendation and 13 more chose the option that asked less of him.
 const KINDS={defer_scope:'推薦延後、不做或少做',restrict:'推薦新增、保留限制或在使用者規則上開例外',manual_alternative:'推薦人手處理且另有自動選項',irreversible:'不可逆（改寫 Git 歷史、未授權的正式部署等）',paid:'付費（開工時沒授權或超出上限的）',delete:'刪除或永久改動既有資料（開發過程產物除外）',credential:'帳號或憑證（開工時沒授權的）',external:'正式對外發送（寄信、對客戶或公開發布；非測試）',
   prohibition:'推翻你的禁令',acceptance:'改驗收條文（新增或加嚴驗收細節、縮窄、列例外、換證據）',user_action:'要你本人操作，或只有你知道的事實',major_change:'超出契約目標或範圍、沒有明確推薦的變更',gate:'你在契約自設的核准關卡',
-  rework_decision:'同一驗收條文第 6 次不合格、研究也做完，接下來怎麼做（這條暫停，其他工作照常）'};
+  rework_decision:'同一驗收條文第 6 次不合格、研究也做完，接下來怎麼做（這條暫停，其他工作照常）',
+  design:'契約範圍內的重大設計、技術路線或做法選擇（監督可代決，要寫資源與效率影響和技術說法的查證程度）'};
 // Kinds the supervisor may never decide in his place. acceptance: adding acceptance detail asks Jay first (Jay
 // 2026-11-24「可以要求要增加驗收的細節，但前提是要先問過我」); rework_decision (Jay 2026-11-26) is his ruling on a criterion that failed six times, closed only by his answer.
 const MUST_ASK=['defer_scope','restrict','manual_alternative','external','paid','delete','prohibition','user_action','credential','irreversible','gate','acceptance','rework_decision'];
@@ -85,6 +86,35 @@ function delegatedOf(ledger){
 // One change file: raise new or updated items, reopen a closed one on a new fact, withdraw what the supervisor can
 // decide after all, record Jay's answers, record what the supervisor decided in his place (delegate). Every check runs
 // before the file is written, so a bad change writes nothing.
+// What a delegated design decision must show (Jay 2026-11-30 item 8). Workspace E's reading work ran 11/15 to 11/28 on
+// decisions that named neither their cost nor the alternatives, three technical guesses were corrected by the supervisor
+// itself afterwards, and V54 was kept as is before its speed was measured. ① A design or major_change decision writes
+// impact: resources, efficiency, the alternatives weighed, and whether the approach is borrowed from an existing system
+// with how the two purposes differ. ② It lists its technical claims, each verified with its source or marked inferred.
+// ③ A decision that locks a version carries that version's measured time within the expectation (contract-state lockOf).
+const DESIGN=['design','major_change'];
+function claimsOf(value,key){
+  need(Array.isArray(value),key+': claims 是陣列，每條技術說法寫 {"claim":說法,"basis":"verified" 或 "inferred","source":出處}；沒有技術說法寫 []');
+  return value.map((claim,index)=>{
+    need(claim&&text(claim.claim)&&['verified','inferred'].includes(claim.basis),key+': claims['+index+'] 要有 claim 與 basis（verified 或 inferred）');
+    need(claim.basis!=='verified'||text(claim.source),key+': claims['+index+'] 標 verified 要附 source（網址、檔案路徑或指令輸出位置）');
+    return {claim:claim.claim.trim(),basis:claim.basis,...(text(claim.source)?{source:claim.source.trim()}:{})};
+  });
+}
+function impactOf(value,key){
+  need(value&&typeof value==='object'&&text(value.resources)&&text(value.efficiency),key+': 重大設計代決要寫 impact.resources（要用的資源）與 impact.efficiency（對效率的影響）');
+  need(Array.isArray(value.alternatives)&&value.alternatives.length&&value.alternatives.every(text),key+': impact.alternatives 至少列一個考慮過的替代做法');
+  need(value.borrowed===false||Boolean(value.borrowed&&text(value.borrowed.from)&&text(value.borrowed.purposeDifference)),
+    key+': impact.borrowed 寫 false，或做法搬用既有系統時寫 {"from":既有系統,"purposeDifference":兩邊目的差異}');
+  return {resources:value.resources.trim(),efficiency:value.efficiency.trim(),alternatives:value.alternatives.map(item=>item.trim()),
+    borrowed:value.borrowed===false?false:{from:value.borrowed.from.trim(),purposeDifference:value.borrowed.purposeDifference.trim()}};
+}
+function delegateDetail(item,key){
+  const design=DESIGN.includes(item.kind);
+  return {...(design||item.impact!=null?{impact:impactOf(item.impact,key)}:{}),
+    ...(design||item.claims!=null?{claims:claimsOf(item.claims,key)}:{}),
+    ...(item.lock!=null||contractState.locksVersion(item.ask,item.choice)?{lock:contractState.lockOf(item.lock,key)}:{})};
+}
 function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
   need(binding,'Pending changes need the run binding');
   contractState.supervisorOnly(binding);
@@ -149,7 +179,7 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
     for(const field of ['ask','choice','basis','revert'])need(text(item[field]),key+': a delegated decision needs '+field+' (revert says how Jay can undo it)');
     need(item.kind==null||Object.hasOwn(KINDS,item.kind),key+': kind must be one of '+Object.keys(KINDS).join(', '));
     need(!MUST_ASK.includes(item.kind) && !MUST_ASK.includes(old?.kind),key+': this recommendation needs Jay’s answer; record it with raise or answer');
-    const delegated={choice:item.choice.trim(),basis:item.basis.trim(),revert:item.revert.trim(),at};
+    const delegated={choice:item.choice.trim(),basis:item.basis.trim(),revert:item.revert.trim(),...delegateDetail(item,key),at};
     if(old){(old.history||=[]).push({at,...pick(old),status:old.status,...(old.delegated?{delegated:old.delegated}:{})});
       Object.assign(old,{status:'delegated',ask:item.ask.trim(),...(item.kind?{kind:item.kind}:{}),delegated,updatedAt:at});}
     else{twin(ledger,key,item.ask);
@@ -210,7 +240,8 @@ function shown(run,keys,{binding,at=new Date().toISOString()}={}){
 }
 // The questions can reach Jay's phone (Jay 2026-11-09): each open item with the recommendation, why it waits on him
 // and the choices. Off unless notify.json sets "questionPush":true (Jay 2026-11-23「統一讓Veda來問我，但不要直接傳進
-// 對話就發給我」): Veda asks the open items at 09:00, 12:00 and 19:00 from the read-only supervise.cjs ask. Delegated
+// 對話就發給我」): Veda asks the open items at 07:00, 13:00 and 19:00 from the read-only supervise.cjs ask, and the watcher
+// tells Veda's background thread at once when the whole task stalls on them (stall.cjs, Jay 2026-11-29). Delegated
 // decisions are no longer pushed; they stay on the dashboard and in the closing report (Jay 2026-11-24).
 const PUSH_LIMIT=3800,clip=(value,size)=>{const flat=String(value??'').replace(/\s+/g,' ').trim();return flat.length>size?flat.slice(0,size-1)+'…':flat;};
 const hash=value=>require('node:crypto').createHash('sha256').update(String(value)).digest('hex');

@@ -256,7 +256,7 @@ function resume(run,binding,input,at=new Date().toISOString()){
 }
 // The criteria waiting for Jay (the 6th failure studied), once per ruling round. The supervisor is woken to read the six
 // deliveries, the rejections and the studies and to put one question to Jay in the pending ledger (decision 34); Veda's
-// summaries at 09:00, 12:00 and 19:00 carry it, with no push of its own.
+// summaries at 07:00, 13:00 and 19:00 carry it, and the watcher tells Veda's background thread once the whole task stalls.
 const keyOf=(id,round)=>{const slug=String(id).replace(/[^A-Za-z0-9_-]+/g,'_').slice(0,32);
   return 'rework-'+(slug===id?slug:slug+'-'+crypto.createHash('sha256').update(String(id)).digest('hex').slice(0,6))+'-r'+round;};
 function alerts(run,binding){

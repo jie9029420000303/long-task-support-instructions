@@ -135,6 +135,20 @@ function startContract(input){
   need(!rebuilt.length,'Contract was rebuilt from effective-contract ('+rebuilt.join(', ')+'); continue the old run with inheritFrom so every user grant keeps its journal');
   return {contract:input.contract,inherited:null};
 }
+// Locking, freezing or keeping a version as is needs that version's measured run time, within the expectation (Jay
+// 2026-11-30 item 8 ③): on 2026-11-25 workspace E kept V54 as is with no speed measurement, and both later speed fixes had
+// to change the two locked programs. A new delegated decision or a new authorization that reads as a lock carries
+// lock.efficiency; rows already recorded replay as they are.
+const LOCK=/(?:鎖定|凍結|原樣保留|定版)[^，。；\n]{0,12}(?:版本|版號|V\d+)|V\d+[^，。；\n]{0,10}(?:鎖定|凍結|原樣保留)|\bfreeze\b|\block(?:ed)?\s+(?:the\s+)?version/i;
+function locksVersion(...texts){return LOCK.test(texts.filter(value=>typeof value==='string').join('\n'));}
+function lockOf(value,label){
+  const measured=value?.efficiency;
+  need(measured&&Number.isFinite(measured.measuredMinutes)&&Number.isFinite(measured.expectedMinutes)&&measured.expectedMinutes>0&&text(measured.source),
+    label+': 鎖定、凍結或原樣保留版本要附 lock.efficiency：measuredMinutes（這個版本的實測分鐘）、expectedMinutes（效率預期分鐘）與 source（實測紀錄位置）');
+  need(measured.measuredMinutes<=measured.expectedMinutes,label+': 這個版本實測 '+measured.measuredMinutes+' 分鐘，超過效率預期 '+measured.expectedMinutes+
+    ' 分鐘，不能鎖定：先改善效率，或照驗收程序回報');
+  return {version:text(value.version)?value.version.trim():null,efficiency:{measuredMinutes:measured.measuredMinutes,expectedMinutes:measured.expectedMinutes,source:measured.source.trim()}};
+}
 function append(run,binding,input,options={}){
   safePoint(run,binding,options);
   const contract=base(run,binding),file=path.join(run,'contract-amendments.jsonl');
@@ -144,6 +158,7 @@ function append(run,binding,input,options={}){
   if(prior){const {previousSha256,...saved}=prior;need(JSON.stringify(saved)===JSON.stringify(input),'Recorded amendment is immutable');return {recorded:true,alreadyRecorded:true};}
   const current=effective(run,binding);
   validateRow(input,binding,contract,new Set([...current.criteria,...(current.excluded||[])].map(item=>item.id)));
+  for(const change of input.changes)if(change.action==='authorization'&&(change.lock!=null||locksVersion(change.scope,change.instruction)))lockOf(change.lock,change.id);
   // A new row only: rows already in the journal replay as recorded (an OPS row of 2026-11-10 holds the warning text).
   need(notLater(exactTime(input.authority.at)),'authority.at must be the time of Jay\'s words with date, time and zone, not later than now (for example '+
     new Date().toISOString()+'); got '+JSON.stringify(input.authority.at));
@@ -179,5 +194,5 @@ function update(run,binding,work,options={}){
   fs.writeFileSync(file,JSON.stringify({pid:process.pid,at:new Date().toISOString()})+'\n',{flag:'wx'});
   try{return work();}finally{fs.unlinkSync(file);}
 }
-module.exports={effective,safePoint,supervisorOnly,userSource,journal,inherit,startContract,exactTime,notLater,append:(run,binding,input,options)=>update(run,binding,()=>append(run,binding,input,options),options),
+module.exports={locksVersion,lockOf,effective,safePoint,supervisorOnly,userSource,journal,inherit,startContract,exactTime,notLater,append:(run,binding,input,options)=>update(run,binding,()=>append(run,binding,input,options),options),
   attachAcceptance:(run,binding,input)=>update(run,binding,()=>attachAcceptance(run,binding,input))};

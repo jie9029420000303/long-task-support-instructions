@@ -5,8 +5,11 @@
 // archiving two finished subagents ended their four processes within 20 seconds, and a follow-up sent to an archived
 // subagent was answered while it stayed archived). Jay chose on 2026-11-17 to archive a subagent as soon as its result
 // is accepted and no further follow-up is planned, and to sweep the rest when the task closes.
-// This script only reads the App's local state; the dispatcher archives with the App tool set_thread_archived, because
+// This script only reads the App's local state; the watcher archives with the App tool set_thread_archived, because
 // a fresh connection to the App tools pipe from a shell is refused (2026-11-17), then runs verify to read it back.
+// Since 2026-11-30 the watcher archives on its own (idle): workspace E's mainline had started 1,019 subagents and
+// archived 383, so 636 stayed loaded. A subagent that used tools holds one Second Brain and one Computer Use process;
+// archiving one ended both within 25 seconds (2026-11-30 13:30). The closing sweep (plan --all) stays with the supervisor.
 //   plan   [--parent <thread>] (--agent <name or path>)... | --all     -> {archive:[...], skip:[...]}
 //   verify <thread>... [--parent <thread>] [--log <file.jsonl>]          -> exit 1 when any is not archived
 const fs=require('node:fs');
@@ -17,7 +20,7 @@ const TAIL_BYTES=4*1024*1024;
 function fail(message,code=2){process.stderr.write(message+'\n');process.exit(code);}
 function openDb(file){
   const {DatabaseSync}=require('node:sqlite');
-  if(!fs.existsSync(file))fail('Codex state database not found: '+file);
+  if(!fs.existsSync(file))throw Error('Codex state database not found: '+file);
   return new DatabaseSync(file,{readOnly:true});
 }
 function dbPath(args){return args.db||process.env.LT_CODEX_STATE_DB||path.join(process.env.CODEX_HOME||path.join(os.homedir(),'.codex'),'state_5.sqlite');}
@@ -95,6 +98,21 @@ function plan(args){
   }
   return {parent:args.parent,archive,skip};
 }
+// Subagents of the parent, at any depth, whose turn has ended and whose rollout has not been written for idleMs, with no
+// subagent of their own still in a turn. A follow-up to an archived subagent is still answered (2026-11-17), so a
+// subagent that is sent back its work after archiving loses nothing. A rollout written within idleMs counts as working.
+function idle(parent,{db:file,idleMs=10*60000,now=Date.now()}={}){
+  const location=dbPath({db:file});
+  if(!fs.existsSync(location))return [];
+  const db=openDb(location);
+  try{
+    const rows=descendants(db,parent);
+    const quiet=row=>{try{return now-fs.statSync(row.rollout).mtimeMs>=idleMs;}catch{return false;}};
+    const state=new Map(rows.map(row=>[row.id,row.archived?'archived':quiet(row)?turnState(row.rollout):'running']));
+    const busyUnder=id=>{const queue=[id];while(queue.length){const at=queue.shift();for(const row of rows)if(row.parentId===at){if(state.get(row.id)==='running')return true;queue.push(row.id);}}return false;};
+    return rows.filter(row=>state.get(row.id)==='idle'&&!busyUnder(row.id)).map(row=>({threadId:row.id,agentPath:row.agentPath||null}));
+  }finally{db.close();}
+}
 function verify(args){
   if(!args.ids.length)fail('Give the thread ids that were archived');
   const db=openDb(dbPath(args));
@@ -110,8 +128,8 @@ if(require.main===module){
   const [command,...rest]=process.argv.slice(2);
   if(command!=='plan'&&command!=='verify')fail('Usage: subagent-archive.cjs plan (--agent <name>... | --all) [--parent <thread>] | verify <thread>... [--log <file>]');
   const args=parse(rest);
-  const result=command==='plan'?plan(args):verify(args);
+  let result;try{result=command==='plan'?plan(args):verify(args);}catch(error){fail(error.message);}
   process.stdout.write(JSON.stringify(result,null,2)+'\n');
   if(command==='verify'&&!result.ok)process.exit(1);
 }
-module.exports={plan,verify,turnState};
+module.exports={plan,verify,idle,turnState};
