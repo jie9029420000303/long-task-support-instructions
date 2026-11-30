@@ -33,7 +33,7 @@ function fixture(t,platform,scripts){
   for(const [index,id] of ['P1','P2'].entries())
     fs.appendFileSync(p('acceptance-history.jsonl'),JSON.stringify({kind:'verdict',criterionId:'C1',outcome:'FAIL',source:'executor',packageId:id,reason:'too slow',at:new Date(failedAt+index).toISOString()})+'\n');
   const base={criterionId:'C1',directCauses:['P1 too slow','P2 too slow'],commonCause:'tiles run one by one',excluded:'machine load excluded',
-    environment:'Mac Studio, local run',software:'node 22, ocr 3.1',workPackage:'P3',sources:[{url:URL_A},{url:URL_B}],
+    environment:'Mac Studio, local run',software:'node 22, ocr 3.1',workPackage:'P3',confidence:'high',sources:[{url:URL_A},{url:URL_B}],
     candidates:[{approach:'batch tiles',conditions:'ocr 3.1 or later',risks:'more memory',sources:[URL_A,URL_B]}],selected:'batch tiles',selectionReason:'fits the version in use'};
   const register=value=>{save(p('research.json'),value);
     return spawnSync(process.execPath,[path.join(scripts,'rework.cjs'),'research',root,p('research.json')],{encoding:'utf8',timeout:15000});};
@@ -46,14 +46,14 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     const f=fixture(t,platform,scripts);
     const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[{text:'From memory: '+URL_A+' '+URL_B}]});
     const r=f.register({...f.base,researchAgent});
-    assert.equal(r.status,1);assert.match(r.stderr,/沒有任何網路搜尋/);
+    assert.equal(r.status,1);assert.match(r.stderr,/沒有網路搜尋/);
     assert.equal(f.history().filter(row=>row.kind==='reset').length,0);
   });
   test(platform+': a search made before the latest failure does not count for this research',t=>{
     const f=fixture(t,platform,scripts);
     const researchAgent=researchTranscript({t,root:f.root,scripts,steps:searched,startAt:f.failedAt-60000});
     const r=f.register({...f.base,researchAgent});
-    assert.equal(r.status,1);assert.match(r.stderr,/最近一次不合格/);
+    assert.equal(r.status,1);assert.match(r.stderr,/之後沒有專家問答紀錄/);
   });
   test(platform+': a source written before the first search, or never seen, is refused',t=>{
     const f=fixture(t,platform,scripts);
@@ -71,7 +71,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     r=f.register({...f.base,researchAgent,selected:'something the research did not find'});
     assert.equal(r.status,1);assert.match(r.stderr,/selected/);
     r=f.register({...f.base,researchAgent,candidates:[]});
-    assert.equal(r.status,1);assert.match(r.stderr,/notFound/);
+    assert.equal(r.status,1);assert.match(r.stderr,/沒有信心/);
   });
   test(platform+': registered research keeps the searches, when each source was seen and the chosen candidate',t=>{
     const f=fixture(t,platform,scripts);
@@ -87,14 +87,20 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     assert.deepEqual([row.selected,row.solution,row.selectionReason],['batch tiles','batch tiles','fits the version in use']);
     assert.equal('experiment' in row,false);
   });
-  test(platform+': research that searched and found nothing workable registers with notFound',t=>{
+  // Jay 2026-11-30 D32: research without confidence asks the experts again, at most two more rounds; only then is it
+  // registered, and the criterion waits for the supervisor.
+  test(platform+': research without confidence registers only after two more rounds and then waits for the supervisor',t=>{
     const f=fixture(t,platform,scripts);
     const researchAgent=researchTranscript({t,root:f.root,scripts,steps:searched});
-    const {candidates,selected,selectionReason,...rest}=f.base;
-    const r=f.register({...rest,researchAgent,notFound:'issue 42 and the docs only cover ocr 4, we run 3.1'});
+    const {candidates,selected,selectionReason,workPackage,...rest}=f.base;
+    const reason='issue 42 and the docs only cover ocr 4, we run 3.1';
+    let r=f.register({...rest,researchAgent,confidence:'none',innerRounds:1,noConfidenceReason:reason});
+    assert.equal(r.status,1);assert.match(r.stderr,/最多再問 2 輪/);
+    r=f.register({...rest,researchAgent,confidence:'none',innerRounds:2,noConfidenceReason:reason});
     assert.equal(r.status,0,r.stderr);
+    assert.match(JSON.parse(r.stdout).next,/等監督/);
     const row=f.history().find(item=>item.kind==='reset');
-    assert.match(row.solution,/^查不到可行方案/);assert.deepEqual(row.candidates,[]);
+    assert.match(row.solution,/^沒有信心/);assert.deepEqual([row.confidence,row.innerRounds,row.candidates],['none',2,[]]);
   });
   test(platform+': researchAgent has to be a subagent of this execution mainline',t=>{
     const f=fixture(t,platform,scripts);

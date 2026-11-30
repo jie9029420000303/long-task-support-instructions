@@ -81,7 +81,7 @@ for (const scripts of roots) {
     assert.match(dispatch(newPackage,1).stderr,/C1 已累計 2 次不合格，P3 先不派/);
     const researchAgent=researchTranscript({t,root,scripts,steps:[{search:'receipt mismatch test runner'},{text:'https://example.org/test: rerun with the revised candidate'}]});
     const research={criterionId:'C1',directCauses:['receipt a: FAIL','receipt b: FAIL'],commonCause:'same candidate defect',workPackage:'P2',excluded:'different target excluded',environment:'fixture host, temp RUN',software:'node test runner',
-      researchAgent,sources:[{url:'https://example.org/test'}],selected:'use revised candidate',selectionReason:'the only candidate',
+      researchAgent,confidence:'high',sources:[{url:'https://example.org/test'}],selected:'use revised candidate',selectionReason:'the only candidate',
       candidates:[{approach:'use revised candidate',conditions:'same target',risks:'none known',sources:['https://example.org/test']}]};
     write(p('research.json'),{...research,candidates:[{...research.candidates[0],sources:[]}]});
     assert.match(call('rework.cjs',['research',root,p('research.json')],1).stderr,/sources 列它依據的外部網址/);
@@ -105,7 +105,8 @@ for (const scripts of roots) {
     const judge=id=>rework.verdictRows(root,binding,{id,verdict:{kind:'fail',reason:'result wrong',criteria:['C1']},before:{acceptanceIds:['C1']}});
     assert.deepEqual(judge('P1'),[]);
     assert.equal(judge('P2').length,1);
-    assert.deepEqual(rework.verdictRows(root,binding,{id:'P2',verdict:{kind:'external',reason:'machine offline'},before:{acceptanceIds:['C1']}}),[]);
+    // An outside cause is recorded for the outside count in a row, never as a failure (Jay 2026-11-30 D32).
+    assert.deepEqual(rework.verdictRows(root,binding,{id:'P2',verdict:{kind:'external',reason:'machine offline'},before:{acceptanceIds:['C1']}}).map(row=>row.kind),['external']);
     assert.throws(()=>rework.verdictRows(root,binding,{id:'P2',verdict:{kind:'fail',reason:'x',criteria:['Z9']},before:{}}),/現行契約的驗收條文/);
   });
 }

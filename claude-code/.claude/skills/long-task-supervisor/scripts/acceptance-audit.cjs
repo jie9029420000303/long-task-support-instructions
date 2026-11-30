@@ -127,7 +127,14 @@ function issues(run,progress){
   // A criterion held for research (rework.cjs: its 2nd, 4th and 6th unsuccessful delivery, Jay 2026-11-26) shows once
   // per research point; the count goes on after the study, so the failure count tells the points apart. A criterion
   // waiting for Jay's ruling wakes the supervisor through the watcher's rework decision instead.
-  for (const row of require('./rework.cjs').status(run).filter(row=>row.held&&!row.waitsForJay)) {
+  // A criterion waiting for the supervisor (rework.cjs supervisorTrigger: the 5th failure, research without confidence
+  // after two more rounds, two outside causes in a row; Jay 2026-11-30) wakes it to ask the experts and decide.
+  for (const row of require('./rework.cjs').status(run).filter(row=>row.waitsForSupervisor)) {
+    result.push({kind:'acceptance_supervisor', affected:[row.criterionId], episode:[row.criterionId, row.rulings, row.failures, row.waitsForSupervisor, row.decisions],
+      detail:{finding:require('./rework.cjs').TRIGGERS[row.waitsForSupervisor]+'，工具已擋下這條的派工與送審，等監督決定。從最初需求的角度照 tech-experts 的「開專家的方法」問專家（附最初需求文件與商業目的、功能需求、相關契約條文、環境表、已試過的方案與失敗證據、執行那一輪的問答紀錄），自己判信心：有信心或信心不足就用 rework.cjs decide 登記決定；沒有信心就登記待決題交 Jay。',
+        criterionId:row.criterionId, trigger:row.waitsForSupervisor, failures:row.current}});
+  }
+  for (const row of require('./rework.cjs').status(run).filter(row=>row.held&&!row.waitsForJay&&!row.waitsForSupervisor)) {
     result.push({kind:'acceptance_rework', affected:[row.criterionId], episode:[row.criterionId, row.rulings, row.failures],
       detail:{finding:'同一驗收條文累計第 '+row.failures+' 次不合格，工具已擋下這條的下一次派工與送審。核對執行主線已派研究子代理（或登記不需研究的理由）；做法由執行端決定。',
         criterionId:row.criterionId, failures:row.current}});

@@ -22,10 +22,13 @@ test('the executor starts on subscription Opus at xhigh and workers on subscript
 // two steps higher after the 2nd and on the mainline's own model and effort after the 4th; the 6th waits for Jay.
 test('the six-step rework loop: same subagent, research, two steps up, mainline-equivalent, then Jay',()=>{
  const claude=input=>resolve({supervisorModel:opus,roles:['general','ui'],catalogs:{subagent:[wide(sonnet),wide(opus)]},executorModel:opus,executorEffort:'xhigh',...input}).roles;
- for(const failures of [1,3,5]){
+ for(const failures of [1,3]){
   const again=claude({failures,previousModel:sonnet,previousEffort:'high'}).general;
   assert.deepEqual([again.model,again.effort,again.reuse,again.basis],[sonnet,'high',true,'same-subagent'],'failure '+failures);
  }
+ // The 5th waits for the supervisor's decision (Jay 2026-11-30 D33); the redo on it runs on the mainline's own model.
+ const decided=claude({failures:5,previousModel:sonnet,previousEffort:'high'}).general;
+ assert.deepEqual([decided.model,decided.effort,decided.basis],[opus,'xhigh','executor-equivalent']);
  assert.equal(claude({failures:1}).general.status,'unavailable','a redo by the same subagent names what it ran');
  const raised=claude({failures:2,previousModel:sonnet,previousEffort:'medium'});
  assert.deepEqual([raised.general.model,raised.general.effort,raised.general.newAgent],[sonnet,'xhigh',true]);

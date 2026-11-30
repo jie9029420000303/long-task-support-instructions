@@ -8,14 +8,22 @@
 // workspace E's criterion I04 failed ten times in 21 hours without research. A supervisor's "not passed this time"
 // counts toward the same criterion (Jay 2026-11-23 23:03). Rows live in acceptance-history.jsonl next to the
 // criterion statuses; the readers there skip kinds they do not know.
+// v1.24.0 (Jay 2026-11-30, 技術專家架構 D25-D38): research asks the technical experts first and records how sure it is;
+// the 5th failure, research still without confidence after two more rounds, and the 2nd outside cause in a row wait for
+// the supervisor, who asks the experts from the whole case and registers a decision; two outside causes in a row after a
+// supervisor decision go to Jay.
 'use strict';
 const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
+const os=require('node:os');
 const contract=require('./contract-state.cjs');
 const HISTORY='acceptance-history.jsonl';
 // The failures at which the criterion waits for research; the last one then waits for Jay.
-const STUDY_AT=[2,4,6],JAY_AT=6,LIMIT=STUDY_AT[0];
+const STUDY_AT=[2,4,6],SUPERVISOR_AT=5,JAY_AT=6,LIMIT=STUDY_AT[0],EXTERNAL_LIMIT=2,INNER_ROUNDS=2;
+const CONFIDENCE={high:'有信心',low:'信心不足',none:'沒有信心'};
+// Where the experts keep a record of every consultation (tech-experts SKILL「問答紀錄」).
+const QA_ROOT=()=>process.env.LONG_TASK_QA_ROOT||path.join(os.homedir(),'我的雲端硬碟','jjdigi','JAY檔案交換資料夾(同步Nas)','一般代理任務','技術專家','問答紀錄');
 const need=(ok,message)=>{if(!ok)throw Error(message);};
 const text=value=>typeof value==='string'&&value.trim().length>0;
 const read=file=>JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
@@ -24,37 +32,67 @@ function rows(run){
   return fs.existsSync(file)?fs.readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)):[];
 }
 function append(run,list){if(list.length)fs.appendFileSync(path.join(run,HISTORY),list.map(row=>JSON.stringify(row)).join('\n')+'\n');}
-// Per criterion: the failures since Jay's last ruling (resume), the studies registered since then, every resume and
-// every failure ever recorded. A study counts for the failures before it; the count itself goes on.
+// Per criterion: the failures since Jay's last ruling (resume), the studies and supervisor decisions registered since
+// then, the outside causes in a row (an adoption or a quality failure starts them again), every resume and every failure
+// ever recorded. A study counts for the failures before it; the count itself goes on. Jay's ruling on outside causes
+// after a supervisor decision starts only the outside count and the decisions again.
+const COUNTED=new Set(['verdict','reset','resume','external','adopt','decide']);
 function tally(history){
-  const map=new Map(),get=id=>map.get(id)||map.set(id,{failures:[],resets:[],resumes:[],all:[]}).get(id);
+  const map=new Map(),get=id=>map.get(id)||map.set(id,{failures:[],resets:[],resumes:[],decisions:[],external:[],all:[]}).get(id);
   for(const row of history){
-    if(row.kind==='verdict'&&row.outcome==='FAIL'){const t=get(row.criterionId);t.failures.push(row);t.all.push(row);}
-    else if(row.kind==='reset'){const t=get(row.criterionId);t.resets.push({...row,after:t.failures.length});}
-    else if(row.kind==='resume'){const t=get(row.criterionId);t.resumes.push(row);t.failures=[];t.resets=[];}
+    if(!COUNTED.has(row.kind)||(row.kind==='verdict'&&row.outcome!=='FAIL'))continue;
+    const t=get(row.criterionId);
+    if(row.kind==='verdict'){t.failures.push(row);t.all.push(row);t.external=[];}
+    else if(row.kind==='reset')t.resets.push({...row,after:t.failures.length});
+    else if(row.kind==='external')t.external.push(row);
+    else if(row.kind==='adopt')t.external=[];
+    else if(row.kind==='decide'){t.decisions.push({...row,after:t.failures.length,studies:t.resets.length});t.external=[];}
+    else{t.resumes.push(row);t.decisions=[];t.external=[];if(row.trigger!=='external'){t.failures=[];t.resets=[];}}
   }
   return map;
 }
 // Waiting for research: an even count from 2 with no study since its latest failure. Waiting for Jay: 6 or more.
 const studied=t=>t.resets.some(r=>r.after===t.failures.length);
 const waitsForStudy=t=>STUDY_AT.includes(t.failures.length)&&!studied(t)||t.failures.length>JAY_AT&&!studied(t);
-const waitsForJay=t=>t.failures.length>=JAY_AT&&studied(t);
-const held=(history,ids=[])=>{const t=tally(history);return [...new Set(ids)].filter(id=>{const item=t.get(id);return item&&(waitsForStudy(item)||waitsForJay(item));});};
+// Jay rules on the 6th failure once it was studied, and on two outside causes in a row after a supervisor decision
+// (Jay 2026-11-30 第 22 題 A, D38).
+function jayTrigger(t){
+  if(t.failures.length>=JAY_AT&&studied(t))return 'sixth';
+  if(t.decisions.length&&t.external.length>=EXTERNAL_LIMIT)return 'external';
+  return null;
+}
+const waitsForJay=t=>Boolean(jayTrigger(t));
+// The supervisor decides, after asking the experts from the whole case (Jay 2026-11-30 D29, D32, D33): the 5th quality
+// failure, research that registered no confidence after two more rounds, and the 2nd outside cause in a row.
+function supervisorTrigger(t){
+  if(jayTrigger(t)||waitsForStudy(t))return null;
+  const last=t.resets.at(-1);
+  if(last?.confidence==='none'&&last.after===t.failures.length&&!t.decisions.some(d=>d.studies>=t.resets.length))return 'no_confidence';
+  if(t.failures.length===SUPERVISOR_AT&&!t.decisions.some(d=>d.after===SUPERVISOR_AT))return 'fifth';
+  if(!t.decisions.length&&t.external.length>=EXTERNAL_LIMIT)return 'external';
+  return null;
+}
+const TRIGGERS={fifth:'第 '+SUPERVISOR_AT+' 次品質不合格',no_confidence:'研究再問專家 '+INNER_ROUNDS+' 輪仍沒有信心',external:'連續 '+EXTERNAL_LIMIT+' 次判非子代理責任',sixth:'第 '+JAY_AT+' 次不合格且研究已登記'};
+const waitsForSupervisor=t=>Boolean(supervisorTrigger(t));
+const held=(history,ids=[])=>{const t=tally(history);return [...new Set(ids)].filter(id=>{const item=t.get(id);return item&&(waitsForStudy(item)||waitsForSupervisor(item)||waitsForJay(item));});};
 // What the next delivery of a criterion is, by its count (model-route.cjs takes the same count as failures).
 function nextStep(t){
-  const n=t.failures.length;
-  if(waitsForJay(t))return '研究已登記，等 Jay 裁決（監督在待決帳問他）；裁決後用 rework.cjs resume 登記他的原話';
-  if(waitsForStudy(t))return '先派研究子代理（用執行主線當下的模型與推理；先上網搜尋 GitHub、技術論壇與所用語言或框架的外部文件找可行方案再分析，研究範圍含開發與測試驗收環境條件、使用的套件與軟體背景；只做唯讀查核，不做實作實驗；研究工作包不列這條），研究交回用 rework.cjs research 登記，researchAgent 寫研究子代理的代號';
+  const n=t.failures.length,jay=jayTrigger(t),supervisor=supervisorTrigger(t);
+  if(jay)return TRIGGERS[jay]+'，等 Jay 裁決（監督在待決帳問他）；裁決後用 rework.cjs resume 登記他的原話';
+  if(supervisor)return TRIGGERS[supervisor]+'，等監督：背景程式叫醒監督，監督從最初需求的角度問專家後用 rework.cjs decide 登記決定，這條才放行；其他工作照常';
+  if(waitsForStudy(t))return '先派研究子代理（用執行主線當下的模型與推理）：定位問題、挑領域，照 tech-experts 的「開專家的方法」每個相關領域開一位專家（Claude Code 的子代理不能再開子代理，由主線開專家、研究子代理整合）；問題不屬五個領域才自己上網查。研究子代理整合後判信心：有信心就交主線派工，信心不足由主線判斷做不做，沒有信心就帶理由再問專家，最多再 '+INNER_ROUNDS+' 輪。只做唯讀查核，研究工作包不列這條。研究交回用 rework.cjs research 登記（qaRecords 寫問答紀錄路徑、confidence、innerRounds），researchAgent 寫研究子代理的代號';
+  const decided=t.decisions.at(-1);
+  if(decided&&decided.after===n&&n%2===1)return '監督已決定（'+decided.decision+'）：照監督的決定開新的子代理，用執行主線當下的模型與推理，附決定、問答紀錄與前幾次的錯誤摘要；第一步先做驗證小實驗';
   return ['照常派工',
     '交回剛交件的子代理，同模型同推理重做，附這次的具體指正',
-    '研究已登記：開新的子代理，推理升兩檔（開源模型改派下一款開源），附研究選定的方案與前兩次的錯誤摘要；第一步先做驗證小實驗',
+    '研究已登記：開新的子代理，推理升兩檔（開源模型改派下一款開源），附研究選定的方案與前兩次的錯誤摘要；第一步先做專家寫的驗證小實驗，沒過就帶失敗證據交回研究子代理再問專家',
     '交回第 3 次做的子代理，同模型同推理重做，附這次的具體指正',
-    '研究已登記：開新的子代理，用執行主線當下的模型與推理，附研究選定的方案與前四次的錯誤摘要；第一步先做驗證小實驗',
-    '交回第 5 次做的子代理，同模型同推理重做，附這次的具體指正'][n]||'照常派工';
+    '研究已登記：開新的子代理，用執行主線當下的模型與推理，附研究選定的方案與前四次的錯誤摘要；第一步先做專家寫的驗證小實驗，沒過就帶失敗證據交回研究子代理再問專家'][n]||'照常派工';
 }
 function status(run){
-  return [...tally(rows(run))].map(([criterionId,t])=>({criterionId,failures:t.failures.length,held:waitsForStudy(t)||waitsForJay(t),
-    waitsForJay:waitsForJay(t),studies:t.resets.length,rulings:t.resumes.length,totalFailures:t.all.length,next:nextStep(t),
+  return [...tally(rows(run))].map(([criterionId,t])=>({criterionId,failures:t.failures.length,held:waitsForStudy(t)||waitsForSupervisor(t)||waitsForJay(t),
+    waitsForJay:waitsForJay(t),waitsForSupervisor:supervisorTrigger(t),externalInRow:t.external.length,decisions:t.decisions.length,
+    studies:t.resets.length,rulings:t.resumes.length,totalFailures:t.all.length,next:nextStep(t),
     current:t.failures.map(f=>({source:f.source,packageId:f.packageId||null,reason:f.reason,at:f.at}))}));
 }
 // Who is calling: a Codex subagent's shell carries its own thread ID and the top conversation's session ID; in the
@@ -83,9 +121,19 @@ function verdictRows(run,binding,{id,verdict,before,tagIds,handle,at=new Date().
   const where='收件 '+id;
   need(verdict&&Object.hasOwn(VERDICTS,verdict.kind),where+'：收回交付要在結果檔寫 "verdict":{"kind":"adopt|fail|external",...}，三選一：'+
     Object.entries(VERDICTS).map(([k,v])=>k+'＝'+v).join('、')+'。fail 與 external 要寫 reason');
-  if(verdict.kind==='adopt')return [];
+  // An adoption or an outside cause is not counted as a failure; they only start or extend the outside causes in a row
+  // (Jay 2026-11-30 D32: the 2nd outside cause in a row of one criterion goes to the supervisor).
+  const named=Array.isArray(verdict.criteria)&&verdict.criteria.length?verdict.criteria:before.acceptanceIds||tagIds||[];
+  let active=null;const current=()=>active||=new Set(contract.effective(run,binding).criteria.map(item=>item.id));
+  if(verdict.kind==='adopt'){
+    const t=tally(rows(run));
+    return [...new Set(named)].filter(criterionId=>t.get(criterionId)?.external.length).map(criterionId=>({kind:'adopt',criterionId,packageId:id,handle:handle||null,at}));
+  }
   need(text(verdict.reason),where+'：'+VERDICTS[verdict.kind]+'要寫 reason（fail 寫具體指正，external 寫是哪個外部原因）');
-  if(verdict.kind==='external')return [];
+  if(verdict.kind==='external'){
+    const known=new Set(rows(run).filter(r=>r.kind==='external'&&r.packageId===id&&r.handle===(handle||null)&&r.reason===verdict.reason.trim()).map(r=>r.criterionId));
+    return [...new Set(named)].filter(criterionId=>current().has(criterionId)&&!known.has(criterionId)).map(criterionId=>({kind:'external',criterionId,packageId:id,handle:handle||null,reason:verdict.reason.trim(),at}));
+  }
   // A failed formal or real run of this package already counted itself (formalFailure, efficiency.cjs); judging the
   // same delivery again does not count the one failure twice. Nor does collecting the same failed delivery twice: a
   // package that stays in flight for its redo can be collected again with the same verdict.
@@ -152,7 +200,7 @@ function dispatchCheck(run,snapshot,previous){
     if(!entering&&!submitting)continue;
     const stop=held(history,item.acceptanceIds),t=tally(history);
     need(!stop.length,stop.map(id=>'驗收條文 '+id+' 已累計 '+t.get(id).failures.length+' 次不合格，'+item.id+(submitting?' 先不送審':' 先不派')+'：'+nextStep(t.get(id))).join('；')+
-      (stop.some(id=>!waitsForJay(t.get(id)))?'。確定不需研究時把理由交監督核可，由監督用 rework.cjs waive 登記':''));
+      (stop.some(id=>waitsForStudy(t.get(id)))?'。確定不需研究時把理由交監督核可，由監督用 rework.cjs waive 登記':''));
   }
 }
 function registered(run,binding,id){
@@ -185,18 +233,41 @@ function researchTrail(binding,handle,since){
   const agent=pace.agentRuns(binding).filter(item=>[item.path,item.id].includes(key)).sort((a,b)=>(b.lastAt||0)-(a.lastAt||0))[0];
   need(agent,'researchAgent '+handle+' 不是'+(binding.role==='supervisor'?'這個監督對話':'這個執行主線')+'派出的子代理：寫研究子代理的代號（Codex 的 /root/... 路徑或子代理對話 ID，Claude Code 的 agent ID）');
   const files=pace.sessionFiles?pace.sessionFiles(agent.id):[];
-  const searches=[],after=[];
+  const searches=[],after=[],lines=[];
   for(const file of files.length?files:[agent.sourceFile])for(const line of fs.readFileSync(file,'utf8').split('\n')){
     let row;try{row=JSON.parse(line);}catch{continue;}
     const at=Date.parse(row.timestamp);
     if(!Number.isFinite(at)||at<since)continue;
+    lines.push(line);
     const queries=searchOf(row);
     if(queries)searches.push({at:new Date(at).toISOString(),queries});
     if(searches.length)after.push({at,line});
   }
   const seen=url=>{const bare=url.replace(/#.*$/,'').replace(/\/+$/,''),hit=after.find(item=>item.line.includes(bare));return hit?new Date(hit.at).toISOString():null;};
-  return {agent:agent.path||agent.id,searches,seen};
+  // Whether the research subagent saw a text at all since then: an expert's answer names its record's path.
+  const mentioned=value=>lines.some(line=>line.includes(value)||line.includes(JSON.stringify(value).slice(1,-1)));
+  return {agent:agent.path||agent.id,searches,seen,mentioned};
 }
+// The experts' records of this consultation (Jay 2026-11-30 第 5 步題目四 A): each is in the experts' record folder,
+// was created after the failure or decision point it answers, holds its answer (not「作答中」), and its path appears in the
+// research subagent's own transcript (the expert's answer names it). A source counts as read when a record names it.
+const realPath=file=>{try{return fs.realpathSync(file);}catch{return path.resolve(file);}};
+function qaRecords(list,since,{mentioned=null,agent='',overview=false,label='qaRecords'}={}){
+  need(Array.isArray(list),label+' 要是問答紀錄的絕對路徑陣列');
+  const root=realPath(QA_ROOT());
+  return list.map(file=>{
+    need(typeof file==='string'&&path.isAbsolute(file),label+' 每項是問答紀錄的絕對路徑：'+file);
+    const full=realPath(file);
+    need(full.startsWith(root+path.sep)&&fs.existsSync(full),label+'：問答紀錄要在 '+root+' 底下：'+file);
+    const stat=fs.statSync(full),body=fs.readFileSync(full,'utf8'),created=stat.birthtimeMs>0?stat.birthtimeMs:stat.mtimeMs;
+    need(created>=since,label+'：這份問答紀錄建立於 '+new Date(created).toISOString()+'，早於這次要回答的 '+new Date(since).toISOString()+'，不是這次問的：'+file);
+    need(!/##\s*回答全文\s*\n+\s*作答中/.test(body),label+'：這份問答紀錄還是「作答中」，先請同一位專家收尾（開專家的方法第 5 點）：'+file);
+    need(!overview||body.includes('全案面'),label+'：監督的決定要附監督以全案面問的問答紀錄（提問包「呼叫方與角度」寫監督，全案面）：'+file);
+    need(!mentioned||[file,full,path.basename(file)].some(mentioned),label+'：這份問答紀錄沒有出現在研究子代理 '+agent+' 的執行紀錄裡，不是它這次拿到的：'+file);
+    return {path:file,createdAt:new Date(created).toISOString(),body};
+  });
+}
+const named=(records,url)=>{const bare=url.replace(/#.*$/,'').replace(/\/+$/,'');return records.find(record=>record.body.includes(bare));};
 // 關卡二 (Jay 2026-11-23): research lists the direct cause of each failure and their common upstream cause, the excluded
 // causes, and (Jay 2026-11-27 decision 50) the development and test/acceptance environment conditions and the packages
 // and software involved. Skipping research needs the supervisor (decision 49): on workspace E the mainline itself waived
@@ -208,33 +279,46 @@ function reset(run,binding,mode,input,at=new Date().toISOString()){
     catch{throw Error('「不需研究」要監督核可：執行主線把理由用 question 事件交監督，監督同意後由監督執行 rework.cjs waive（Jay 2026-11-27 決策 49）');}
   }
   const history=rows(run),t=tally(history).get(input?.criterionId);
-  need(text(input?.criterionId)&&t&&waitsForStudy(t),'只有等研究的驗收條文能登記（第 '+STUDY_AT.join('、')+' 次不合格後）：'+(input?.criterionId||'（沒寫 criterionId）')+' 目前 '+(t?.failures.length||0)+' 次'+(t&&studied(t)?'，這次已登記過':''));
+  // A confirming experiment that failed sends the study back to the experts (Jay 2026-11-30 D32): the same failure
+  // count is studied again with the experiment's evidence.
+  const last=t?.resets.at(-1),revising=mode==='research'&&text(input?.experimentFailure)&&last?.mode==='research'&&last.after===t.failures.length&&last.confidence!=='none'&&!waitsForJay(t);
+  need(text(input?.criterionId)&&t&&(waitsForStudy(t)||revising),'只有等研究的驗收條文能登記（第 '+STUDY_AT.join('、')+' 次不合格後；驗證小實驗沒過時帶 experimentFailure 重新登記）：'+(input?.criterionId||'（沒寫 criterionId）')+' 目前 '+(t?.failures.length||0)+' 次'+(t&&studied(t)?'，這次已登記過':''));
   // The failures this study covers: those since the previous study.
-  const since=t.resets.length?t.resets.at(-1).after:0,covered=t.failures.slice(since);
+  const since=revising?t.failures.length:t.resets.length?t.resets.at(-1).after:0,covered=t.failures.slice(since);
   const causes=input.directCauses;
-  need(Array.isArray(causes)&&causes.length>=covered.length&&causes.every(text),'directCauses 要逐次列出上次研究之後這 '+covered.length+' 次不合格的直接原因（每次一句）');
+  need(Array.isArray(causes)&&causes.length>=covered.length&&(causes.length||revising)&&causes.every(text),'directCauses 要逐次列出上次研究之後這 '+covered.length+' 次不合格的直接原因（每次一句）');
   const row={kind:'reset',criterionId:input.criterionId,mode,cycle:t.resets.length+1,failureCount:t.failures.length,failures:covered.map(f=>({source:f.source,packageId:f.packageId||null,at:f.at})),
     directCauses:causes.map(c=>c.trim()),at};
   if(mode==='research'){
     need(text(input.commonCause),'commonCause 要寫各次失敗共同的上游原因');
-    need(['excluded','environment','software','workPackage','researchAgent'].every(k=>text(input[k]))&&
+    need(Object.hasOwn(CONFIDENCE,input.confidence),'confidence 寫研究子代理整合專家回答後的信心判定：high（有信心）、low（信心不足，主線已決定照做）或 none（沒有信心）');
+    const rounds=input.innerRounds??0,none=input.confidence==='none';
+    need(Number.isInteger(rounds)&&rounds>=0&&rounds<=INNER_ROUNDS,'innerRounds 寫第一次沒有信心之後又帶理由再問專家的輪數，0 到 '+INNER_ROUNDS);
+    need(!none||rounds===INNER_ROUNDS,'沒有信心而且只再問了 '+rounds+' 輪：研究子代理帶著沒有信心的理由再問專家（附上一輪問答紀錄與失敗證據），最多再問 '+INNER_ROUNDS+' 輪；再問滿 '+INNER_ROUNDS+' 輪仍沒有信心才登記，這條改等監督');
+    need(['excluded','environment','software','researchAgent'].every(k=>text(input[k]))&&(none||text(input.workPackage))&&
       Array.isArray(input.sources)&&input.sources.length&&input.sources.every(x=>/^https?:\/\//.test(x?.url)),
-      '研究登記要有：excluded（已排除原因）、environment（開發與測試驗收環境的條件：主機、規格、容器、資料、權限與限制）、software（用到的套件與軟體：名稱、版本與已知限制）、researchAgent（研究子代理的代號）、sources（研究子代理搜到的外部網址）、candidates（候選方案）、workPackage（照研究重做的工作包）');
-    const trail=researchTrail(binding,input.researchAgent.trim(),Date.parse(covered.at(-1)?.at)||0);
-    need(trail.searches.length,'研究子代理 '+trail.agent+' 在最近一次不合格（'+covered.at(-1)?.at+'）之後的執行紀錄沒有任何網路搜尋：研究要先上網搜尋 GitHub、技術論壇與所用語言或框架的外部文件，從找到的方案分析，再交回主線。請派研究子代理照這個順序重做');
-    const sources=input.sources.map(x=>({url:x.url,seenAt:trail.seen(x.url)})),unseen=sources.filter(x=>!x.seenAt).map(x=>x.url);
-    need(!unseen.length,'這些來源沒有出現在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、')+'。來源要是研究子代理上網搜到、讀到的網址');
+      '研究登記要有：excluded（已排除原因）、environment（開發與測試驗收環境的條件：主機、規格、容器、資料、權限與限制）、software（用到的套件與軟體：名稱、版本與已知限制）、researchAgent（研究子代理的代號）、sources（專家或研究子代理查到的外部網址）、qaRecords（專家問答紀錄的路徑；問題不屬五個領域、研究子代理自己上網查時寫 []）、candidates（候選方案）、workPackage（照研究重做的工作包，沒有信心時免）');
+    const sinceAt=revising?Date.parse(last.at):Date.parse(covered.at(-1)?.at)||0;
+    const trail=researchTrail(binding,input.researchAgent.trim(),sinceAt);
+    const records=qaRecords(input.qaRecords??[],sinceAt,{mentioned:trail.mentioned,agent:trail.agent});
+    need(records.length||trail.searches.length,'研究子代理 '+trail.agent+' 在 '+new Date(sinceAt).toISOString()+' 之後沒有專家問答紀錄（qaRecords），自己的執行紀錄也沒有網路搜尋：研究先照 tech-experts 的「開專家的方法」問專家，問題不屬五個領域才自己上網搜尋。請派研究子代理照這個順序重做');
+    const sources=input.sources.map(x=>{const record=named(records,x.url);return {url:x.url,seenAt:record?record.createdAt:trail.seen(x.url),...(record?{qaRecord:record.path}:{})};});
+    const unseen=sources.filter(x=>!x.seenAt).map(x=>x.url);
+    need(!unseen.length,'這些來源沒有出現在問答紀錄裡，也不在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、')+'。來源要是專家或研究子代理查到、讀到的網址');
     const urls=new Set(sources.map(x=>x.url)),candidates=Array.isArray(input.candidates)?input.candidates:[];
-    need(candidates.length||text(input.notFound),'candidates 要列研究找到的候選方案；真的查不到可行方案時，寫 notFound 說明查了哪些地方、為什麼都不可行');
+    need(candidates.length||none,'candidates 要列研究找到的候選方案；查不到可行方案就是沒有信心，帶理由再問專家');
     need(candidates.every(c=>['approach','conditions','risks'].every(k=>text(c?.[k]))&&Array.isArray(c.sources)&&c.sources.length&&c.sources.every(url=>urls.has(url))),
       '每個候選方案要寫 approach（做法）、conditions（適用條件）、risks（風險），sources 列它依據的外部網址（至少一個，要是 sources 列過的）');
     const chosen=candidates.find(c=>c.approach===input.selected);
-    need(!candidates.length||chosen&&text(input.selectionReason),'selected 照抄選定候選方案的 approach，selectionReason 寫為什麼選它');
-    need(registered(run,binding,input.workPackage),'workPackage '+input.workPackage+' 還沒登記在派工表');
+    need(none||chosen&&text(input.selectionReason),'selected 照抄選定候選方案的 approach，selectionReason 寫為什麼選它');
+    need(!none||text(input.noConfidenceReason),'noConfidenceReason 寫再問 '+INNER_ROUNDS+' 輪後仍沒有信心的理由，監督會從這裡接手');
+    need(none||registered(run,binding,input.workPackage),'workPackage '+input.workPackage+' 還沒登記在派工表');
     Object.assign(row,{commonCause:input.commonCause.trim(),excluded:input.excluded,environment:input.environment.trim(),software:input.software.trim(),
-      researchAgent:trail.agent,searches:trail.searches,sources,candidates,
-      ...(chosen?{selected:chosen.approach,selectionReason:input.selectionReason.trim(),solution:chosen.approach}:{notFound:input.notFound.trim(),solution:'查不到可行方案：'+input.notFound.trim()}),
-      workPackage:input.workPackage});
+      researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),sources,candidates,
+      confidence:input.confidence,innerRounds:rounds,...(revising?{experimentFailure:input.experimentFailure.trim()}:{}),
+      ...(chosen?{selected:chosen.approach,selectionReason:input.selectionReason.trim(),solution:chosen.approach}:{}),
+      ...(none?{noConfidenceReason:input.noConfidenceReason.trim(),solution:'沒有信心，轉問監督：'+input.noConfidenceReason.trim()}:{}),
+      ...(none?{}:{workPackage:input.workPackage})});
   }else{
     need(text(input.reason),'不需研究要寫 reason：為什麼這兩次不合格不必上網研究（只限錯字、設定值這類不涉及技術判斷的小修，或補做實測就能佐證）');
     row.reason=input.reason.trim();row.by='supervisor';
@@ -247,12 +331,32 @@ function reset(run,binding,mode,input,at=new Date().toISOString()){
 // Jay's ruling after the 6th failure and its study (decision 33): his words are registered and the count starts again.
 function resume(run,binding,input,at=new Date().toISOString()){
   mainlineOnly('登記 Jay 的裁決');
-  const t=tally(rows(run)).get(input?.criterionId);
-  need(text(input?.criterionId)&&t&&waitsForJay(t),'只有第 '+JAY_AT+' 次不合格且研究已登記的驗收條文能登記裁決：'+(input?.criterionId||'（沒寫 criterionId）')+' 目前 '+(t?.failures.length||0)+' 次');
+  const t=tally(rows(run)).get(input?.criterionId),trigger=t&&jayTrigger(t);
+  need(text(input?.criterionId)&&trigger,'只有等 Jay 的驗收條文能登記裁決（第 '+JAY_AT+' 次不合格且研究已登記，或監督決定後又連續 '+EXTERNAL_LIMIT+' 次非子代理責任）：'+(input?.criterionId||'（沒寫 criterionId）')+' 目前 '+(t?.failures.length||0)+' 次');
   need(text(input.ruling),'ruling 要照錄 Jay 的裁決原話');
-  const row={kind:'resume',criterionId:input.criterionId,failures:t.failures.length,ruling:input.ruling.trim(),...(text(input.pendingKey)?{pendingKey:input.pendingKey.trim()}:{}),at};
+  const row={kind:'resume',criterionId:input.criterionId,trigger,failures:t.failures.length,ruling:input.ruling.trim(),...(text(input.pendingKey)?{pendingKey:input.pendingKey.trim()}:{}),at};
   append(run,[row]);
-  return {resumed:row.criterionId,failures:0};
+  return {resumed:row.criterionId,trigger,failures:trigger==='external'?t.failures.length:0};
+}
+// The supervisor's decision on a criterion waiting for it (Jay 2026-11-30 D32, D33): it asked the experts from the
+// whole case, with the first requirement, the contract and what was tried (D30), and judged its own confidence. High or
+// low confidence decides under the spec; no confidence goes to Jay as a pending question, and his words are registered
+// here with confidence "jay". The mainline then dispatches on the decision; the count goes on.
+function decide(run,binding,input,at=new Date().toISOString()){
+  try{contract.supervisorOnly(binding);}catch{throw Error('監督的決定只能由監督登記：執行主線把這條的交付、退件理由、研究與問答紀錄交監督，等監督用 rework.cjs decide 登記');}
+  const t=tally(rows(run)).get(input?.criterionId),trigger=t&&supervisorTrigger(t);
+  need(text(input?.criterionId)&&trigger,'只有等監督的驗收條文能登記決定（'+['fifth','no_confidence','external'].map(key=>TRIGGERS[key]).join('、')+'）：'+(input?.criterionId||'（沒寫 criterionId）')+' 目前不在等監督');
+  need(text(input.decision),'decision 寫監督的決定：照哪個做法重派、換什麼路線或調整什麼');
+  need(['high','low','jay'].includes(input.confidence),'confidence 寫 high（有信心）或 low（信心不足），依規格代決；沒有信心時不登記決定，用 supervise.cjs pending 登記待決題（kind rework_decision）交 Jay，他回覆後照錄原話寫 ruling、confidence 寫 jay');
+  const since=Date.parse(trigger==='fifth'?t.failures[SUPERVISOR_AT-1].at:trigger==='no_confidence'?t.resets.at(-1).at:t.external.at(-1).at)||0;
+  const records=qaRecords(input.qaRecords??[],since,{overview:true});
+  need(records.length||input.confidence==='jay','qaRecords 寫監督這次以全案面問專家的問答紀錄路徑（提問附最初需求文件與商業目的、功能需求、相關契約條文、環境表、已試過的方案與失敗證據、執行那一輪的問答紀錄）');
+  need(input.confidence!=='jay'||text(input.ruling),'confidence 是 jay 時，ruling 照錄 Jay 的原話');
+  const row={kind:'decide',criterionId:input.criterionId,trigger,confidence:input.confidence,decision:input.decision.trim(),
+    qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),failures:t.failures.length,
+    ...(text(input.ruling)?{ruling:input.ruling.trim()}:{}),...(text(input.pendingKey)?{pendingKey:input.pendingKey.trim()}:{}),at};
+  append(run,[row]);
+  return {decided:row.criterionId,trigger,next:nextStep(tally(rows(run)).get(row.criterionId))};
 }
 // The criteria waiting for Jay (the 6th failure studied), once per ruling round. The supervisor is woken to read the six
 // deliveries, the rejections and the studies and to put one question to Jay in the pending ledger (decision 34); Veda's
@@ -263,29 +367,35 @@ function alerts(run,binding){
   const out=[];
   let criteria=[];try{criteria=contract.effective(run,binding).criteria;}catch{}
   for(const [criterionId,t] of tally(rows(run))){
-    if(!waitsForJay(t))continue;
-    out.push({key:keyOf(criterionId,t.resumes.length+1),criterionId,round:t.resumes.length+1,total:t.all.length,failures:t.failures.length,
+    const trigger=jayTrigger(t);
+    if(!trigger)continue;
+    out.push({key:keyOf(criterionId,t.resumes.length+1)+(trigger==='external'?'-x':''),criterionId,trigger,situation:TRIGGERS[trigger],round:t.resumes.length+1,total:t.all.length,failures:t.failures.length,
       requirement:criteria.find(c=>c.id===criterionId)?.requirement||null,causes:t.resets.flatMap(x=>x.directCauses||[]),
       common:t.resets.map(x=>x.commonCause).filter(Boolean),studies:t.resets.map(x=>x.mode==='research'?x.solution:'不需研究：'+x.reason),
-      at:t.resets.at(-1).at});
+      decisions:t.decisions.map(d=>TRIGGERS[d.trigger]+'：'+d.decision),external:t.external.map(x=>x.reason),
+      at:(trigger==='external'?t.external.at(-1):t.resets.at(-1)).at});
   }
   return out;
 }
 function describe(alert,title){
   return ['任務：'+(title||'（監督對話）'),'驗收條文：'+alert.criterionId+(alert.requirement?'（'+alert.requirement+'）':''),
+    '交 Jay 的原因：'+(alert.situation||TRIGGERS.sixth)+(alert.trigger==='external'?'（監督已決定過）':''),
     '這一輪累計不合格 '+alert.failures+' 次（全部 '+alert.total+' 次），研究 '+alert.studies.length+' 次。',
-    '各次直接原因：'+alert.causes.join('；'),'共同上游原因：'+(alert.common.join('；')||'（未寫）'),'各次研究結論：'+alert.studies.join('；')].join('\n');
+    '各次直接原因：'+alert.causes.join('；'),'共同上游原因：'+(alert.common.join('；')||'（未寫）'),'各次研究結論：'+alert.studies.join('；'),
+    ...(alert.decisions?.length?['監督的決定：'+alert.decisions.join('；')]:[]),...(alert.external?.length?['連續的非子代理責任：'+alert.external.join('；')]:[])].join('\n');
 }
 // Raised by Claude's watcher, which has no supervisor turn to wake: the question goes to the pending ledger as it is.
 function raiseAlerts(run,binding,{title}={}){
   const pending=require('./pending-decisions.cjs'),ledger=pending.load(run),known=new Set(ledger.items.map(item=>item.key));
   const fresh=alerts(run,binding).filter(a=>!known.has(a.key));
   if(!fresh.length)return [];
-  pending.apply(run,{raise:fresh.map(a=>({key:a.key,kind:'rework_decision',ask:'情境：同一驗收條文 '+a.criterionId+' 已 '+a.failures+' 次不合格，研究也做了 '+a.studies.length+' 次。\n現況：這條停止派工與送驗，其他工作照常。\n'+describe(a,title),
-    recommend:'依研究結論決定方向：改做法、調整條文或暫緩這條',why:'Jay 2026-11-26 定案：第 6 次不合格研究完成後由 Jay 裁決接下來怎麼做',options:['照研究結論再做一輪','我要調整方向（請寫明）']}))},{binding});
+  pending.apply(run,{raise:fresh.map(a=>({key:a.key,kind:'rework_decision',ask:'情境：同一驗收條文 '+a.criterionId+'：'+a.situation+(a.trigger==='external'?'（監督已決定過）':'')+'。\n現況：這條停止派工與送驗，其他工作照常。\n'+describe(a,title),
+    recommend:a.trigger==='external'?'先排除外部原因（工具、權限、環境），再照原決定重派':'依研究結論決定方向：改做法、調整條文或暫緩這條',
+    why:a.trigger==='external'?'Jay 2026-11-30 定案（第 22 題 A）：監督決定後又連續 2 次非子代理責任，交 Jay 裁決':'Jay 2026-11-26 定案：第 6 次不合格研究完成後由 Jay 裁決接下來怎麼做',
+    options:a.trigger==='external'?['排除外部原因後照原決定重派','我要調整方向（請寫明）']:['照研究結論再做一輪','我要調整方向（請寫明）']}))},{binding});
   return fresh.map(a=>a.key);
 }
-module.exports={openingResearch,LIMIT,STUDY_AT,JAY_AT,rows,tally,held,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,reset,resume,alerts,describe,raiseAlerts,keyOf};
+module.exports={openingResearch,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,qaRecords,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
 // Opening research (Jay 2026-11-28「監督任務今天如果被觸發了時候，他第一件事情應該是要先去看給他的這個計畫內容，有沒有先做外部
 // 開源 GitHub 或是一些技術文件 ... 的引用」, then「大部分的狀況我應該在事前就會先做完 ... 如果有疏漏的話，就是進到監督任務後他
 // 再做一次 ... 如果裡面已經有做過的話，那他就是再做一次驗證」). Before a new run exists the supervisor's own research subagent
@@ -308,18 +418,21 @@ function openingResearch(run,conversation,input,{inherited=false}={}){
   need(references.every(item=>/^https?:\/\//.test(item?.url)&&['license','maintenance','fit'].every(key=>text(item[key]))),
     '每項參考要有 url、license（授權，商用產品要能用）、maintenance（維護狀況與評分）、fit（要改什麼才合用，或為什麼不合用）');
   const trail=researchTrail({...conversation,role:'supervisor'},input.researchAgent.trim(),0);
-  need(trail.searches.length,'研究子代理 '+trail.agent+' 的執行紀錄沒有任何網路搜尋：開案研究要先上網搜尋 GitHub、技術論壇與所用語言或框架的外部文件，再回來對照需求文件');
-  const seen=references.map(item=>({...item,seenAt:trail.seen(item.url)})),unseen=seen.filter(item=>!item.seenAt).map(item=>item.url);
-  need(!unseen.length,'這些參考沒有出現在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、'));
-  return {documented:input.documented,researchAgent:trail.agent,searches:trail.searches,references:seen,environment:input.environment.trim(),
+  // The experts answer first (Jay 2026-11-30 D27): their records stand for the search; a subagent that searched itself still counts.
+  const records=qaRecords(input.qaRecords??[],0,{mentioned:trail.mentioned,agent:trail.agent,label:'priorArt.qaRecords'});
+  need(records.length||trail.searches.length,'研究子代理 '+trail.agent+' 沒有專家問答紀錄（priorArt.qaRecords），執行紀錄也沒有網路搜尋：開案研究先照 tech-experts 的「開專家的方法」問專家，問題不屬五個領域才自己上網搜尋，再回來對照需求文件');
+  const seen=references.map(item=>{const record=named(records,item.url);return {...item,seenAt:record?record.createdAt:trail.seen(item.url),...(record?{qaRecord:record.path}:{})};});
+  const unseen=seen.filter(item=>!item.seenAt).map(item=>item.url);
+  need(!unseen.length,'這些參考沒有出現在問答紀錄裡，也不在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、'));
+  return {documented:input.documented,researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),references:seen,environment:input.environment.trim(),
     ...(text(input.notFound)?{notFound:input.notFound.trim()}:{}),at:new Date().toISOString()};
 }
 if(require.main===module){
   const [command,run,inputFile]=process.argv.slice(2);
   try{
-    need(['status','research','waive','resume'].includes(command)&&path.isAbsolute(run||'')&&(command==='status'||path.isAbsolute(inputFile||'')),
-      'Usage: rework.cjs status ABSOLUTE_RUN | research ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | waive ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | resume ABSOLUTE_RUN ABSOLUTE_INPUT_JSON');
+    need(['status','research','waive','resume','decide'].includes(command)&&path.isAbsolute(run||'')&&(command==='status'||path.isAbsolute(inputFile||'')),
+      'Usage: rework.cjs status ABSOLUTE_RUN | research ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | waive ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | resume ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | decide ABSOLUTE_RUN ABSOLUTE_INPUT_JSON');
     const binding=read(path.join(run,'binding.json'));
-    console.log(JSON.stringify(command==='status'?status(run):command==='resume'?resume(run,binding,read(inputFile)):reset(run,binding,command==='research'?'research':'waived',read(inputFile)),null,2));
+    console.log(JSON.stringify(command==='status'?status(run):command==='resume'?resume(run,binding,read(inputFile)):command==='decide'?decide(run,binding,read(inputFile)):reset(run,binding,command==='research'?'research':'waived',read(inputFile)),null,2));
   }catch(error){console.error(error.message);process.exitCode=1;}
 }
