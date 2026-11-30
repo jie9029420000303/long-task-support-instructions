@@ -78,7 +78,7 @@ function configure(service,account,source){
     configuredAt:new Date().toISOString()}},null,2)+'\n',{mode:0o600});
   return {configured:true,file:configFile()};
 }
-module.exports={post,sendOnce,sent,mark,settings,configFile,home,questionPush};
+module.exports={post,sendOnce,sent,mark,settings,configFile,home,questionPush,temporary};
 if(require.main===module){
   const [command,...args]=process.argv.slice(2);
   (async()=>{

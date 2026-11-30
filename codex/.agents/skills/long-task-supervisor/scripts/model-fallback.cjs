@@ -15,6 +15,7 @@ const FAILURE_COUNT=3,FAILURE_SPAN_MS=60000,FAILURE_COOLDOWN_MS=30*60000,OPENROU
 const FAILURE_BASIS='連續失敗（非額度），暫停此順位 30 分鐘',OPENROUTER_BASIS='開源順位短暫限速，15 分鐘後再試';
 const UNSUPPORTED_BASIS='目前的帳號不支援這個模型，5 小時後再試';
 const BILLING_BASIS='API 儲值用完，這台電腦所有工區 5 小時後再試';
+const CREDIT_BASIS='OpenRouter 金鑰本月額度用完，到額度重置前所有開源站都跳過';
 const catalog=require('./model-catalog.cjs');
 // The OpenAI subscription first, then the OpenAI API key (Jay 2026-11-25「兩邊都排，順位接在openai月訂閱戶後面」).
 const GPT_ACCOUNTS=['','openai-apikey/'];
@@ -186,6 +187,19 @@ function refused(state,model,now,role){
   if(account&&state.rateLimits?.[limitKey(role,account)]?.until>now)return true;
   return keyOf(model)==='anthropic-apikey/'&&state.apiMonth?.until>now;
 }
+// The credit read with the quota (claude-quota openrouterCredit): used up, every open-source route waits for the reset
+// as after a 402; credit back before then, that wait ends. Returns whether anything changed.
+function applyOpenRouterCredit(state,credit,now=Date.now()){
+  const known=state.rateLimits?.[OPENROUTER_ACCOUNT];
+  if(credit?.exhausted){
+    const until=credit.resetsAt>now?credit.resetsAt:now+FALLBACK_MS;
+    if(known?.until>=until)return false;
+    (state.rateLimits||={})[OPENROUTER_ACCOUNT]={since:now,model:OPENROUTER_ACCOUNT,files:[],until,basis:CREDIT_BASIS,cooldown:'credit'};
+    return true;
+  }
+  if(credit?.remaining>0&&known?.cooldown==='credit'){delete state.rateLimits[OPENROUTER_ACCOUNT];return true;}
+  return false;
+}
 function limited(state,model,now=Date.now(),role='executor'){
   return refused(state,model,now,role)||held(state,model,role,now)||cannotDispatch(state,model,role,now);
 }
@@ -299,7 +313,9 @@ function recovered(state,now=Date.now()){
 // cannot fix it, so it is a refusal like a quota limit (Jay 2026-11-25 Q1 A: 10:58～11:03 the free account refused
 // gpt-6.2-sol three times and the chats waited for three failures over a minute before moving).
 function unsupported(row){return row.upstreamCondition==='model_unavailable';}
-function isLimit(row){return row.status===429||row.status===402||row.failureCause==='rate-limit'||unsupported(row)||['rate_limit_exceeded','insufficient_quota'].includes(row.errorCode);}
+// OpenRouter answers a key whose credit limit is used up with 403 "Key limit exceeded" (2026-11-30): the same as 402.
+function keyLimit(row){return row.status===403&&/key limit exceeded/i.test(String(row.upstreamError||row.errorCode||''));}
+function isLimit(row){return row.status===429||row.status===402||keyLimit(row)||row.failureCause==='rate-limit'||unsupported(row)||['rate_limit_exceeded','insufficient_quota'].includes(row.errorCode);}
 // OpenCodex answers 429 itself when the upstream connection drops and it will not replay the request. For the
 // supervisor that is a broken connection counted with its other failures, not a quota refusal (Jay 2026-11-23 Q67:
 // one such answer at 15:31 took 工區 E's supervisor off Opus on the 5-hour default with quota left). The executor
@@ -346,7 +362,7 @@ function checkQuotaTurn(check,owner){
     context=null;
   }
 }
-const hitOf=(owner,row)=>({...owner,model:row.requestedModel||row.model,at:Number(row.timestamp)||Date.now(),status:row.status,
+const hitOf=(owner,row)=>({...owner,model:row.requestedModel||row.model,at:Number(row.timestamp)||Date.now(),status:keyLimit(row)?402:row.status,
   ...(connectionReset(row)?{connectionReset:true}:{}),...(unsupported(row)?{unsupported:true}:{}),...(row.upstreamCondition==='billing_exhausted'&&billingAccount(row.requestedModel||row.model)?{billing:true}:{}),
   error:String(row.upstreamError||row.errorCode||row.status).slice(0,200)});
 function readRange(file,from,to){
@@ -528,7 +544,7 @@ function restoreReason(limit){
   if(basis===BILLING_BASIS||limit?.cooldown==='billing')return 'API 儲值暫停已滿 5 小時，重新試用。';
   return '額度已恢復。';
 }
-module.exports={FALLBACK_MS,FAILURE_COOLDOWN_MS,OPENROUTER_COOLDOWN_MS,FAILURE_BASIS,OPENROUTER_BASIS,UNSUPPORTED_BASIS,BILLING_BASIS,OPENROUTER_ACCOUNT,
+module.exports={applyOpenRouterCredit,CREDIT_BASIS,keyLimit,FALLBACK_MS,FAILURE_COOLDOWN_MS,OPENROUTER_COOLDOWN_MS,FAILURE_BASIS,OPENROUTER_BASIS,UNSUPPORTED_BASIS,BILLING_BASIS,OPENROUTER_ACCOUNT,
   billingAccount,subscriptionWorker,cannotDispatch,supervisorOwner,sharedFile,
   modelPolicy,finalReviewer,solRoutes,MAINLINE_STOPS,SUBAGENT_STOPS,stopIndex,floorIndex,ladderOf,hashId,keyOf,sideOf,limitKey,plainKey,subscriptionClaude,subscriptionOpenAI,held,refused,migrateLimits,syncApiMonth,recordApiMonth,
   recordUnsupported,syncUnsupported,

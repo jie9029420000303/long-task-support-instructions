@@ -171,6 +171,9 @@ function trackTools(state,row,boundAt=0,sourceFile=null,sourceOffset=null){
     if(state.selfWork&&Date.parse(at)>=boundAt)for(const hit of selfWorkOf(payload))if(state.selfWork.hits.length<20)state.selfWork.hits.push({...hit,at});
     // The mainline's own image builds, counted per segment on the dashboard (Jay 2026-11-28 3A).
     if(Date.parse(at)>=boundAt&&pace.imageCommand(payload)){const builds=state.imageBuilds||=[];builds.push({at,by:'executor'});if(builds.length>300)builds.splice(0,builds.length-300);}
+    // The mainline's database writes, matched against the production hosts by the watcher (native-watch productionWriteNotice).
+    const write=Date.parse(at)>=boundAt&&pace.writeCommand(payload);
+    if(write){const writes=state.dbWrites||=[];writes.push({at,turnId:state.selfWork?.turnId||null,...write});if(writes.length>20)writes.splice(0,writes.length-20);}
     const items=state.callItems||={};items[payload.call_id]=workItem(payload);
     const keys=Object.keys(items);if(keys.length>50)for(const key of keys.slice(0,keys.length-50))delete items[key];
     const commands=commandsOf(payload).map(item=>item.replace(/\s+/g,' ').trim().slice(0,300)).filter(Boolean);

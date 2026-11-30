@@ -163,7 +163,7 @@ test('a criterion failed six times and studied wakes the supervisor once to put 
     await until(()=>f.calls().some(call=>/LONG_TASK_REWORK_DECISION/.test(call.prompt)));
     const asks=f.calls().filter(call=>/LONG_TASK_REWORK_DECISION/.test(call.prompt));
     assert.deepEqual(asks.map(call=>call.threadId),['supervisor-qa']);
-    for(const part of ['A1','已 6 次不合格','kind rework_decision','四段寫齊','只走 Veda','rework.cjs resume','fix 3'])assert.ok(asks[0].prompt.includes(part),part);
+    for(const part of ['A1','已 6 次不合格','kind rework_decision','四段寫齊','Veda 每天 07:00、13:00、19:00','整個任務停住時','rework.cjs resume','fix 3'])assert.ok(asks[0].prompt.includes(part),part);
     await delay(1500);
     assert.equal(f.calls().filter(call=>/LONG_TASK_REWORK_DECISION/.test(call.prompt)).length,1,'once per round');
   }finally{await f.stop();}

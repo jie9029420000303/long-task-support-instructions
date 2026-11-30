@@ -158,3 +158,15 @@ test('a subagent image build repeated after the note is one dispatch review unti
  delete state.subagentBuildEscalated;r=audit.inspect(f.run,f.binding,state);assert.equal(r.resolved.length,1);
  }finally{if(old===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=old;fs.rmSync(f.root,{recursive:true,force:true});}
 });
+// Jay 2026-11-30 item 7 A: a database write on a production host again in the same turn after the watcher's note is one
+// dispatch review (native-watch productionWriteNotice), until it is ruled.
+test('a production database write repeated after the note is one dispatch review until it is ruled',()=>{
+ const f=setup(),old=process.env.CODEX_HOME;process.env.CODEX_HOME=f.root;try{const s=snap();save(path.join(f.run,'dispatch.json'),s);
+ const state={productionWriteEscalated:{key:'production-write-a1',agent:'主線',turnId:'t1',commands:[{at:new Date().toISOString(),command:'ssh ops-accounting psql -c "delete from vouchers"'}],at:new Date().toISOString()}};
+ let r=audit.inspect(f.run,f.binding,state);
+ const found=r.issues.find(x=>x.kind==='production_write');assert.deepEqual([found.affected,found.detail.turnId],[['主線'],'t1']);
+ const event=audit.eventFor(r);assert.equal(event.kind,'dispatch_review');audit.markAnnounced(state,event);
+ assert.equal(audit.inspect(f.run,f.binding,state).newIssues.length,0,'announced once');
+ delete state.productionWriteEscalated;r=audit.inspect(f.run,f.binding,state);assert.equal(r.resolved.length,1);
+ }finally{if(old===undefined)delete process.env.CODEX_HOME;else process.env.CODEX_HOME=old;fs.rmSync(f.root,{recursive:true,force:true});}
+});

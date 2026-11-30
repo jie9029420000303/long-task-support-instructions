@@ -69,10 +69,23 @@ function imageCommand(payload){
   const found=IMAGE_BUILD.exec(body);
   return found?body.slice(Math.max(0,found.index-40),found.index+120).replace(/\s+/g,' ').trim():null;
 }
+// A database write or a change of its structure (Jay 2026-11-30 item 7 A). The watcher keeps the ones that also name
+// one of the run's production hosts (production.json) and stops that work: the production environment is only read back.
+const DB_WRITE=/\b(?:insert\s+into|update\s+[\w."\x60]+\s+set|delete\s+from|alter\s+table|drop\s+(?:table|schema|database|index|view)|create\s+(?:unique\s+)?(?:table|schema|database|index)|truncate\s|grant\s|revoke\s|db:migrate|\bmigrate(?=[\s:"'\\]|$)|db\s+push)/i;
+function writeCommand(payload){
+  if(!['custom_tool_call','function_call'].includes(payload?.type))return null;
+  const body=String(payload.input||payload.arguments||'');
+  const found=DB_WRITE.exec(body);
+  return found?{command:body.slice(Math.max(0,found.index-60),found.index+160).replace(/\s+/g,' ').trim(),body:body.slice(0,4000)}:null;
+}
+// The production hosts a command names: an alias or address registered with supervise.cjs production, as a whole word.
+function productionHit(body,hosts){
+  return (hosts||[]).find(host=>new RegExp('(?:^|[^\\w.-])'+host.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:$|[^\\w.-])','i').test(body))||null;
+}
 const parsed=new Map();
 function agentRun(file,meta){
   let item=parsed.get(file);
-  if(!item)parsed.set(file,item={offset:0,model:null,effort:null,startedAt:null,lastAt:null,turnAt:null,activeMs:0,outputTokens:0,done:false,builds:[]});
+  if(!item)parsed.set(file,item={offset:0,model:null,effort:null,startedAt:null,lastAt:null,turnAt:null,activeMs:0,outputTokens:0,done:false,builds:[],writes:[]});
   const size=fs.statSync(file).size;
   if(size>item.offset){
     const fd=fs.openSync(file,'r'),buffer=Buffer.alloc(size-item.offset);
@@ -86,6 +99,8 @@ function agentRun(file,meta){
         if(Number.isFinite(at)){item.startedAt??=at;item.lastAt=at;}
         const image=Number.isFinite(at)&&imageCommand(payload);
         if(image&&item.builds.length<50)item.builds.push({at:new Date(at).toISOString(),turnId:item.turnId||null,command:image});
+        const write=Number.isFinite(at)&&writeCommand(payload);
+        if(write){item.writes.push({at:new Date(at).toISOString(),turnId:item.turnId||null,...write});if(item.writes.length>50)item.writes.shift();}
         if(row.type==='turn_context'){item.model=payload.model||item.model;item.effort=payload.effort||item.effort;}
         else if(payload.type==='task_started'){item.turnAt=at;item.turnStartedAt=at;item.turnId=payload.turn_id||null;item.done=false;item.completedAt=null;item.completedTurnId=null;}
         else if(payload.type==='task_complete'||payload.type==='turn_aborted'){if(item.turnAt)item.activeMs+=at-item.turnAt;item.turnAt=null;item.done=payload.type==='task_complete'&&!payload.error;item.completedAt=at;item.completedTurnId=payload.turn_id||item.turnId||null;}
@@ -95,7 +110,7 @@ function agentRun(file,meta){
   }
   const activeMs=item.activeMs+(item.turnAt&&item.lastAt?item.lastAt-item.turnAt:0);
   return {id:meta.id,path:meta.agent_path||null,model:item.model,effort:item.effort,startedAt:item.startedAt,lastAt:item.lastAt,active:Boolean(item.turnAt),turnStartedAt:item.turnStartedAt,turnId:item.turnId,sourceFile:file,outputTokens:item.outputTokens,done:item.done,
-    completedAt:item.completedAt||null,completedTurnId:item.completedTurnId||null,finished:Boolean(item.completedAt),seconds:activeMs/1000,builds:item.builds.slice()};
+    completedAt:item.completedAt||null,completedTurnId:item.completedTurnId||null,finished:Boolean(item.completedAt),seconds:activeMs/1000,builds:item.builds.slice(),writes:item.writes.slice()};
 }
 // Rollouts live in sessions/YYYY/MM/DD by local start date; subagents of this executor start after binding.
 const metas=new Map();
@@ -243,7 +258,7 @@ function resourceUse(snapshot){
   const candidates=[...(packages.ready||[]).filter(item=>item.independent&&item.safe),...(packages.blocked||[]).filter(item=>item.kind==='resource_conflict')].filter(startable);
   return resources.map(item=>({...item,waiting:candidates.filter(candidate=>uses(candidate,item.key).length).map(candidate=>candidate.id)}));
 }
-module.exports={IMAGE_BUILD,imageCommand,DEFAULTS,sessionsRoot,sessionFile,sessionFiles,markerIn,agentRuns,workerPaths,speed,rate,baseline,inFlight,sleptWithin,resourceUse};
+module.exports={IMAGE_BUILD,imageCommand,writeCommand,productionHit,DEFAULTS,sessionsRoot,sessionFile,sessionFiles,markerIn,agentRuns,workerPaths,speed,rate,baseline,inFlight,sleptWithin,resourceUse};
 if(require.main===module){
   const [command,runArg,...rest]=process.argv.slice(2);
   try{
