@@ -12,13 +12,15 @@ const openrouter=()=>require('./openrouter-route.cjs');
 const roles={executor:'xhigh',general:'medium',ui:'low'};
 const baseline=(role,model)=>workerBaseline(role,model)||roles[role];
 // Unsuccessful deliveries of one criterion, counted without reset (Jay 2026-11-26 decision 33; rework.cjs keeps the
-// count): the 1st, 3rd and 5th go back to the subagent that delivered, at the same model and effort (followup_task keeps
+// count): the 1st and 3rd go back to the subagent that delivered, at the same model and effort (followup_task keeps
 // its context and its trail of the error). The 2nd and 4th go to research first; then the 2nd opens a new subagent two
 // efforts higher (an open-source model cannot go higher, so it moves to the next open-source stop: DeepSeek to Muse), and
 // the 4th opens one on the executor's own model and effort. The 6th goes to research and then to Jay (no model here).
 // The research itself runs on the executor's own model and effort (Jay 2026-11-27 decision 50; it ran at xhigh on the
 // subagent ladder before, which put workspace E's research on DeepSeek at ladder step 4).
-const CEILING='max',RAISE_AT=2,MAINLINE_AT=4,JAY_AT=6;
+// The 5th waits for the supervisor's decision (Jay 2026-11-30 D33); the redo on that decision opens a new subagent on
+// the executor's own model and effort, as after the 4th.
+const CEILING='max',RAISE_AT=2,MAINLINE_AT=4,SUPERVISOR_AT=5,JAY_AT=6;
 const isOpen=id=>openrouter().choices.some(route=>route.model===id);
 // The models of a role's order that this inventory offers, front first.
 function orderOf(role,catalog,fourth){
@@ -69,7 +71,7 @@ function resolve(input) {
     // The mainline's model as the caller observed it (observedInput reads it from the calling chat's rollout).
     const subscriptionMainline=worker&&subscriptionOpenAI(input.executorModel)&&!crossFamily;
     // 1st, 3rd and 5th: the same subagent again, same model and effort, with the correction (followup_task).
-    if(step%2===1&&!override.model){
+    if(step%2===1&&step!==SUPERVISOR_AT&&!override.model){
       if(!input.previousModel||!input.previousEffort){unavailable('交回原子代理重做要附 previousModel 與 previousEffort（它剛才的模型與推理）');continue;}
       result.roles[role]={status:'ready',model:input.previousModel,effort:input.previousEffort,basis:'same-subagent',reuse:true};
       continue;
@@ -81,8 +83,8 @@ function resolve(input) {
     const allowed=usable.filter(item=>(stopIndex(item.id,side)??0)>=floorAt);
     let basis=Object.keys(override).length?'explicit-user-override':'role-policy', selected, restoreAfter;
     if(override.model)selected=catalog.find(x=>x.id===override.model);
-    else if(worker&&(step===MAINLINE_AT||research)){
-      // The 4th, and every research: the executor's own model and effort.
+    else if(worker&&(step===MAINLINE_AT||step===SUPERVISOR_AT||research)){
+      // The 4th, the 5th after the supervisor's decision, and every research: the executor's own model and effort.
       selected=catalog.find(x=>x.id===executorModel)||(isOpen(executorModel)?{id:executorModel,efforts:['max']}:null);basis='executor-equivalent';
     }else if(worker&&step===RAISE_AT&&!research&&input.previousModel&&isOpen(input.previousModel)){
       // An open-source model cannot raise its effort: the next open-source stop stands for the raise (DeepSeek to Muse).
@@ -102,7 +104,7 @@ function resolve(input) {
     let effort,extra={};
     if(override.effort)effort=override.effort;
     else if(open)effort='max';
-    else if(worker&&(step===MAINLINE_AT||research))effort=input.executorEffort||roles.executor;
+    else if(worker&&(step===MAINLINE_AT||step===SUPERVISOR_AT||research))effort=input.executorEffort||roles.executor;
     else if(worker&&step===RAISE_AT){
       const prior=input.previousEffort&&rank(input.previousEffort)>rank(baseline(role,selected.id))?input.previousEffort:baseline(role,selected.id);
       const want=Math.min(rank(prior)+2,rank(CEILING));

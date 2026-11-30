@@ -852,8 +852,8 @@ async function reworkDecisions(){
   let due=[];try{due=rework.alerts(run,binding);}catch(error){state.cycleAlert={ok:false,error:error.message,at:now()};return;}
   const asked=new Set(questions.load(run).items.map(item=>item.key));
   for(const alert of due.filter(item=>!asked.has(item.key)&&!(state.messages||[]).some(m=>m.key==='rework-decision-'+item.key))){
-    const prompt='LONG_TASK_REWORK_DECISION：驗收條文 '+alert.criterionId+' 這一輪已 '+alert.failures+' 次不合格，研究也登記了 '+alert.studies.length+' 次，這條停止派工與送驗，其他工作照常。\n'+
-      '請讀這 '+alert.failures+' 次交付、退件理由與研究結果（rework.cjs status、acceptance-history.jsonl），用 pending-decisions.cjs 在待決帳登記一題給 Jay：key '+alert.key+'、kind rework_decision，四段寫齊（情境、現況、選項含推薦、效果）。'+
+    const prompt='LONG_TASK_REWORK_DECISION：驗收條文 '+alert.criterionId+' '+alert.situation+(alert.trigger==='external'?'（你已決定過這條）':'')+'，這條停止派工與送驗，其他工作照常。\n'+
+      '請讀這條的交付、退件理由、研究、你的決定與非子代理責任的原因（rework.cjs status、acceptance-history.jsonl），用 pending-decisions.cjs 在待決帳登記一題給 Jay：key '+alert.key+'、kind rework_decision，四段寫齊（情境、現況、選項含推薦、效果）。'+
       '由 Veda 每天 07:00、13:00、19:00 的彙整問 Jay；整個任務停住時背景程式另外通知 Veda 背景執行序。Jay 在本對話在線時當場列出。Jay 裁決後，照錄他的原話用 rework.cjs resume 登記，這條才重新起算。\n'+rework.describe(alert,state.threadTitles?.supervisor);
     await sendAndRead(binding.supervisorId,prompt,'rework-decision-'+alert.key);
     state.cycleAlert={ok:true,key:alert.key,at:now()};checkpoint();return;

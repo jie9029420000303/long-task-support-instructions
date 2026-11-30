@@ -82,12 +82,19 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     const study=n=>f.journal({kind:'reset',criterionId:'C1',mode:'research',cycle:n,directCauses:['cause '+n],commonCause:'upstream '+n,solution:'fix '+n,at:new Date().toISOString()});
     const asSupervisor=fn=>withEnv({CODEX_THREAD_ID:'supervisor-chat',CODEX_SESSION_ID:'supervisor-chat',CLAUDE_SESSION_ID:'supervisor-chat'},fn);
     const row=()=>rework.status(f.root).find(s=>s.criterionId==='C1');
-    const expected=[[1,false,/交回剛交件的子代理/],[2,true,/先派研究子代理/],[3,false,/交回第 3 次/],[4,true,/先派研究子代理/],[5,false,/交回第 5 次/],[6,true,/先派研究子代理/]];
+    // Jay 2026-11-30 D33: the 5th waits for the supervisor, who asks the experts from the whole case and decides.
+    const qa=fs.mkdtempSync(path.join(os.tmpdir(),'v1140-qa-')),qaBefore=process.env.LONG_TASK_QA_ROOT;process.env.LONG_TASK_QA_ROOT=qa;
+    t.after(()=>{fs.rmSync(qa,{recursive:true,force:true});if(qaBefore===undefined)delete process.env.LONG_TASK_QA_ROOT;else process.env.LONG_TASK_QA_ROOT=qaBefore;});
+    const expected=[[1,false,/交回剛交件的子代理/],[2,true,/先派研究子代理/],[3,false,/交回第 3 次/],[4,true,/先派研究子代理/],[5,true,/等監督/],[6,true,/先派研究子代理/]];
     for(const [n,heldNow,next] of expected){
       f.fail('P'+n);
       assert.equal(row().failures,n);assert.equal(row().held,heldNow,'failure '+n);assert.match(row().next,next,'failure '+n);
       if(n===2||n===4){study(n/2);assert.equal(row().held,false,'a study lifts the hold at '+n);
         assert.match(row().next,n===2?/升兩檔/:/執行主線當下的模型/);}
+      if(n===5){const record=path.join(qa,'2026-11-30_系統整合_C1.md');
+        fs.writeFileSync(record,'# C1\n\n- 呼叫方：會計監督，監督，全案面\n\n## 回答全文\n\n結論：改用新的報表格式\n');
+        asSupervisor(()=>rework.decide(f.root,f.binding,{criterionId:'C1',decision:'改用新的報表格式',confidence:'high',qaRecords:[record]}));
+        assert.equal(row().held,false,'the decision lifts the hold');assert.match(row().next,/監督已決定/);}
       assert.deepEqual(rework.alerts(f.root,f.binding),[],'no question to Jay before the 6th study');
     }
     study(3);

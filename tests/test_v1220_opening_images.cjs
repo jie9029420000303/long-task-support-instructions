@@ -66,7 +66,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   test(platform+': opening research without a web search, or with a reference never seen after it, is refused',t=>{
     const f=opening(t);
     const silent=f.write([{text:'From the document: https://github.com/example/ocr'}]);
-    assert.throws(()=>f.notTemp(()=>rework.openingResearch(f.run,f.bound(),f.input(silent))),/沒有任何網路搜尋/);
+    assert.throws(()=>f.notTemp(()=>rework.openingResearch(f.run,f.bound(),f.input(silent))),/沒有網路搜尋/);
     const early=f.write([{text:'Planned https://github.com/example/ocr'},{search:'ocr tile batch'},{text:'nothing'}]);
     assert.throws(()=>f.notTemp(()=>rework.openingResearch(f.run,f.bound(),f.input(early))),/沒有出現在/);
     assert.throws(()=>f.notTemp(()=>rework.openingResearch(f.run,f.bound(),{...f.input(early),references:[{url:'https://github.com/example/ocr'}]})),/license/);

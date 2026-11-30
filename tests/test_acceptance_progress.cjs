@@ -99,7 +99,9 @@ for(const scripts of roots){
     const f=fixture(scripts),audit=require(path.join(scripts,'dispatch-audit.cjs')),state={};
     try{f.write();f.fail('p1');f.fail('p2');const first=audit.eventFor(audit.inspect(f.run,f.binding,state));audit.markAnnounced(state,first);
       f.reset();f.fail('p3');f.fail('p4');const second=audit.eventFor(audit.inspect(f.run,f.binding,state));assert.ok(second);assert.notEqual(first.id,second.id);assert.ok(second.issues.some(i=>i.kind==='acceptance_rework'));audit.markAnnounced(state,second);
-      f.fail('p5');assert.equal(audit.eventFor(audit.inspect(f.run,f.binding,state)),null);
+      // The 5th failure waits for the supervisor (Jay 2026-11-30 D33): one new review, then quiet.
+      f.fail('p5');const fifth=audit.eventFor(audit.inspect(f.run,f.binding,state));assert.ok(fifth.issues.some(i=>i.kind==='acceptance_supervisor'));audit.markAnnounced(state,fifth);
+      assert.equal(audit.eventFor(audit.inspect(f.run,f.binding,state)),null);
       f.snapshot.acceptance.items[0].status='PASS';f.attempt('t7','PASS');f.snapshot.acceptance.items[0].status='PENDING';f.write();assert.ok(audit.inspect(f.run,f.binding,state).newIssues.some(i=>i.kind==='acceptance_withdrawn'));
     }finally{f.close();}
   });

@@ -172,6 +172,17 @@ class DispatchGateTests(unittest.TestCase):
         self.addCleanup(gate.close)
         self.assertEqual(2, gate.run(hook_event_name="PreToolUse", tool_name="Agent", tool_input=tool).returncode, "other redos keep the role model")
 
+    def test_fifth_failure_redo_after_the_supervisor_decision_runs_on_the_mainline_model(self):
+        # 2026-11-30 D33：受監督時第 5 次不合格等監督決定；工作包寫 [監督決定] 5 後，與第 4 次研究後一樣用主線的模型與推理。
+        fifth = WP.format(errors=5) + "\n[研究登記] 2\n[研究登記] 4\n[上次推論] xhigh\n"
+        self.assertEqual(2, self.dispatch("lt-tech-worker-max", fifth, rows=(("WP-1", 5),)).returncode, "without a decision the 5th keeps its effort")
+        decided = fifth + "[監督決定] 5\n"
+        self.assertEqual(0, self.dispatch("lt-tech-worker-max", decided, rows=(("WP-1", 5),)).returncode)
+        tool = {"subagent_type": "lt-tech-worker-max", "model": "opus", "prompt": decided}
+        gate = Gate([user(SKILL_ROW)], state(rows=(("WP-1", 5),)))
+        self.addCleanup(gate.close)
+        self.assertEqual(0, gate.run(hook_event_name="PreToolUse", tool_name="Agent", tool_input=tool).returncode, "the decided redo may run on the mainline's model")
+
     def test_sixth_failure_waits_for_the_user_even_after_research(self):
         sixth = WP.format(errors=6) + "\n[研究登記] 2\n[研究登記] 4\n[研究登記] 6\n"
         result = self.dispatch("lt-tech-worker-medium", sixth, rows=(("WP-1", 6),))
