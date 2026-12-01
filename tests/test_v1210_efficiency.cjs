@@ -3,7 +3,8 @@
 //   no longer pass by rewriting the package baseline from its own time (workspace E: PDS26020017 went from 14.0 minutes
 //   to 120.1 minutes unfinished while baselines were rewritten from 22.2 to 224.4 minutes);
 // - raising or removing an expectation needs Jay's words, so the limit cannot drift up the same way;
-// - the criterion cannot be accepted or turned PASS while its latest run is too slow;
+// - the criterion cannot be accepted or turned PASS until every case has passed within its limit once; a later slow run
+//   does not take a pass back (Jay 2026-12-02: workspace E's I23 lost three passed cases to later runs, one 0.4 minute over);
 // - skipping research needs the supervisor (the mainline itself waived the 2nd failure of I07 and I23).
 const test=require('node:test');
 const assert=require('node:assert/strict');
@@ -67,13 +68,21 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
     assert.equal(efficiency.judge(criteria,attempt('A',5,'FAIL','r4'),[formal]),null,'a formal run already counted this attempt');
   });
 
-  test(platform+': the criterion may pass only when the latest run of every case passed within its limit',()=>{
+  test(platform+': the criterion may pass once every case has passed within its limit, and a later slow run does not take it back',()=>{
     const criteria={C1:table.C1};
     assert.match(efficiency.blockers(criteria,[],'C1')[0],/沒有實跑紀錄/);
     assert.match(efficiency.blockers(criteria,[attempt('B',5)],'C1').join(),/案例 A 沒有實跑紀錄/,'a case named in the table must be run');
     const slow={...attempt('A',30,'FAIL'),finishedAt:at(30)},fast={...attempt('A',10),startedAt:at(40),finishedAt:at(50)};
-    assert.equal(efficiency.blockers(criteria,[slow],'C1').length,1);
-    assert.deepEqual(efficiency.blockers(criteria,[slow,fast],'C1'),[],'the latest run decides');
+    const later={...attempt('A',30,'FAIL'),startedAt:at(60),finishedAt:at(90)},other={...attempt('B',5),id:'B-pass'};
+    assert.match(efficiency.blockers(criteria,[slow],'C1').join(),/還沒有在效率預期 14 分內通過/);
+    assert.deepEqual(efficiency.blockers(criteria,[slow,fast,other],'C1'),[],'a pass after a slow run counts');
+    assert.deepEqual(efficiency.blockers(criteria,[fast,later,other],'C1'),[],'a slow run after a pass does not take the pass back');
+    // A candidate change that lists the case as affected asks for a pass on the new candidate; an old pass that arrives
+    // late does not count for it, and a case the change leaves alone keeps its pass.
+    const change={kind:'change',id:'X1',fromRevision:'r1',toRevision:'r2',affectedCaseIds:['A'],requiredRegressionCaseIds:[]};
+    assert.match(efficiency.blockers(criteria,[fast,other,change],'C1').join(),/案例 A/);
+    assert.match(efficiency.blockers(criteria,[fast,other,change,{...fast,id:'late-r1'}],'C1').join(),/案例 A/,'a late pass on the old candidate');
+    assert.deepEqual(efficiency.blockers(criteria,[fast,other,change,{...fast,id:'A-r2',revision:'r2'}],'C1'),[],'passed again on the new candidate');
     assert.deepEqual(efficiency.blockers(criteria,[],'C2'),[],'criteria without an expectation are untouched');
   });
 

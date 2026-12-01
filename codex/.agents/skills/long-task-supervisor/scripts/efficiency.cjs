@@ -8,7 +8,7 @@
 // the supervisor's plan beside the locked contract, like the segment table; raising or removing one needs Jay's words.
 // A real run is an attempt row in acceptance-history.jsonl. One that took longer than its case's expectation cannot pass,
 // and a run that failed, too slow or unfinished, counts once per criterion and candidate revision toward the rework count
-// (rework.cjs); the supervisor cannot accept the criterion while the latest run of a case is too slow or missing.
+// (rework.cjs); the supervisor cannot accept the criterion while a case has no run that passed within its limit.
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
 const contract=require('./contract-state.cjs');
@@ -78,20 +78,33 @@ function judge(criteria,row,history,at=new Date().toISOString()){
   return {kind:'verdict',criterionId:row.criterionId,outcome:'FAIL',source:'efficiency',attemptId:row.id,caseId:row.caseId,revision:row.revision,
     ...(row.packageId?{packageId:row.packageId}:{}),minutes:round(minutes),limit,reason:where,at};
 }
-// Whether a criterion with an expectation may pass: every case named in it, and every case run so far, has a latest run
-// that passed within its limit. Returns the problems, empty when it may pass.
+// Whether a criterion with an expectation may pass: every case named in it, and every case run so far, has a run that
+// passed within its limit. A later slow or failed run does not take that back (Jay 2026-12-02「有跑過可以過就算了 不用
+// 一口氣」: one run slowed by the system voided cases already passed). A candidate change that lists the case as
+// affected asks for a pass on the new candidate, with the same valid revisions acceptance-audit counts.
+// Returns the problems, empty when it may pass.
 function blockers(criteria,history,criterionId){
   const expectation=criteria[criterionId];
   if(!expectation)return [];
-  const latest=new Map();
-  for(const row of history)if(row.kind==='attempt'&&row.criterionId===criterionId&&!(Date.parse(latest.get(row.caseId)?.finishedAt)>Date.parse(row.finishedAt)))latest.set(row.caseId,row);
+  const latest=new Map(),passed=new Set(),valid=new Map();
+  for(const row of history){
+    if(row.kind==='change'){
+      for(const revisions of valid.values())revisions.add(row.toRevision);
+      for(const caseId of [...(row.affectedCaseIds||[]),...(row.requiredRegressionCaseIds||[])]){valid.set(caseId,new Set([row.toRevision]));passed.delete(caseId);}
+      continue;
+    }
+    if(row.kind!=='attempt'||row.criterionId!==criterionId)continue;
+    if(!(Date.parse(latest.get(row.caseId)?.finishedAt)>Date.parse(row.finishedAt)))latest.set(row.caseId,row);
+    const current=!valid.has(row.caseId)||valid.get(row.caseId).has(row.revision);
+    if(current&&row.outcome==='PASS'&&round(minutesOf(row))<=limitOf(expectation,row.caseId))passed.add(row.caseId);
+  }
   const cases=new Set([...Object.keys(expectation.cases||{}),...latest.keys()]);
   if(!cases.size)return [criterionId+' 有效率預期，但還沒有任何實跑紀錄：請執行主線用 efficiency.cjs run 登記每個案例的實跑'];
   const out=[];
   for(const caseId of cases){
+    if(passed.has(caseId))continue;
     const row=latest.get(caseId),limit=limitOf(expectation,caseId);
-    if(!row)out.push(criterionId+' 的案例 '+caseId+' 沒有實跑紀錄');
-    else if(row.outcome!=='PASS'||round(minutesOf(row))>limit)out.push(criterionId+' 的案例 '+caseId+' 最近一次實跑 '+row.outcome+'、'+round(minutesOf(row))+' 分（效率預期 '+limit+' 分）');
+    out.push(row?criterionId+' 的案例 '+caseId+' 還沒有在效率預期 '+limit+' 分內通過的實跑（最近一次 '+row.outcome+'、'+round(minutesOf(row))+' 分）':criterionId+' 的案例 '+caseId+' 沒有實跑紀錄');
   }
   return out;
 }
