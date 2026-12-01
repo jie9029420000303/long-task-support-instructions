@@ -242,6 +242,49 @@ test('only a write that really runs on a production host counts: a script, a sea
   assert.equal(pace.productionWrite(undefined,hosts),null);
 });
 
+test('a script or SQL file run on production is read when the call is recorded (Jay 2026-12-01「正式機寫入的已知限制…要修」)',t=>{
+  const pace=require(path.join(codex,'pace.cjs'));
+  const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'codex-v1251-')));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  fs.mkdirSync(path.join(dir,'sub'));
+  fs.writeFileSync(path.join(dir,'fix.sql'),'-- one voucher\nDELETE FROM vouchers WHERE id=3;\n');
+  fs.writeFileSync(path.join(dir,'read.sql'),'select * from vouchers;\n');
+  fs.writeFileSync(path.join(dir,'migrate.js'),"await db.query('UPDATE vouchers SET status=1')\n");
+  fs.writeFileSync(path.join(dir,'deploy.sh'),'cd app\npsql -c "DROP TABLE x"\n');
+  fs.writeFileSync(path.join(dir,'sub','seed.sql'),'INSERT INTO t VALUES (1);\n');
+  const hosts=['ops-accounting','ops-accounting-db'];
+  const shell=(cmd,workdir)=>({type:'function_call',name:'exec_command',arguments:JSON.stringify(workdir?{cmd,workdir}:{cmd})});
+  const judge=(payload,cwd)=>{const write=pace.writeCommand(payload,cwd);return write&&pace.productionWrite(write.commands,hosts,write.files)?.host||null;};
+  // The command line has no write word; the file it runs or feeds on production has one. A file copied with scp in the
+  // same call is known by its path on the host.
+  for(const [cmd,host] of [
+    ['psql -h ops-accounting-db -f fix.sql','ops-accounting-db'],
+    ['psql -h ops-accounting-db --file=fix.sql','ops-accounting-db'],
+    ['DATABASE_URL=postgres://u@ops-accounting-db/x node migrate.js','ops-accounting-db'],
+    ['DATABASE_URL=postgres://u@ops-accounting-db/x bash deploy.sh','ops-accounting-db'],
+    ["ssh ops-accounting 'bash -s' < deploy.sh",'ops-accounting'],
+    ['cat fix.sql | psql -h ops-accounting-db','ops-accounting-db'],
+    ['cd sub && psql -h ops-accounting-db -f seed.sql','ops-accounting-db'],
+    ['scp fix.sql ops-accounting:/tmp/ && ssh ops-accounting psql -f /tmp/fix.sql','ops-accounting'],
+    ['scp deploy.sh ops-accounting:run.sh; ssh ops-accounting bash run.sh','ops-accounting']])
+    assert.equal(judge(shell(cmd,dir)),host,cmd);
+  // Not on production, a file without a write, a file only on the host, an upload, a read, or a local run.
+  for(const cmd of ['psql -h localhost -f fix.sql','psql -h ops-accounting-db -f read.sql','ssh ops-accounting psql -f fix.sql',
+    'scp fix.sql ops-accounting:/tmp/','ssh ops-accounting "cat > /tmp/fix.sql" < fix.sql','cat fix.sql','sed -n 1,5p fix.sql','bash deploy.sh',
+    'ssh ops-accounting bash -n deploy.sh','DATABASE_URL=postgres://u@ops-accounting-db/x bash -n deploy.sh'])
+    assert.equal(judge(shell(cmd,dir)),null,cmd);
+  // 12/01 workspace E: a readback script set a web address on production and listed writes it refuses to send.
+  fs.writeFileSync(path.join(dir,'readback.sh'),'LOGIN_URL="https://ops-accounting/login"\nfor c in "git pull" "psql -c \'DELETE FROM t\'"; do deny "$c"; done\n');
+  assert.equal(judge(shell('bash readback.sh',dir)),null,'a web address is not a database connection');
+  assert.equal(judge(shell('bash -n readback.sh',dir)),null,'a syntax check runs nothing');
+  // The directory is the call's workdir, a string constant of a code-mode script, or else the thread's.
+  assert.equal(judge(shell('psql -h ops-accounting-db -f fix.sql'),dir),'ops-accounting-db');
+  assert.equal(judge(shell('psql -h ops-accounting-db -f fix.sql')),null,'no directory known, a relative file is not read');
+  const call={type:'custom_tool_call',name:'exec',input:'const wt='+JSON.stringify(dir)+';\nawait tools.exec_command({cmd:"psql -h ops-accounting-db -f fix.sql",workdir:wt});'};
+  assert.equal(judge(call),'ops-accounting-db');
+  assert.match(pace.productionWrite(pace.writeCommand(call).commands,hosts,pace.writeCommand(call).files).command,/^fix\.sql：.*DELETE FROM vouchers/,'the note names the file');
+});
+
 function watcherFixture(){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'codex-v1230-')));
   const home=path.join(root,'codex-home'),source=path.join(root,'source.txt');fs.writeFileSync(source,'Keep the work moving\n');

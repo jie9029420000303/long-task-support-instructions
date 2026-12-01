@@ -134,6 +134,7 @@ function trackTools(state,row,boundAt=0,sourceFile=null,sourceOffset=null){
   if(row.type==='event_msg' && payload.type==='task_complete' && state.workerMailTurn && state.workerMailTurn.id===payload.turn_id &&
      require('./worker-handoff.cjs').isUnreadable(payload.error))state.workerMailTurn.unreadable=true;
   // A permission mode is context, not evidence that any operation was rejected.
+  if(row.type==='turn_context'&&payload.cwd)state.executorCwd=payload.cwd;
   const applied=row.type==='turn_context'?payload:row.type==='event_msg'&&payload.type==='thread_settings_applied'?payload.thread_settings||{}:null;
   if(applied&&(applied.approval_policy||applied.model))state.executorSettings={approvalPolicy:applied.approval_policy||state.executorSettings?.approvalPolicy||null,
     reviewer:applied.approvals_reviewer||state.executorSettings?.reviewer||null,model:applied.model||state.executorSettings?.model||null,
@@ -164,7 +165,7 @@ function trackTools(state,row,boundAt=0,sourceFile=null,sourceOffset=null){
     // The mainline's own image builds, counted per segment on the dashboard (Jay 2026-11-28 3A).
     if(Date.parse(at)>=boundAt&&pace.imageCommand(payload)){const builds=state.imageBuilds||=[];builds.push({at,by:'executor'});if(builds.length>300)builds.splice(0,builds.length-300);}
     // The mainline's database writes, matched against the production hosts by the watcher (native-watch productionWriteNotice).
-    const write=Date.parse(at)>=boundAt&&pace.writeCommand(payload);
+    const write=Date.parse(at)>=boundAt&&pace.writeCommand(payload,state.executorCwd);
     if(write){const writes=state.dbWrites||=[];writes.push({at,turnId:state.selfWork?.turnId||null,...write});if(writes.length>20)writes.splice(0,writes.length-20);}
     const items=state.callItems||={};items[payload.call_id]=workItem(payload);
     const keys=Object.keys(items);if(keys.length>50)for(const key of keys.slice(0,keys.length-50))delete items[key];

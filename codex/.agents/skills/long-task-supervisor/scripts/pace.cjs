@@ -72,9 +72,10 @@ function imageCommand(payload){
 const unquote=text=>text.replace(/\\(.)/g,(match,char)=>({n:'\n',t:'\t',r:'\r'})[char]??char);
 // Commands a tool call will run: exec_command calls inside a code-mode exec script, or a direct call's arguments. In a
 // script, ${NAME} is filled in from a plain string constant of the same script (const HOST="ops-accounting").
+const constantsOf=input=>new Map([...input.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(["'\x60])((?:\\.|(?!\2)[^\\$])*)\2/g)].map(match=>[match[1],unquote(match[3])]));
 function commandsOf(payload){
   if(payload.type==='custom_tool_call'&&typeof payload.input==='string'){
-    const constants=new Map([...payload.input.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(["'\x60])((?:\\.|(?!\2)[^\\$])*)\2/g)].map(match=>[match[1],unquote(match[3])]));
+    const constants=constantsOf(payload.input);
     return [...payload.input.matchAll(/\bcmd\s*:\s*(["'\x60])((?:\\.|(?!\1)[^\\])*)\1/g)]
       .map(match=>unquote(match[2]).replace(/\$\{(\w+)\}/g,(text,name)=>constants.get(name)??text));
   }
@@ -82,6 +83,16 @@ function commandsOf(payload){
     try{const args=JSON.parse(payload.arguments||'{}'),value=args.cmd??args.command;return [Array.isArray(value)?value.at(-1):value].filter(item=>typeof item==='string');}catch{}
   }
   return [];
+}
+// The directory a call runs in: exec_command's workdir, written out or as a string constant of the script.
+function workdirOf(payload){
+  if(payload.type==='custom_tool_call'&&typeof payload.input==='string'){
+    const match=/\bworkdir\s*:\s*(?:(["'\x60])((?:\\.|(?!\1)[^\\$])*)\1|(\w+))/.exec(payload.input);
+    if(!match)return null;
+    return match[3]?constantsOf(payload.input).get(match[3])??null:unquote(match[2]);
+  }
+  if(payload.type==='function_call'){try{const value=JSON.parse(payload.arguments||'{}').workdir;return typeof value==='string'?value:null;}catch{}}
+  return null;
 }
 // A database write or a change of its structure (Jay 2026-11-30 item 7 A) that is sent to a production host (Jay
 // 2026-12-01 第 1 題甲: only what really runs there counts; writing a script, searching and reading do not). Matching
@@ -98,13 +109,93 @@ const WRAPPERS=new Set(['sudo','env','nohup','time','command','exec','nice','do'
 const SHELLS=new Set(['bash','sh','zsh','dash']);
 const SSH_VALUE_OPTIONS=new Set([...'BbcDEeFIiJLlmOoPpQRSWw']);
 const snippet=(text,index)=>text.slice(Math.max(0,index-60),index+160).replace(/\s+/g,' ').trim();
-// Calls with a database-write word keep their commands; whether one of them reaches production is decided against the
-// run's hosts (productionWrite), which the watcher reads at that time.
-function writeCommand(payload){
+// Calls with a database-write word, in their own text or in a script or SQL file they run (scriptFiles), keep their
+// commands and those files; whether one of them reaches production is decided against the run's hosts
+// (productionWrite), which the watcher reads at that time. cwd is the thread's directory, for calls that name none.
+function writeCommand(payload,cwd){
   if(!['custom_tool_call','function_call'].includes(payload?.type))return null;
-  const commands=commandsOf(payload).filter(command=>DB_WRITE.test(command));
+  const all=commandsOf(payload),workdir=workdirOf(payload)?.replace(/^~(?=\/|$)/,os.homedir());
+  const base=workdir&&path.isAbsolute(workdir)?workdir:workdir&&cwd?path.resolve(cwd,workdir):cwd||null;
+  const files=scriptFiles(all,base),names=Object.keys(files);
+  const commands=names.length?all:all.filter(command=>DB_WRITE.test(command));
   if(!commands.length)return null;
-  return {command:snippet(commands[0],DB_WRITE.exec(commands[0]).index),commands:commands.map(command=>command.slice(0,4000))};
+  const written=commands.find(command=>DB_WRITE.test(command));
+  const command=written?snippet(written,DB_WRITE.exec(written).index):names[0]+'：'+snippet(files[names[0]],DB_WRITE.exec(files[names[0]]).index);
+  return {command,commands:commands.map(command=>command.slice(0,4000)),...(names.length?{files}:{})};
+}
+// Script and SQL files a call runs or feeds to a program, read when the call is recorded (Jay 2026-12-01「正式機寫入的
+// 已知限制…要修」): psql -h <production> -f x.sql, DATABASE_URL=<production> node migrate.js, ssh <production> 'bash -s' <
+// deploy.sh and cat x.sql | psql -h <production> keep no write word in their own text. A word naming a local file is
+// read from the call's directory, after any cd on the same line; a file copied to a host with scp or rsync in the same
+// call is also known by its path there, so ssh <production> psql -f /tmp/x.sql finds it. Other files on a remote host
+// cannot be read and are not judged. Only files holding a write word are kept, cut to 20000 characters around the first.
+const FILE_LIMIT=1<<20,FILE_KEEP=20000,fileCache=new Map();
+const fileKey=word=>word.replace(/^\d*</,'').replace(/^--?[A-Za-z][\w-]*=/,'');
+function writeFile(file){
+  let stat;try{stat=fs.statSync(file);}catch{return null;}
+  if(!stat.isFile()||stat.size>FILE_LIMIT)return null;
+  const key=file+'|'+stat.mtimeMs+'|'+stat.size;
+  if(!fileCache.has(key)){
+    let kept=null;
+    try{
+      const text=fs.readFileSync(file,'utf8'),found=DB_WRITE.exec(text);
+      if(found){const start=Math.max(0,Math.min(found.index-FILE_KEEP/2,text.length-FILE_KEEP));kept=text.slice(start,start+FILE_KEEP);}
+    }catch{}
+    if(fileCache.size>2000)fileCache.clear();
+    fileCache.set(key,kept);
+  }
+  return fileCache.get(key);
+}
+function scriptFiles(commands,base){
+  const files={};
+  const localPath=(dir,word)=>{
+    if(!word||/[$*?\x60]/.test(word))return null;
+    const expanded=word.replace(/^~(?=\/|$)/,os.homedir());
+    return path.isAbsolute(expanded)?expanded:dir?path.resolve(dir,expanded):null;
+  };
+  const visit=(script,dir,remote,depth)=>{
+    if(depth>4)return;
+    const {text,bodies}=hereDocuments(script);
+    for(const item of simpleCommands(text)){
+      const words=wordsOf(item.raw.replace(/<<\u0001\d+\u0001/g,'')),at=programAt(words),program=path.basename(words[at]||'');
+      const fed=[...item.raw.matchAll(/<<\u0001(\d+)\u0001/g)].map(match=>bodies[match[1]]);
+      if(SHELLS.has(program)){
+        const flag=words.findIndex((word,position)=>position>at&&/^-[a-z]*c[a-z]*$/.test(word));
+        for(const inner of flag>0&&words[flag+1]!==undefined?[words[flag+1]]:fed)visit(inner,dir,remote,depth+1);
+      }
+      if(program==='ssh'){
+        const hostAt=sshHostAt(words,at);
+        if(hostAt>=0)for(const inner of [words.slice(hostAt+1).join(' '),...fed])visit(inner,null,true,depth+1);
+      }
+      if(remote)continue;
+      if(program==='cd'){dir=localPath(dir,words[at+1]||'~')||dir;continue;}
+      if(program==='scp'||program==='rsync'){
+        const args=words.slice(at+1).filter(word=>!word.startsWith('-')),target=/^[^\/:]+:(.*)$/.exec(args.at(-1)||'');
+        if(target)for(const source of args.slice(0,-1)){
+          const kept=writeFile(localPath(dir,source)||'');
+          if(kept)files[!target[1]||target[1].endsWith('/')?target[1]+path.basename(source):target[1]]=kept;
+        }
+        continue;
+      }
+      if(TEXT_ONLY.has(program)&&item.sep!=='|')continue;
+      // What ssh itself reads locally is only its input; the words after the host run on the host.
+      const named=program==='ssh'?words.flatMap((word,index)=>word==='<'?[words[index+1]||'']:/^\d*<[^<]/.test(word)?[word]:[]):words.slice(at);
+      for(const word of named){
+        const name=fileKey(word),file=localPath(dir,name),kept=file&&!Object.hasOwn(files,name)&&writeFile(file);
+        if(kept)files[name]=kept;
+      }
+    }
+  };
+  for(const command of commands)visit(command,base,false,0);
+  return files;
+}
+// The first write in what a command runs or is fed, shown with the file it is in.
+function firstWrite(parts){
+  for(const part of parts){
+    const found=DB_WRITE.exec(part.text);
+    if(found)return part.file?part.file+'：'+snippet(part.text,found.index):snippet((part.lead||'')+part.text,(part.lead||'').length+found.index);
+  }
+  return null;
 }
 // Here-document bodies are cut out and kept by number, so a body is read only with the program it feeds.
 function hereDocuments(script){
@@ -155,9 +246,11 @@ function programAt(words){
   return index;
 }
 // The production host a word list connects to: a connection URL or host= anywhere, or the value of -h, --host or -H.
+// A web address is a page, not a connection: on 12/01 a readback script's https://<production>/login assignment made
+// every later line count as sent to production, its deny-list test strings included.
 function connectionOf(words,named){
   for(const [index,word] of words.entries()){
-    const values=[...word.matchAll(/[a-z][\w+.-]*:\/\/(?:[^@\/\s'"]*@)?\[?([^:\/\s?#'"\]]+)/gi),...word.matchAll(/\bhost=([^\s'";]+)/gi)].map(match=>match[1]);
+    const values=[...word.matchAll(/(?<![\w+.-])(?!https?:\/\/)[a-z][\w+.-]*:\/\/(?:[^@\/\s'"]*@)?\[?([^:\/\s?#'"\]]+)/gi),...word.matchAll(/\bhost=([^\s'";]+)/gi)].map(match=>match[1]);
     const option=/^(?:-h|-H|--host|--hostname)$/.test(word)?words[index+1]:/^--host(?:name)?=(.+)$/.exec(word)?.[1]??/^-[hH](\S+)$/.exec(word)?.[1];
     if(option)values.push(...[...option.matchAll(/:\/\/(?:[^@\/\s]*@)?([^:\/\s]+)/g)].map(match=>match[1]),option);
     const host=values.map(named).find(Boolean);
@@ -174,48 +267,62 @@ function sshHostAt(words,from){
   }
   return -1;
 }
-// One shell script: production is the host it already runs on (inside ssh) or null.
-function scanScript(script,named,production,depth){
+// One shell script: production is the host it already runs on (inside ssh) or null. files holds the script and SQL
+// files the call runs or is fed (scriptFiles), by the word that names them.
+function scanScript(script,named,production,depth,files={}){
   if(depth>4)return null;
   const {text,bodies}=hereDocuments(script),commands=simpleCommands(text);
   const fedOf=raw=>raw.replace(/<<\u0001(\d+)\u0001/g,(match,number)=>'\n'+bodies[number]+'\n');
+  const wordList=raw=>wordsOf(raw.replace(/<<\u0001\d+\u0001/g,''));
+  const filesOf=words=>words.map(fileKey).filter(name=>Object.hasOwn(files,name)).map(name=>({file:name,text:files[name]}));
   let connected=production;
   for(const [index,item] of commands.entries()){
-    const words=wordsOf(item.raw.replace(/<<\u0001\d+\u0001/g,'')),at=programAt(words),program=path.basename(words[at]||'');
+    const words=wordList(item.raw),at=programAt(words),program=path.basename(words[at]||'');
     const fed=[...item.raw.matchAll(/<<\u0001(\d+)\u0001/g)].map(match=>bodies[match[1]]);
-    const piped=[];for(let before=index;before>0&&commands[before-1].sep==='|';before--)piped.unshift(fedOf(commands[before-1].raw));
+    const piped=[],pipedFiles=[];
+    for(let before=index;before>0&&commands[before-1].sep==='|';before--){
+      piped.unshift(fedOf(commands[before-1].raw));pipedFiles.unshift(...filesOf(wordList(commands[before-1].raw)));
+    }
     if(SHELLS.has(program)){
+      // bash -n only reads a script for its syntax.
+      const options=[];for(let next=at+1;next<words.length&&words[next].startsWith('-');next++)options.push(words[next]);
+      if(options.some(option=>/^-[a-z]*n[a-z]*$/.test(option)))continue;
       const flag=words.findIndex((word,position)=>position>at&&/^-[a-z]*c[a-z]*$/.test(word));
-      const inner=flag>0&&words[flag+1]!==undefined?[words[flag+1]]:fed;
-      for(const script of inner){const hit=scanScript(script,named,connected,depth+1);if(hit)return hit;}
+      const inner=flag>0&&words[flag+1]!==undefined?[words[flag+1]]:[...fed,...filesOf(words.slice(at+1)).map(part=>part.text)];
+      for(const script of inner){const hit=scanScript(script,named,connected||connectionOf(words,named),depth+1,files);if(hit)return hit;}
       continue;
     }
     if(program==='ssh'){
       const hostAt=sshHostAt(words,at),host=hostAt>=0?named(words[hostAt]):null;
       if(!host)continue;
       const remote=words.slice(hostAt+1).join(' ');
-      if(!remote.trim()){for(const script of fed){const hit=scanScript(script,named,host,depth+1);if(hit)return hit;}continue;}
-      const hit=scanScript(remote,named,host,depth+1);if(hit)return hit;
-      const input=[...piped,...fed].join('\n'),found=DB_WRITE.exec(input),first=wordsOf(remote);
-      if(found&&!TEXT_ONLY.has(path.basename(first[programAt(first)]||'')))return {host,command:snippet(remote+' <<< '+input,remote.length+5+found.index)};
+      if(!remote.trim()){
+        for(const script of [...fed,...filesOf(words).map(part=>part.text)]){const hit=scanScript(script,named,host,depth+1,files);if(hit)return hit;}
+        continue;
+      }
+      const hit=scanScript(remote,named,host,depth+1,files);if(hit)return hit;
+      const first=wordsOf(remote);
+      if(TEXT_ONLY.has(path.basename(first[programAt(first)]||'')))continue;
+      const written=firstWrite([{lead:remote+' <<< ',text:[...piped,...fed].join('\n')},...pipedFiles]);
+      if(written)return {host,command:written};
       continue;
     }
     if(TEXT_ONLY.has(program))continue;
     const reached=connected||connectionOf(words,named);
     if(at>=words.length||program==='export'){if(reached)connected=reached;continue;}
     if(!reached)continue;
-    const body=[...piped,fedOf(item.raw)].join('\n'),found=DB_WRITE.exec(body);
-    if(found)return {host:reached,command:snippet(body,found.index)};
+    const written=firstWrite([{text:[...piped,fedOf(item.raw)].join('\n')},...pipedFiles,...filesOf(words.slice(at))]);
+    if(written)return {host:reached,command:written};
   }
   return null;
 }
 // The first command of a call that writes on one of the run's production hosts (supervise.cjs production): {host,command}.
 // A host is matched as a whole name, with any user@ and :port taken off. Writes recorded before v1.25.0 kept no commands
-// and are not judged again.
-function productionWrite(commands,hosts){
+// and are not judged again; files are the script and SQL files the call ran (writeCommand).
+function productionWrite(commands,hosts,files){
   if(!Array.isArray(commands)||!hosts?.length)return null;
   const named=value=>{const name=String(value||'').replace(/^[^@\/]*@/,'').replace(/:\d+$/,'').toLowerCase();return hosts.find(host=>host.toLowerCase()===name)||null;};
-  for(const command of commands){const hit=scanScript(String(command),named,null,0);if(hit)return hit;}
+  for(const command of commands){const hit=scanScript(String(command),named,null,0,files||{});if(hit)return hit;}
   return null;
 }
 const parsed=new Map();
@@ -235,9 +342,9 @@ function agentRun(file,meta){
         if(Number.isFinite(at)){item.startedAt??=at;item.lastAt=at;}
         const image=Number.isFinite(at)&&imageCommand(payload);
         if(image&&item.builds.length<50)item.builds.push({at:new Date(at).toISOString(),turnId:item.turnId||null,command:image});
-        const write=Number.isFinite(at)&&writeCommand(payload);
+        const write=Number.isFinite(at)&&writeCommand(payload,item.cwd);
         if(write){item.writes.push({at:new Date(at).toISOString(),turnId:item.turnId||null,...write});if(item.writes.length>50)item.writes.shift();}
-        if(row.type==='turn_context'){item.model=payload.model||item.model;item.effort=payload.effort||item.effort;}
+        if(row.type==='turn_context'){item.cwd=payload.cwd||item.cwd;item.model=payload.model||item.model;item.effort=payload.effort||item.effort;}
         else if(payload.type==='task_started'){item.turnAt=at;item.turnStartedAt=at;item.turnId=payload.turn_id||null;item.done=false;item.completedAt=null;item.completedTurnId=null;}
         else if(payload.type==='task_complete'||payload.type==='turn_aborted'){if(item.turnAt)item.activeMs+=at-item.turnAt;item.turnAt=null;item.done=payload.type==='task_complete'&&!payload.error;item.completedAt=at;item.completedTurnId=payload.turn_id||item.turnId||null;}
         else if(payload.type==='token_count'&&payload.info?.total_token_usage)item.outputTokens=payload.info.total_token_usage.output_tokens||0;
