@@ -15,7 +15,8 @@ const FILE='pending-decisions.json';
 const KINDS={defer_scope:'推薦延後、不做或少做',restrict:'推薦新增、保留限制或在使用者規則上開例外',manual_alternative:'推薦人手處理且另有自動選項',irreversible:'不可逆（改寫 Git 歷史、未授權的正式部署等）',paid:'付費（開工時沒授權或超出上限的）',delete:'刪除或永久改動既有資料（開發過程產物除外）',credential:'帳號或憑證（開工時沒授權的）',external:'正式對外發送（寄信、對客戶或公開發布；非測試）',
   prohibition:'推翻你的禁令',acceptance:'改驗收條文（新增或加嚴驗收細節、縮窄、列例外、換證據）',user_action:'要你本人操作，或只有你知道的事實',major_change:'超出契約目標或範圍、沒有明確推薦的變更',gate:'你在契約自設的核准關卡',
   rework_decision:'同一驗收條文第 6 次不合格、研究也做完，接下來怎麼做（這條暫停，其他工作照常）',
-  design:'契約範圍內的重大設計、技術路線或做法選擇（監督可代決，要寫資源與效率影響和技術說法的查證程度）'};
+  design:'契約範圍內的重大設計、技術路線或做法選擇（監督可代決，要寫資源與效率影響和技術說法的查證程度）',
+  routine:'一般處置（契約範圍內、不涉及設計或技術路線的執行處置，只由監督代決）'};
 // Kinds the supervisor may never decide in his place. acceptance: adding acceptance detail asks Jay first (Jay
 // 2026-11-24「可以要求要增加驗收的細節，但前提是要先問過我」); rework_decision (Jay 2026-11-26) is his ruling on a criterion that failed six times, closed only by his answer.
 const MUST_ASK=['defer_scope','restrict','manual_alternative','external','paid','delete','prohibition','user_action','credential','irreversible','gate','acceptance','rework_decision'];
@@ -39,6 +40,7 @@ function store(run,ledger){const file=path.join(run,FILE);fs.writeFileSync(file+
 // be in the effective contract (Jay 2026-11-24 子題丙: two checks, no new required fields on a delegation).
 function check(value,key,active){
   need(Object.hasOwn(KINDS,value.kind),key+': kind must be one of '+Object.keys(KINDS).join(', ')+'; the supervisor decides anything else itself');
+  need(value.kind!=='routine',key+': routine（一般處置）由監督自己決定，用 delegate 登記');
   for(const field of ['ask','recommend','why'])need(text(value[field]),key+': a pending item needs '+field);
   const options=value.options===undefined?[]:value.options;
   need(Array.isArray(options)&&options.every(text),key+': options must be a list of choices');
@@ -172,18 +174,23 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
   }
   // A decision the supervisor made in Jay's place under the spec (Jay 2026-11-09): what was asked, what it chose, on
   // what basis, and how to undo it. An open item it can decide after all becomes delegated under the same key, and a
-  // later delegate on the same key revises the decision.
+  // later delegate on the same key revises the decision. Every delegation names its kind (Jay 2026-12-01 第 2 題甲): with
+// the kind optional, 53 of workspace E's 62 delegations from 11/30 14:02 to 12/01 10:00 left it out, design decisions
+// among them (the production build's memory limit, a new tax check), and none of those had to show its cost or how
+// its technical claims were checked. An open item keeps its own kind when the delegation does not name one.
+  const delegable=Object.keys(KINDS).filter(kind=>!MUST_ASK.includes(kind));
   for(const item of change.delegate||[]){
     const key=once(item?.key),old=byKey.get(key);
     need(!old||isOpen(old)||old.status==='delegated',key+' is already '+old?.status+'; a delegated decision needs an open or delegated item, or a new key');
     for(const field of ['ask','choice','basis','revert'])need(text(item[field]),key+': a delegated decision needs '+field+' (revert says how Jay can undo it)');
-    need(item.kind==null||Object.hasOwn(KINDS,item.kind),key+': kind must be one of '+Object.keys(KINDS).join(', '));
-    need(!MUST_ASK.includes(item.kind) && !MUST_ASK.includes(old?.kind),key+': this recommendation needs Jay’s answer; record it with raise or answer');
-    const delegated={choice:item.choice.trim(),basis:item.basis.trim(),revert:item.revert.trim(),...delegateDetail(item,key),at};
+    const kind=item.kind??(old&&isOpen(old)?old.kind:null);
+    need(Object.hasOwn(KINDS,kind),key+': 代決要寫 kind：design（契約範圍內的重大設計、技術路線或做法選擇，另寫 impact 與 claims）、major_change（沒有明確推薦的超出範圍變更），或 routine（其他一般處置）');
+    need(!MUST_ASK.includes(kind) && !MUST_ASK.includes(old?.kind),key+': this recommendation needs Jay’s answer; record it with raise or answer (a delegation takes '+delegable.join(', ')+')');
+    const delegated={choice:item.choice.trim(),basis:item.basis.trim(),revert:item.revert.trim(),...delegateDetail({...item,kind},key),at};
     if(old){(old.history||=[]).push({at,...pick(old),status:old.status,...(old.delegated?{delegated:old.delegated}:{})});
-      Object.assign(old,{status:'delegated',ask:item.ask.trim(),...(item.kind?{kind:item.kind}:{}),delegated,updatedAt:at});}
+      Object.assign(old,{status:'delegated',ask:item.ask.trim(),kind,delegated,updatedAt:at});}
     else{twin(ledger,key,item.ask);
-      const added={key,kind:item.kind||null,ask:item.ask.trim(),status:'delegated',raisedAt:at,updatedAt:at,presentedAt:null,answer:null,withdrawn:null,delegated,history:[]};
+      const added={key,kind,ask:item.ask.trim(),status:'delegated',raisedAt:at,updatedAt:at,presentedAt:null,answer:null,withdrawn:null,delegated,history:[]};
       ledger.items.push(added);byKey.set(key,added);}
     result.delegatedKeys.push(key);
   }
