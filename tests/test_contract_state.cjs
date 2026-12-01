@@ -107,6 +107,10 @@ for(const skill of roots){
    assert.deepEqual(startContract({contract:f.contract,allowedRoots:[f.root]}),{contract:f.contract,inherited:null});
    const started=startContract({inheritFrom:f.run,allowedRoots:[f.root]});
    assert.deepEqual(started.contract,f.contract);assert.deepEqual(started.inherited.summary.authorizationUpdates,['visual']);
+   // The production hosts registered at the opening go on with the task (Jay 2026-12-01).
+   assert.ok(!started.inherited.files.includes('production.json'),'nothing registered, nothing carried');
+   fs.writeFileSync(path.join(f.run,'production.json'),JSON.stringify({hosts:['ops-accounting']}));
+   assert.ok(startContract({inheritFrom:f.run,allowedRoots:[f.root]}).inherited.files.includes('production.json'));
   }finally{fs.rmSync(f.root,{recursive:true,force:true});}
  });
 }

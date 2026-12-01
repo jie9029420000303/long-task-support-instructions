@@ -107,12 +107,20 @@ for (const [platform,dir] of versions) {
 
 test('Codex run binds two exact threads and is not active before a verified read',()=>{
   const f=fixture(),run=path.join(f.root,'run'),input=path.join(f.root,'input.json');
-  fs.writeFileSync(input,JSON.stringify({loginSites:[],projectRoot:f.root,allowedRoots:[f.root],
-    supervisorId:'supervisor-thread',executorId:'executor-thread',contract:f.contract}));
+  const value={loginSites:[],projectRoot:f.root,allowedRoots:[f.root],supervisorId:'supervisor-thread',executorId:'executor-thread',contract:f.contract};
   const script=versions[0][1]+'/supervise.cjs';
   const env={...process.env,CODEX_THREAD_ID:'supervisor-thread',CODEX_TURN_ID:'supervisor-turn'};
+  // The production hosts are named at the opening, [] when the task has none (Jay 2026-12-01): without them the
+  // production-write notice never starts, and registering them was only asked in the skill text.
+  for(const production of [undefined,'ops-accounting',['ops accounting']]){
+    fs.writeFileSync(input,JSON.stringify({...value,production}));
+    assert.throws(()=>execFileSync(process.execPath,[script,'init',run,input],{env,stdio:'pipe'}),error=>/production/.test(error.stderr),String(production));
+    assert.equal(fs.existsSync(run),false,'a refusal leaves no run behind');
+  }
+  fs.writeFileSync(input,JSON.stringify({...value,production:[' ops-accounting','157.230.33.83','ops-accounting']}));
   const initialized=JSON.parse(execFileSync(process.execPath,[script,'init',run,input],{env}).toString());
   assert.equal(initialized.executorId,'executor-thread');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(run,'production.json'))).hosts,['ops-accounting','157.230.33.83']);
   const status=JSON.parse(execFileSync(process.execPath,[script,'status',run],{env}).toString());
   assert.equal(status.active,false);
   assert.equal(status.readVerified,false);
@@ -121,7 +129,7 @@ test('Codex run binds two exact threads and is not active before a verified read
 
 test('Codex existing executor requires a baseline turn as well as a cursor',()=>{
   const f=fixture(),run=path.join(f.root,'run'),input=path.join(f.root,'input.json');
-  const value={loginSites:[],projectRoot:f.root,allowedRoots:[f.root],supervisorId:'supervisor-thread',
+  const value={loginSites:[],production:[],projectRoot:f.root,allowedRoots:[f.root],supervisorId:'supervisor-thread',
     executorId:'executor-thread',executorCursor:'cursor-7',contract:f.contract};
   fs.writeFileSync(input,JSON.stringify(value));
   const script=versions[0][1]+'/supervise.cjs',env={...process.env,CODEX_THREAD_ID:'supervisor-thread',CODEX_TURN_ID:'supervisor-turn'};

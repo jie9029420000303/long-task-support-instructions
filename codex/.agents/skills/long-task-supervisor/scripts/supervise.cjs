@@ -58,6 +58,13 @@ function init() {
   // run here, so the hourly check never starts empty (the 2026-10-13 v117 run had no login list at all).
   need(Array.isArray(input.loginSites), 'loginSites is required: the login list checked at start step 1 with login-check.cjs, or [] when the task uses no login');
   login.validate(input.loginSites);
+  // The production hosts come from the environment table written at the opening (Jay 2026-12-01: registering them was
+  // only asked in the skill text, so a run could start with the production-write notice off). [] says the task has no
+  // production environment; a run continued from another keeps that run's list unless a new one is given.
+  const carriedHosts = Boolean(inherited?.files.includes('production.json'));
+  need(input.production !== undefined || carriedHosts, 'production is required: the production hosts of the environment table, as the aliases and addresses commands use, or [] when this task has no production environment');
+  const hosts = input.production === undefined ? null : Array.isArray(input.production) ? [...new Set(input.production.map(host => String(host).trim()))] : [' '];
+  need(!hosts || hosts.every(host => /^[\w.:@-]+$/.test(host)), 'production lists hosts, one alias or address each without spaces');
   // The supervisor's opening research of outside references and the environment (Jay 2026-11-28), from its own subagent.
   const priorArt = require('./rework.cjs').openingResearch(run, { executorId: input.supervisorId, platform: 'codex',
     createdAt: new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString() }, input.priorArt, { inherited: Boolean(inherited) });
@@ -69,6 +76,7 @@ function init() {
   if (inherited) for (const name of inherited.files) fs.copyFileSync(path.join(inherited.run, name), path.join(run, name));
   else write(path.join(run, 'contract.json'), input.contract);
   login.write(run, input.loginSites);
+  if (hosts) write(path.join(run, 'production.json'), {hosts, at:now()});
   if (priorArt) write(path.join(run, 'prior-art.json'), priorArt);
   if (input.segments !== undefined) segments.write(run, input.segments, criterionIds);
   if (input.efficiency !== undefined) efficiency.write(run, {allowedRoots:input.allowedRoots}, input.efficiency, new Set(criterionIds));
@@ -87,7 +95,7 @@ function init() {
     phase: 'starting', cursor: input.executorCursor || null, seen: input.executorBaselineTurnId ? [input.executorBaselineTurnId] : [], messages: [], pending: null,
     inflight: null, reads: 0, starts: 0
   });
-  return { run, executorId: binding.executorId, supervisorId: binding.supervisorId, criteria: contract.criteria.length, logins: input.loginSites.length, ...(inherited ? { inherited: inherited.summary } : {}) };
+  return { run, executorId: binding.executorId, supervisorId: binding.supervisorId, criteria: contract.criteria.length, logins: input.loginSites.length, production: hosts || read(path.join(run, 'production.json')).hosts, ...(inherited ? { inherited: inherited.summary } : {}) };
 }
 function status() {
   const { binding } = load();
@@ -292,8 +300,8 @@ function freshQuote(binding, action, quote = other) {
 }
 // Jay's pause: the watcher keeps delivering real executor events but wakes no model for clocks or dispatch checks.
 // The production environment's hosts, as the aliases and addresses commands use (Jay 2026-11-30 item 7 A). The case's
-// environment table is text, so the watcher learns them here: the supervisor registers them from that table at the
-// opening and again when the table changes. Each call replaces the whole list.
+// environment table is text, so the watcher learns them here: init registers them from that table at the opening
+// (production), and this command again when the table changes. Each call replaces the whole list.
 function production() {
   const {binding} = load();
   contractState.supervisorOnly(binding);
