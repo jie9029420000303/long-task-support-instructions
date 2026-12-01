@@ -916,9 +916,9 @@ async function productionWriteNotice(){
   const sources=[{id:binding.executorId,name:'主線',main:true,writes:state.dbWrites||[]},
     ...pace.agentRuns(binding).map(agent=>({id:agent.id,name:'子代理 '+(agent.path||agent.id),writes:agent.writes||[]}))];
   for(const source of sources){
-    const hits=source.writes.filter(item=>Date.parse(item.at)>=since&&pace.productionWrite(item.commands,hosts));
+    const hits=source.writes.filter(item=>Date.parse(item.at)>=since&&pace.productionWrite(item.commands,hosts,item.files));
     if(!hits.length)continue;
-    const last=hits.at(-1),record=seen[source.id],{host,command}=pace.productionWrite(last.commands,hosts);
+    const last=hits.at(-1),record=seen[source.id],{host,command}=pace.productionWrite(last.commands,hosts,last.files);
     if(!record||record.turnId!==last.turnId){
       seen[source.id]={turnId:last.turnId,noticeAt:Date.now()};checkpoint();
       await sendAndRead(binding.executorId,'LONG_TASK_PRODUCTION_WRITE：背景程式看到'+source.name+'對正式機（'+host+'）下資料寫入或改結構的指令：'+command+'\n'+
@@ -930,7 +930,7 @@ async function productionWriteNotice(){
     if(again.length&&!record.escalated){
       record.escalated=true;
       state.productionWriteEscalated={key:'production-write-'+fallback.hashId(source.id+'/'+record.turnId),agent:source.name,turnId:record.turnId,
-        commands:again.slice(0,5).map(item=>({at:item.at,command:pace.productionWrite(item.commands,hosts).command})),at:now()};
+        commands:again.slice(0,5).map(item=>({at:item.at,command:pace.productionWrite(item.commands,hosts,item.files).command})),at:now()};
       checkpoint();return;
     }
   }
