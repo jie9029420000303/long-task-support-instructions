@@ -903,7 +903,7 @@ async function subagentBuildNotice(){
     }
   }
 }
-// A database write or structure change on a production host (pace writeCommand, productionHit; Jay 2026-11-30 item 7 A),
+// A database write or structure change sent to a production host (pace writeCommand, productionWrite; Jay 2026-11-30 item 7 A, 2026-12-01 第 1 題甲),
 // by the mainline or a subagent: the production environment is only read back after a deploy, and writes are tried on
 // the test environment. The first one in a turn gets a note to the mainline; another in that same turn after the note
 // wakes the supervisor through a dispatch review. Commands from before the hosts were first read are not reported.
@@ -916,12 +916,12 @@ async function productionWriteNotice(){
   const sources=[{id:binding.executorId,name:'主線',main:true,writes:state.dbWrites||[]},
     ...pace.agentRuns(binding).map(agent=>({id:agent.id,name:'子代理 '+(agent.path||agent.id),writes:agent.writes||[]}))];
   for(const source of sources){
-    const hits=source.writes.filter(item=>Date.parse(item.at)>=since&&pace.productionHit(item.body,hosts));
+    const hits=source.writes.filter(item=>Date.parse(item.at)>=since&&pace.productionWrite(item.commands,hosts));
     if(!hits.length)continue;
-    const last=hits.at(-1),record=seen[source.id],host=pace.productionHit(last.body,hosts);
+    const last=hits.at(-1),record=seen[source.id],{host,command}=pace.productionWrite(last.commands,hosts);
     if(!record||record.turnId!==last.turnId){
       seen[source.id]={turnId:last.turnId,noticeAt:Date.now()};checkpoint();
-      await sendAndRead(binding.executorId,'LONG_TASK_PRODUCTION_WRITE：背景程式看到'+source.name+'對正式機（'+host+'）下資料寫入或改結構的指令：'+last.command+'\n'+
+      await sendAndRead(binding.executorId,'LONG_TASK_PRODUCTION_WRITE：背景程式看到'+source.name+'對正式機（'+host+'）下資料寫入或改結構的指令：'+command+'\n'+
         '請立刻停手。正式環境只做部署後讀回，資料寫入、改結構與 migration 改到測試環境模擬。確定非在正式機做不可，先回報監督、等監督回覆再做。'+
         (source.main?'':'請通知這個子代理停手。')+'這一則不叫醒監督；同一回合再下一次，背景程式會請監督處理。','production-write-'+fallback.hashId(source.id+'/'+last.turnId).slice(0,16));
       return;
@@ -930,7 +930,7 @@ async function productionWriteNotice(){
     if(again.length&&!record.escalated){
       record.escalated=true;
       state.productionWriteEscalated={key:'production-write-'+fallback.hashId(source.id+'/'+record.turnId),agent:source.name,turnId:record.turnId,
-        commands:again.slice(0,5).map(item=>({at:item.at,command:item.command})),at:now()};
+        commands:again.slice(0,5).map(item=>({at:item.at,command:pace.productionWrite(item.commands,hosts).command})),at:now()};
       checkpoint();return;
     }
   }

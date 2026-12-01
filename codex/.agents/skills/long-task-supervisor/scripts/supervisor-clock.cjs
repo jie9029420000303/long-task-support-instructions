@@ -20,16 +20,8 @@ function executorLog(state,binding){
   if(!file&&state.executorLog&&fs.existsSync(state.executorLog))return state.executorLog;
   return file;
 }
-const unquote=text=>text.replace(/\\(.)/g,(match,char)=>({n:'\n',t:'\t',r:'\r'})[char]??char);
-// Commands a tool call will run: exec_command calls inside a code-mode exec script, or a direct call's arguments.
-function commandsOf(payload){
-  if(payload.type==='custom_tool_call'&&typeof payload.input==='string')
-    return [...payload.input.matchAll(/\bcmd\s*:\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/g)].map(match=>unquote(match[2]));
-  if(payload.type==='function_call'&&['exec_command','shell'].includes(payload.name)){
-    try{const args=JSON.parse(payload.arguments||'{}'),value=args.cmd??args.command;return [Array.isArray(value)?value.at(-1):value].filter(item=>typeof item==='string');}catch{}
-  }
-  return [];
-}
+// Commands a tool call will run (pace.cjs): also read there for database writes.
+const {commandsOf}=pace;
 // Polling a running job or waiting on a tool is not work: a main line that only polls one background job is idle.
 function pollOnly(payload){
   if(payload.type==='function_call'){

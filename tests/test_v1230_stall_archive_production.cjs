@@ -200,10 +200,46 @@ test('a database write is told from a read, and a production host is matched as 
   for(const cmd of ['psql -c "select * from vouchers"','grep -n "update" src/app.ts','git log --grep migrate-notes'])
     assert.equal(pace.writeCommand(shell(cmd)),null,cmd);
   assert.equal(pace.writeCommand({type:'message',content:'insert into x values (1)'}),null,'words in a message are not a command');
-  const hosts=['ops-accounting','157.230.33.83'];
-  assert.equal(pace.productionHit('ssh ops-accounting "psql"',hosts),'ops-accounting');
-  assert.equal(pace.productionHit('psql -h 157.230.33.83 -c x',hosts),'157.230.33.83');
-  for(const body of ['ssh old-ops-accounting "psql"','psql -h 1157.230.33.83','ssh ops-staging "psql"','ssh ops-accounting-staging "psql"','psql -h 157.230.33.831','psql -h 167.71.215.254'])assert.equal(pace.productionHit(body,hosts),null,body);
+  const hosts=['ops-accounting','157.230.33.83','ops-accounting-db'],hit=cmd=>pace.productionWrite([cmd],hosts)?.host??null;
+  assert.equal(hit('ssh ops-accounting "psql -c \'delete from t\'"'),'ops-accounting');
+  assert.equal(hit('psql -h 157.230.33.83 -c "update t set a=1"'),'157.230.33.83');
+  for(const cmd of ['ssh old-ops-accounting "psql -c \'delete from t\'"','psql -h 1157.230.33.83 -c "delete from t"','ssh ops-staging "psql -c \'delete from t\'"','ssh ops-accounting-staging "psql -c \'delete from t\'"','psql -h 157.230.33.831 -c "delete from t"','psql -h 167.71.215.254 -c "delete from t"'])
+    assert.equal(hit(cmd),null,cmd);
+});
+test('only a write that really runs on a production host counts: a script, a search or a read does not (Jay 2026-12-01 第 1 題甲)',()=>{
+  const pace=require(path.join(codex,'pace.cjs'));
+  const hosts=['ops-accounting','157.230.33.83','ops-accounting-db'],hit=cmd=>pace.productionWrite([cmd],hosts)?.host??null;
+  // Sent to production: over ssh (as arguments, a here-document script or SQL fed to the remote program), to a program
+  // given the host, or after the connection was set on the same command line.
+  for(const [cmd,host] of [
+    ['ssh -p 22 deploy@ops-accounting \'docker exec db psql -U app -c "DELETE FROM t"\'','ops-accounting'],
+    ['ssh ops-accounting <<\'EOF\'\ncd app\npsql -c "drop table x"\nEOF','ops-accounting'],
+    ['ssh ops-accounting psql <<SQL\nINSERT INTO t VALUES (1);\nSQL','ops-accounting'],
+    ['echo "DELETE FROM t" | psql -h 157.230.33.83','157.230.33.83'],
+    ['DATABASE_URL=postgres://u:p@ops-accounting-db:25060/x npx prisma db push','ops-accounting-db'],
+    ['export DATABASE_URL="postgresql://u@ops-accounting-db/x"; npm run db:migrate','ops-accounting-db'],
+    ['docker -H ssh://ops-accounting exec db psql -c "truncate t"','ops-accounting'],
+    ['sudo -u postgres psql "host=ops-accounting-db dbname=x" -c "update a set b=1"','ops-accounting-db'],
+    ['bash -c "ssh ops-accounting \'psql -c \\"delete from t\\"\'"','ops-accounting']])
+    assert.equal(hit(cmd),host,cmd);
+  // 12/01 workspace E: a safety check's test list and a scanner script were both taken for writes; searches, reads,
+  // a read-only query and a local container that shares the database's name are not writes on production either.
+  for(const cmd of [
+    'for c in "git pull" "psql -c \'DELETE FROM t\'" "ssh ops-accounting true"; do if is_safe "$c"; then bad=1; fi; done',
+    'cat > /tmp/scan.py <<\'PY\'\nimport os\nos.system("ssh ops-accounting psql -c \'DELETE FROM t\'")\nPY',
+    'rg -n "DROP TABLE" logs/ops-accounting.log',
+    'grep -rn "ssh ops-accounting psql -c \'DELETE FROM t\'" .',
+    'ssh ops-accounting "grep -n \'DROP TABLE\' /var/log/app.log"',
+    'ssh ops-accounting "psql -c \'select count(*) from t\'"',
+    'sed -n 1,60p src/lib/db/testing.ts; grep -n "CREATE DATABASE" src/lib/db/testing.ts',
+    'echo "psql -h ops-accounting-db -c \'DELETE FROM t\'"',
+    'docker exec ops-accounting-db psql -U ops -d postgres -c "drop database if exists r2e_fresh"',
+    'psql -h localhost -c "DELETE FROM t"'])
+    assert.equal(hit(cmd),null,cmd);
+  // A code-mode script fills ${NAME} from its own string constants; writes recorded before v1.25.0 kept no commands.
+  const call={type:'custom_tool_call',name:'exec',input:'const HOST="ops-accounting";\nawait tools.exec_command({cmd:`ssh ${HOST} psql -c "delete from t"`});'};
+  assert.equal(pace.productionWrite(pace.writeCommand(call).commands,hosts).host,'ops-accounting');
+  assert.equal(pace.productionWrite(undefined,hosts),null);
 });
 
 function watcherFixture(){
@@ -318,8 +354,9 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
     const saved=item.delegated||item;
     assert.deepEqual(saved.impact.borrowed,impact.borrowed);
     assert.deepEqual(saved.claims.map(claim=>claim.basis),['verified','inferred']);
-    // A small reversible choice outside design keeps the old four fields.
-    change({delegate:[{key:'timeout',ask:'逾時幾分鐘？',choice:'10 分鐘',basis:'選擇原則',revert:'改回 30 分鐘'}]});
+    // A small reversible choice is a routine one: the four fields and its kind (Jay 2026-12-01 第 2 題甲).
+    assert.throws(()=>change({delegate:[{key:'timeout',ask:'逾時幾分鐘？',choice:'10 分鐘',basis:'選擇原則',revert:'改回 30 分鐘'}]}),/代決要寫 kind/);
+    change({delegate:[{key:'timeout',kind:'routine',ask:'逾時幾分鐘？',choice:'10 分鐘',basis:'選擇原則',revert:'改回 30 分鐘'}]});
   });
   test(platform+': a version is locked only with its measured time within the expectation',t=>{
     const f=decisionRun(t),change=value=>pending.apply(f.run,value,{binding:f.binding,at:'2026-11-30T05:00:00Z'});

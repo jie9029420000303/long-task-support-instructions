@@ -69,18 +69,154 @@ function imageCommand(payload){
   const found=IMAGE_BUILD.exec(body);
   return found?body.slice(Math.max(0,found.index-40),found.index+120).replace(/\s+/g,' ').trim():null;
 }
-// A database write or a change of its structure (Jay 2026-11-30 item 7 A). The watcher keeps the ones that also name
-// one of the run's production hosts (production.json) and stops that work: the production environment is only read back.
+const unquote=text=>text.replace(/\\(.)/g,(match,char)=>({n:'\n',t:'\t',r:'\r'})[char]??char);
+// Commands a tool call will run: exec_command calls inside a code-mode exec script, or a direct call's arguments. In a
+// script, ${NAME} is filled in from a plain string constant of the same script (const HOST="ops-accounting").
+function commandsOf(payload){
+  if(payload.type==='custom_tool_call'&&typeof payload.input==='string'){
+    const constants=new Map([...payload.input.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*(["'\x60])((?:\\.|(?!\2)[^\\$])*)\2/g)].map(match=>[match[1],unquote(match[3])]));
+    return [...payload.input.matchAll(/\bcmd\s*:\s*(["'\x60])((?:\\.|(?!\1)[^\\])*)\1/g)]
+      .map(match=>unquote(match[2]).replace(/\$\{(\w+)\}/g,(text,name)=>constants.get(name)??text));
+  }
+  if(payload.type==='function_call'&&['exec_command','shell'].includes(payload.name)){
+    try{const args=JSON.parse(payload.arguments||'{}'),value=args.cmd??args.command;return [Array.isArray(value)?value.at(-1):value].filter(item=>typeof item==='string');}catch{}
+  }
+  return [];
+}
+// A database write or a change of its structure (Jay 2026-11-30 item 7 A) that is sent to a production host (Jay
+// 2026-12-01 第 1 題甲: only what really runs there counts; writing a script, searching and reading do not). Matching
+// the words of a whole call took data for commands: on 12/01 workspace E's subagents were stopped twice, once for a
+// safety check's test list ("psql -c 'DELETE FROM t'" as quoted strings) and once for a scanner script that named the
+// hosts, and the first woke the supervisor. So each command runs through the shell's own reading: quoted text is one
+// word, a here-document belongs to the program it feeds, and a program that only prints, reads or searches text never
+// writes. A command reaches production by ssh to a registered host (what runs there is read again the same way), by a
+// host given to the program (-h, --host, -H, a connection URL or host=), or after an assignment or export of such a
+// connection earlier on the same command line. The write must be in what that command runs or is fed.
 const DB_WRITE=/\b(?:insert\s+into|update\s+[\w."\x60]+\s+set|delete\s+from|alter\s+table|drop\s+(?:table|schema|database|index|view)|create\s+(?:unique\s+)?(?:table|schema|database|index)|truncate\s|grant\s|revoke\s|db:migrate|\bmigrate(?=[\s:"'\\]|$)|db\s+push)/i;
+const TEXT_ONLY=new Set(['grep','egrep','fgrep','rg','ag','ack','cat','head','tail','less','more','nl','wc','jq','yq','awk','sed','find','ls','echo','printf','diff','sort','uniq','cut','tr','tee']);
+const WRAPPERS=new Set(['sudo','env','nohup','time','command','exec','nice','do','then','else','if','while','until','!','{']);
+const SHELLS=new Set(['bash','sh','zsh','dash']);
+const SSH_VALUE_OPTIONS=new Set([...'BbcDEeFIiJLlmOoPpQRSWw']);
+const snippet=(text,index)=>text.slice(Math.max(0,index-60),index+160).replace(/\s+/g,' ').trim();
+// Calls with a database-write word keep their commands; whether one of them reaches production is decided against the
+// run's hosts (productionWrite), which the watcher reads at that time.
 function writeCommand(payload){
   if(!['custom_tool_call','function_call'].includes(payload?.type))return null;
-  const body=String(payload.input||payload.arguments||'');
-  const found=DB_WRITE.exec(body);
-  return found?{command:body.slice(Math.max(0,found.index-60),found.index+160).replace(/\s+/g,' ').trim(),body:body.slice(0,4000)}:null;
+  const commands=commandsOf(payload).filter(command=>DB_WRITE.test(command));
+  if(!commands.length)return null;
+  return {command:snippet(commands[0],DB_WRITE.exec(commands[0]).index),commands:commands.map(command=>command.slice(0,4000))};
 }
-// The production hosts a command names: an alias or address registered with supervise.cjs production, as a whole word.
-function productionHit(body,hosts){
-  return (hosts||[]).find(host=>new RegExp('(?:^|[^\\w.-])'+host.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'(?:$|[^\\w.-])','i').test(body))||null;
+// Here-document bodies are cut out and kept by number, so a body is read only with the program it feeds.
+function hereDocuments(script){
+  const bodies=[];
+  const text=script.replace(/(?<![<\w])<<(?!<)-?[ \t]*(['"]?)(\w+)\1([^\n]*)\n([\s\S]*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g,
+    (match,quote,tag,rest,body)=>{bodies.push(body);return '<<\u0001'+(bodies.length-1)+'\u0001'+rest;});
+  return {text,bodies};
+}
+// Simple commands of a line, split where the shell splits them outside quotes; sep is what follows each one.
+function simpleCommands(text){
+  const list=[];let current='',quote=null;
+  const flush=sep=>{if(current.trim())list.push({raw:current,sep});else if(list.length)list.at(-1).sep=sep;current='';};
+  for(let index=0;index<text.length;index++){
+    const char=text[index];
+    if(quote){current+=char;if(char==='\\'&&quote==='"'&&index+1<text.length)current+=text[++index];else if(char===quote)quote=null;continue;}
+    if(char==='\\'&&index+1<text.length){current+=char+text[++index];continue;}
+    if(char==="'"||char==='"'){quote=char;current+=char;continue;}
+    if((char==='|'||char==='&')&&text[index+1]===char){flush(char+char);index++;continue;}
+    if(char==='$'&&text[index+1]==='('){flush('(');index++;continue;}
+    if(';&|()\n\x60'.includes(char)){flush(char);continue;}
+    current+=char;
+  }
+  flush('');
+  return list;
+}
+function wordsOf(raw){
+  const list=[];let current='',quote=null,quoted=false;
+  for(let index=0;index<raw.length;index++){
+    const char=raw[index];
+    if(quote){if(char===quote)quote=null;else if(char==='\\'&&quote==='"'&&index+1<raw.length)current+=raw[++index];else current+=char;continue;}
+    if(char==="'"||char==='"'){quote=char;quoted=true;continue;}
+    if(char==='\\'&&index+1<raw.length){current+=raw[++index];continue;}
+    if(/\s/.test(char)){if(current||quoted)list.push(current);current='';quoted=false;continue;}
+    current+=char;
+  }
+  if(current||quoted)list.push(current);
+  return list;
+}
+// Where the program of a simple command is, after variable assignments and wrappers such as sudo or timeout 30.
+function programAt(words){
+  let index=0;
+  while(index<words.length){
+    const word=words[index];
+    if(/^[A-Za-z_]\w*=/.test(word)||WRAPPERS.has(word)||(index>0&&WRAPPERS.has(words[index-1])&&word.startsWith('-'))){index++;continue;}
+    if(word==='timeout'){index++;while(words[index]?.startsWith('-'))index++;index++;continue;}
+    break;
+  }
+  return index;
+}
+// The production host a word list connects to: a connection URL or host= anywhere, or the value of -h, --host or -H.
+function connectionOf(words,named){
+  for(const [index,word] of words.entries()){
+    const values=[...word.matchAll(/[a-z][\w+.-]*:\/\/(?:[^@\/\s'"]*@)?\[?([^:\/\s?#'"\]]+)/gi),...word.matchAll(/\bhost=([^\s'";]+)/gi)].map(match=>match[1]);
+    const option=/^(?:-h|-H|--host|--hostname)$/.test(word)?words[index+1]:/^--host(?:name)?=(.+)$/.exec(word)?.[1]??/^-[hH](\S+)$/.exec(word)?.[1];
+    if(option)values.push(...[...option.matchAll(/:\/\/(?:[^@\/\s]*@)?([^:\/\s]+)/g)].map(match=>match[1]),option);
+    const host=values.map(named).find(Boolean);
+    if(host)return host;
+  }
+  return null;
+}
+function sshHostAt(words,from){
+  for(let index=from+1;index<words.length;index++){
+    const word=words[index];
+    if(word==='--')return index+1<words.length?index+1:-1;
+    if(word.startsWith('-')&&word.length>1){if(word.length===2&&SSH_VALUE_OPTIONS.has(word[1]))index++;continue;}
+    return index;
+  }
+  return -1;
+}
+// One shell script: production is the host it already runs on (inside ssh) or null.
+function scanScript(script,named,production,depth){
+  if(depth>4)return null;
+  const {text,bodies}=hereDocuments(script),commands=simpleCommands(text);
+  const fedOf=raw=>raw.replace(/<<\u0001(\d+)\u0001/g,(match,number)=>'\n'+bodies[number]+'\n');
+  let connected=production;
+  for(const [index,item] of commands.entries()){
+    const words=wordsOf(item.raw.replace(/<<\u0001\d+\u0001/g,'')),at=programAt(words),program=path.basename(words[at]||'');
+    const fed=[...item.raw.matchAll(/<<\u0001(\d+)\u0001/g)].map(match=>bodies[match[1]]);
+    const piped=[];for(let before=index;before>0&&commands[before-1].sep==='|';before--)piped.unshift(fedOf(commands[before-1].raw));
+    if(SHELLS.has(program)){
+      const flag=words.findIndex((word,position)=>position>at&&/^-[a-z]*c[a-z]*$/.test(word));
+      const inner=flag>0&&words[flag+1]!==undefined?[words[flag+1]]:fed;
+      for(const script of inner){const hit=scanScript(script,named,connected,depth+1);if(hit)return hit;}
+      continue;
+    }
+    if(program==='ssh'){
+      const hostAt=sshHostAt(words,at),host=hostAt>=0?named(words[hostAt]):null;
+      if(!host)continue;
+      const remote=words.slice(hostAt+1).join(' ');
+      if(!remote.trim()){for(const script of fed){const hit=scanScript(script,named,host,depth+1);if(hit)return hit;}continue;}
+      const hit=scanScript(remote,named,host,depth+1);if(hit)return hit;
+      const input=[...piped,...fed].join('\n'),found=DB_WRITE.exec(input),first=wordsOf(remote);
+      if(found&&!TEXT_ONLY.has(path.basename(first[programAt(first)]||'')))return {host,command:snippet(remote+' <<< '+input,remote.length+5+found.index)};
+      continue;
+    }
+    if(TEXT_ONLY.has(program))continue;
+    const reached=connected||connectionOf(words,named);
+    if(at>=words.length||program==='export'){if(reached)connected=reached;continue;}
+    if(!reached)continue;
+    const body=[...piped,fedOf(item.raw)].join('\n'),found=DB_WRITE.exec(body);
+    if(found)return {host:reached,command:snippet(body,found.index)};
+  }
+  return null;
+}
+// The first command of a call that writes on one of the run's production hosts (supervise.cjs production): {host,command}.
+// A host is matched as a whole name, with any user@ and :port taken off. Writes recorded before v1.25.0 kept no commands
+// and are not judged again.
+function productionWrite(commands,hosts){
+  if(!Array.isArray(commands)||!hosts?.length)return null;
+  const named=value=>{const name=String(value||'').replace(/^[^@\/]*@/,'').replace(/:\d+$/,'').toLowerCase();return hosts.find(host=>host.toLowerCase()===name)||null;};
+  for(const command of commands){const hit=scanScript(String(command),named,null,0);if(hit)return hit;}
+  return null;
 }
 const parsed=new Map();
 function agentRun(file,meta){
@@ -258,7 +394,7 @@ function resourceUse(snapshot){
   const candidates=[...(packages.ready||[]).filter(item=>item.independent&&item.safe),...(packages.blocked||[]).filter(item=>item.kind==='resource_conflict')].filter(startable);
   return resources.map(item=>({...item,waiting:candidates.filter(candidate=>uses(candidate,item.key).length).map(candidate=>candidate.id)}));
 }
-module.exports={IMAGE_BUILD,imageCommand,writeCommand,productionHit,DEFAULTS,sessionsRoot,sessionFile,sessionFiles,markerIn,agentRuns,workerPaths,speed,rate,baseline,inFlight,sleptWithin,resourceUse};
+module.exports={IMAGE_BUILD,imageCommand,commandsOf,writeCommand,productionWrite,DEFAULTS,sessionsRoot,sessionFile,sessionFiles,markerIn,agentRuns,workerPaths,speed,rate,baseline,inFlight,sleptWithin,resourceUse};
 if(require.main===module){
   const [command,runArg,...rest]=process.argv.slice(2);
   try{
