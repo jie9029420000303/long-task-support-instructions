@@ -16,6 +16,7 @@
     {"name": "Jira", "url": "https://example.atlassian.net/jira", "loggedOutPattern": "login|登入"},
     {"name": "uat2 GDB-AI MCP", "check": "唯讀檢查指令，見 login_expired", "login": "失效時怎麼恢復"}
   ],
+  "production": ["ops-accounting", "157.230.33.83"],
   "contract": {
     "goal": "已定案的使用者目標原文",
     "authorization": "本次監督、代答及執行授權原文",
@@ -30,6 +31,8 @@
 同一任務從舊 run 續接時不填 `contract`，改填 `"inheritFrom": "<舊 run 絕對路徑>"`（見下方「原契約、使用者修訂與舊 run 接入」的「換 run 續接同一任務」）；兩個都給或都沒給，init 拒絕。
 
 `loginSites` 必填：SKILL 啟動第 1 步在準備目錄預檢過的同一份清單（格式見下方 `login_expired`），init 檢查格式後寫成 `RUN/login-sites.json`；本任務不用任何登入時填 `[]`。續接舊 run 也要重新預檢並填這一欄，登入清單不隨 `inheritFrom` 帶過來。
+
+`production` 必填（使用者 2026-12-01）：環境表裡正式環境的主機別名與位址，寫法照指令裡實際用的（ssh 別名、IP、資料庫主機名），init 寫成 `RUN/production.json`，背景程式據此判斷對正式機的資料寫入。本任務沒有正式環境填 `[]`。續接舊 run 沒填時沿用舊 run 的清單。之後環境表改了用 `supervise.cjs production RUN <別名或位址>...` 整份重登。
 
 `priorArt` 新開的 run 必填（使用者 2026-11-28，開案研究見 SKILL「開案五項與環境」；續接舊 run 沿用第一個 run 的開案研究，可省略）：`{"documented":true|false,"researchAgent":"監督派出的研究子代理代號","environment":"環境評估結論：每條驗收條文在哪一層環境驗、需要的服務、硬體、資料與套件版本","references":[{"url":"…","license":"…","maintenance":"…","fit":"…"}]}`。`documented` 寫需求文件原本有沒有這些內容（true＝這次驗證，false＝這次補做）；真的沒有可沿用的參考時 `references` 留空並寫 `notFound`。研究問了專家時，`qaRecords` 寫各專家問答紀錄的絕對路徑，程式核對它們在問答紀錄資料夾、回答不是「作答中」、路徑出現在研究子代理的紀錄裡，參考的網址出現在問答紀錄裡就算讀過。init 讀研究子代理的紀錄，沒有網路搜尋或參考網址沒出現在搜尋之後就拒絕，通過後寫成 `RUN/prior-art.json`（含搜尋紀錄與每項參考的查閱時間）。
 
