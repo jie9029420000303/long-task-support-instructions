@@ -1137,8 +1137,15 @@ async function handleRateLimits({fresh=false}={}) {
     if(Date.parse(seen?.applied?.at||seen?.at)>record.since){record.restored=now();record.restoredBy='manual-change';dirty=true;}
   }
   if(state.switchQueue?.length){
-    // A worker's refusal reaches the same conversation as its mainline's: keep the one for the model the chat runs.
-    for(const hit of state.switchQueue)if(waiting[hit.threadId]?.model!==setModel(hit.threadId))waiting[hit.threadId]=hit;
+    // A worker's refusal reaches the same conversation as its mainline's. Its limit is recorded above and model-route
+    // skips that stop from now, so a refusal of a model the mainline is not set to run does not move the mainline
+    // (2026-12-01: with the Claude API balance used up, each Sonnet API worker would have sent its idle mainline a
+    // switch to the Opus it already ran). Of the rest, keep the one for the model the chat runs.
+    for(const hit of state.switchQueue){
+      const runs=setModel(hit.threadId);
+      if(hit.role!=='subagent'&&runs&&hit.model!==runs)continue;
+      if(waiting[hit.threadId]?.model!==runs)waiting[hit.threadId]=hit;
+    }
     state.switchQueue=[];checkpoint();
   }
   if(awaitingOutput.some(record=>record.respondedAt))checkpoint();

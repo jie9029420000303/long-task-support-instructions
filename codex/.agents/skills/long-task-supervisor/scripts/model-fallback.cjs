@@ -315,7 +315,11 @@ function recovered(state,now=Date.now()){
 function unsupported(row){return row.upstreamCondition==='model_unavailable';}
 // OpenRouter answers a key whose credit limit is used up with 403 "Key limit exceeded" (2026-11-30): the same as 402.
 function keyLimit(row){return row.status===403&&/key limit exceeded/i.test(String(row.upstreamError||row.errorCode||''));}
-function isLimit(row){return row.status===429||row.status===402||keyLimit(row)||row.failureCause==='rate-limit'||unsupported(row)||['rate_limit_exceeded','insufficient_quota'].includes(row.errorCode);}
+// OpenCodex's own billing_exhausted mark is a refusal whatever the status: the OpenAI API answers 429 with it, the Claude
+// API 400 "Your credit balance is too low" (2026-12-01 工區 D and 清票: five Sonnet API workers refused, none recorded,
+// because a 400 was read only from a turn of that model in the mainline's own rollout, and a worker's request is logged
+// under its mainline's conversation).
+function isLimit(row){return row.status===429||row.status===402||keyLimit(row)||row.failureCause==='rate-limit'||unsupported(row)||row.upstreamCondition==='billing_exhausted'||['rate_limit_exceeded','insufficient_quota'].includes(row.errorCode);}
 // OpenCodex answers 429 itself when the upstream connection drops and it will not replay the request. For the
 // supervisor that is a broken connection counted with its other failures, not a quota refusal (Jay 2026-11-23 Q67:
 // one such answer at 15:31 took 工區 E's supervisor off Opus on the 5-hour default with quota left). The executor
@@ -329,11 +333,12 @@ function isFailure(row){
   return !(row.status===400&&keyOf(row.requestedModel||row.model)==='anthropic-apikey/');
 }
 // Anthropic's API spending cap is logged by OpenCodex as an ordinary HTTP 400.
-// Only the provider message from the refused turn distinguishes it from malformed input.
+// Only the provider message from the refused turn distinguishes it from malformed input. A used-up balance is marked
+// billing_exhausted and is a limit (isLimit).
 function quotaMessage(raw){
   let message=raw;
   while(typeof message==='string'){
-    if(/^(?:You have reached your specified API usage limits?\b|Your credit balance is too low to access the Anthropic API\b)/i.test(message))return message;
+    if(/^You have reached your specified API usage limits?\b/i.test(message))return message;
     const json=message.replace(/^Provider error 400:\s*/i,'').trim();
     if(!json.startsWith('{'))break;
     try{message=JSON.parse(json)?.error?.message;}catch{break;}
