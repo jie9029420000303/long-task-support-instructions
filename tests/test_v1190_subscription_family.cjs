@@ -104,6 +104,22 @@ test('an API key out of balance is skipped by every role of every run, and only 
   });}finally{fs.rmSync(home,{recursive:true,force:true});}
 });
 
+test('the Claude API out of balance is a refusal from a worker\'s request too (2026-12-01 工區 D and 清票)',()=>{
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'v1252-billing-')),usage=path.join(home,'usage.jsonl');
+  try{withEnv({LONG_TASK_HOME:home,OPENCODEX_USAGE_FILE:usage},()=>{
+    fs.writeFileSync(usage,JSON.stringify({conversationId:'unrelated',status:200})+'\n');
+    const threads=[{role:'executor',threadId:'executor-qa'}],state={},now=Date.now();
+    fallback.scan(state,threads);
+    // The 12:06 row: a Sonnet API worker's request, logged under its mainline's conversation, which runs Opus.
+    line(usage,{conversationId:fallback.hashId('executor-qa'),timestamp:now,provider:'anthropic-apikey',model:'claude-sonnet-5-5',requestedModel:'anthropic-apikey/claude-sonnet-5-5',
+      status:400,errorCode:'invalid_request_error',upstreamCondition:'billing_exhausted',upstreamError:'invalid_request_error'});
+    const [hit]=fallback.scan(state,threads);
+    assert.equal(hit?.billing,true,'recorded at once, without a Sonnet API turn in the mainline\'s rollout');
+    assert.equal(fallback.billingAccount(hit.model),'anthropic-apikey/');
+    assert.equal(state.pendingQuotaChecks,undefined,'not left waiting for a turn that never comes');
+  });}finally{fs.rmSync(home,{recursive:true,force:true});}
+});
+
 test('a supervisor shared by two runs is moved by one watcher, and the other takes over once the first stops',()=>{
   const home=fs.mkdtempSync(path.join(os.tmpdir(),'v1190-owner-'));
   try{withEnv({LONG_TASK_HOME:home},()=>{
@@ -225,6 +241,21 @@ test('a billing_exhausted refusal moves the mainline off the API at once and is 
   }finally{await f.stop();}
 });
 
+
+test('a worker refused for the API balance is recorded for every run, and its mainline on another model is not switched',async()=>{
+  const f=watched({record:null,setTo:opus,turnModel:opus});
+  try{
+    f.start();
+    await until(()=>read(f.statePath).usageOffset!==undefined);
+    line(f.usage,request('anthropic-apikey/claude-sonnet-5-5',400,{errorCode:'invalid_request_error',upstreamCondition:'billing_exhausted'}));
+    await until(()=>read(f.statePath).rateLimits?.['executor|anthropic-apikey/']);
+    assert.equal(read(path.join(f.run,'model-unavailable.json'))['anthropic-apikey/'].basis,fallback.BILLING_BASIS,'shared with the other runs');
+    await until(()=>read(path.join(f.run,'model-fallback.json')).limits?.['anthropic-apikey/']);
+    await delay(1500);
+    assert.ok(!f.calls().some(call=>call.model),'the mainline already runs Opus: no switch notice');
+    assert.equal(read(f.statePath).modelSwitch['executor-qa'],undefined);
+  }finally{await f.stop();}
+});
 
 // v1.20.0 (decision 44): the target answers one request through OpenCodex before a chat is switched to it. A local
 // server stands in for OpenCodex, answering as the 2026-11-27 15:46 test did: a completed stream for a model that
