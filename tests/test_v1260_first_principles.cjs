@@ -147,3 +147,47 @@ test('a technical question with a recent expert record reaches the supervisor',a
   }finally{await f.stop();}
 });
 
+
+// Claude Code has no watcher message to the mainline: the gate sits in handoff.cjs prepare, which the mainline runs to
+// send a question, so the mainline reads what is missing at once and the supervisor is not woken.
+function claudeRun(t){
+  const {execFileSync}=require('node:child_process');
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'claude-v1260-'))),project=path.join(root,'config','projects','qa');fs.mkdirSync(project,{recursive:true});
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const source=path.join(root,'source.md');fs.writeFileSync(source,'Criterion\n');
+  const supervisorId=crypto.randomUUID(),executorId=crypto.randomUUID(),marker='LONG_TASK_BIND:'+crypto.randomUUID();
+  line(path.join(project,supervisorId+'.jsonl'),{type:'user',sessionId:supervisorId,cwd:root,entrypoint:'claude-desktop'});
+  line(path.join(project,executorId+'.jsonl'),{type:'user',sessionId:executorId,cwd:root,entrypoint:'claude-desktop',message:{content:[{type:'text',text:marker}]}});
+  const run=path.join(root,'run'),input=path.join(root,'input.json');
+  save(input,{dispatchAudit:false,loginSites:[],projectRoot:root,allowedRoots:[root],supervisorId,supervisorDesktopId:'local_'+crypto.randomUUID(),executorId,executorDesktopId:'local_'+crypto.randomUUID(),executorMarker:marker,executorPrompt:marker+' test',contract:{goal:'Ask well',authorization:'Isolated QA',criteria:[{id:'A1',requirement:'One event',source:'source.md:1',verify:'Read state'}],sources:[{path:source,sha256:sha(source)}]}});
+  const env={...process.env,CLAUDE_CONFIG_DIR:path.join(root,'config'),CLAUDE_SESSION_ID:supervisorId,CLAUDE_HANDOFF_WAIT_MS:'200'};
+  execFileSync(process.execPath,[path.join(PLATFORMS.claude,'supervise.cjs'),'init',run,input],{env});
+  const prepare=fields=>{
+    const id=crypto.randomUUID(),file=path.join(root,id+'.json');save(file,{id,kind:'question',text:'Jev 放行規則要你選',...fields});
+    try{return {id,out:JSON.parse(execFileSync(process.execPath,[path.join(PLATFORMS.claude,'handoff.cjs'),'prepare',run,file],{env,encoding:'utf8',stdio:['ignore','pipe','pipe']}))};}
+    catch(error){return {id,error:String(error.stderr)};}
+  };
+  return {run,prepare,state:()=>read(path.join(run,'daemon-state.json'))};
+}
+
+test('claude: a technical question without experts goes back to the mainline, and the same gap twice reaches the supervisor',t=>{
+  qaRoot(t);
+  const f=claudeRun(t);
+  const first=f.prepare({technical:true});
+  assert.match(first.error,/LONG_TASK_QUESTION_GATE：.*先問專家/);
+  assert.equal(f.state().pending,null,'the supervisor is not woken for it');
+  assert.ok(!fs.existsSync(path.join(f.run,'handoff-'+first.id+'.json')),'nothing is saved, so the mainline may resend the same id');
+  const again=f.prepare({technical:true});
+  assert.equal(again.out.ready,true);
+  assert.match(f.state().pending.questionGate,/先問專家/,'the supervisor sees what was missing');
+});
+
+test('claude: a technical question with a recent expert record reaches the supervisor at once',t=>{
+  const qa=qaRoot(t),record=qa.write('2026-12-02_AI應用技術_jev.md','# 問答紀錄\n呼叫方與角度：執行主線，執行面\n## 回答全文\n在 Jev 那一層定義\n');
+  const f=claudeRun(t);
+  assert.match(f.prepare({}).error,/technical/);
+  const sent=f.prepare({technical:true,qaRecords:[record]});
+  assert.equal(sent.out.ready,true);
+  assert.equal(f.state().pending.questionGate,undefined);
+});
+

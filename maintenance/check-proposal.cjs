@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 關卡一 (Jay 2026-11-23「發生問題或進行功能開發時，應該要以最源頭的根本修改，而不是不斷疊加機制」; global rule 2B).
-// Every numbered item of a release proposal answers three questions; the third one, what this change replaces or
+// Every numbered item of a release proposal answers four questions (the fourth since v1.26.0); the third one, what this change replaces or
 // removes, may not be blank, and "only an addition" must say why. The release lists how much the skills grew or
 // shrank. From v1.0.0 to v1.12.4 (25 releases in 21.5 days) codex/.agents/skills gained 5,262 lines, lost 570 and
 // went from 48 to 68 files with none removed, and nothing in the repo asked what a change replaced.
@@ -8,8 +8,12 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {execFileSync}=require('node:child_process');
-const QUESTIONS=[['origin','事實最早在哪一步產生'],['missed','為什麼沒在那一步被記下或擋下'],['replaces','取代或刪掉哪個既有機制']];
+// The fourth question (Jay 2026-12-02「我這個技能所有更新要兩邊都同步」): v1.26.0 first wired the mainline's technical-
+// question check into Codex's watcher only and left Claude Code with the wording, and nothing asked about the other side.
+const QUESTIONS=[['origin','事實最早在哪一步產生'],['missed','為什麼沒在那一步被記下或擋下'],['replaces','取代或刪掉哪個既有機制'],['platforms','兩個平台各怎麼做']];
 const ONLY_ADDS=/只能新增|沒有取代|不取代|未取代/;
+const ONE_PLATFORM=/只改一個平台|只做一個平台|只限一個平台/;
+const PLATFORM_DIRS={codex:['codex/.agents/skills'],claude:['claude-code/.claude/skills','claude-code/.claude/agents','claude-code/.claude/workflows']};
 // What install-update.py installs: both platforms' skills plus Claude Code's subagent definitions and workflows.
 const SKILLS=['codex/.agents/skills','claude-code/.claude/skills','claude-code/.claude/agents','claude-code/.claude/workflows'];
 // One answer per question: the text after "<question>：" up to the next question label or the end of the item.
@@ -36,8 +40,12 @@ function check(text){
     // "Only an addition" needs its reason in the same answer, beyond the phrase itself.
     if(a.replaces&&ONLY_ADDS.test(a.replaces)&&a.replaces.replace(ONLY_ADDS,'').replace(/[\s，,。：:；;、]/g,'').length<8)
       own.push('第 '+item.number+' 項只寫了只能新增：寫明為什麼根因修不了、為什麼不能取代既有機制');
+    // One platform only needs its reason beside it, as an addition does.
+    if(a.platforms&&ONE_PLATFORM.test(a.platforms)&&a.platforms.replace(ONE_PLATFORM,'').replace(/[\s，,。：:；;、]/g,'').length<8)
+      own.push('第 '+item.number+' 項只寫了只改一個平台：寫明為什麼另一個平台不用改');
     problems.push(...own);
-    return {number:item.number,title:item.title,ok:!own.length,onlyAdds:Boolean(a.replaces&&ONLY_ADDS.test(a.replaces)),answers:a};
+    return {number:item.number,title:item.title,ok:!own.length,onlyAdds:Boolean(a.replaces&&ONLY_ADDS.test(a.replaces)),
+      onePlatform:Boolean(a.platforms&&ONE_PLATFORM.test(a.platforms)),answers:a};
   });
   return {ok:!problems.length,items:checked,problems};
 }
@@ -51,13 +59,23 @@ function growth(repo,base,head='HEAD'){
   const status=git(['diff','--name-status','--no-renames',base,head,'--',...SKILLS]).split('\n').filter(Boolean).map(line=>line[0]);
   return {base,head,linesAdded:added,linesRemoved:removed,netLines:added-removed,filesAdded:status.filter(s=>s==='A').length,filesRemoved:status.filter(s=>s==='D').length};
 }
-module.exports={QUESTIONS,check,growth};
+// Which platforms' installed files changed between two commits: a release that touches one side must say why in an item.
+function platforms(repo,base,head='HEAD'){
+  const changed=dirs=>execFileSync('git',['-C',repo,'diff','--name-only',base,head,'--',...dirs],{encoding:'utf8'}).trim()!=='';
+  return Object.keys(PLATFORM_DIRS).filter(name=>changed(PLATFORM_DIRS[name]));
+}
+module.exports={QUESTIONS,check,growth,platforms};
 if(require.main===module){
   const args=process.argv.slice(2),flag=name=>{const at=args.indexOf('--'+name);return at>=0?args[at+1]:undefined;};
   const file=args[0];
   if(!file||file.startsWith('--')){console.error('Usage: check-proposal.cjs <改版提案.md> [--base <起點 commit 或 tag> [--head <commit>]] [--repo <repo 目錄>]');process.exit(2);}
   const result=check(fs.readFileSync(file,'utf8'));
-  if(flag('base'))result.growth=growth(path.resolve(flag('repo')||path.join(__dirname,'..')),flag('base'),flag('head')||'HEAD');
-  console.log(JSON.stringify({ok:result.ok,problems:result.problems,items:result.items.map(({number,title,ok,onlyAdds})=>({number,title,ok,onlyAdds})),growth:result.growth},null,2));
+  if(flag('base')){
+    const repo=path.resolve(flag('repo')||path.join(__dirname,'..'));
+    result.growth=growth(repo,flag('base'),flag('head')||'HEAD');
+    const touched=platforms(repo,flag('base'),flag('head')||'HEAD');
+    if(touched.length===1&&!result.items.some(item=>item.onePlatform)){result.ok=false;result.problems.push('這版只改了 '+touched[0]+' 平台：另一個平台同步修改，或在項目的「兩個平台各怎麼做」寫只改一個平台與原因');}
+  }
+  console.log(JSON.stringify({ok:result.ok,problems:result.problems,items:result.items.map(({number,title,ok,onlyAdds,onePlatform})=>({number,title,ok,onlyAdds,onePlatform})),growth:result.growth},null,2));
   if(!result.ok)process.exitCode=1;
 }

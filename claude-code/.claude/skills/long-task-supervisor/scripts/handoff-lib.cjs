@@ -12,6 +12,8 @@ function validateEvent(value){
   const line=eventLine(value),lines=value.text.split('\n'),index=lines.findLastIndex(item=>item.trim().startsWith('LONG_TASK_EVENT '));
   if(index===-1)lines.push(line);else lines[index]=line;
   return {id:value.id,kind:value.kind,revision:value.revision||null,manifest:value.manifest||null,...segmentOf(value),
+    // A question says whether it asks for a technical choice and carries the experts' records (rework.cjs questionGate).
+    ...(value.kind==='question'?{technical:value.technical,qaRecords:value.qaRecords}:{}),
     nextAction:value.nextAction||null,waitMinutes:Number.isFinite(value.waitMinutes)?value.waitMinutes:null,
     text:lines.join('\n'),at:value.at||new Date().toISOString()};
 }

@@ -24,7 +24,7 @@ function fixture(){
   execFileSync(process.execPath,[path.join(scripts,'supervise.cjs'),'init',run,input],{env});
   return {root,run,env,executorLog,supervisorId};
 }
-function eventFile(f,id,text){const file=path.join(f.root,id+'.json'),lineText=text+'\nLONG_TASK_EVENT '+JSON.stringify({id,kind:'question'});save(file,{id,kind:'question',text:lineText});return {file,lineText};}
+function eventFile(f,id,text){const file=path.join(f.root,id+'.json'),lineText=text+'\nLONG_TASK_EVENT '+JSON.stringify({id,kind:'question'});save(file,{id,kind:'question',technical:false,text:lineText});return {file,lineText};}
 
 test('inactive watcher handoff persists pending before issuing one notification and unknown never retries',()=>{
   const f=fixture(),id=crypto.randomUUID(),event=eventFile(f,id,'Need contract review.');
@@ -100,7 +100,7 @@ test('full handoff body is hashed and same id with a changed prefix is rejected'
   const f=fixture(),id=crypto.randomUUID(),suffix='x'.repeat(9000),one=eventFile(f,id,'A'+suffix),other=path.join(f.root,'changed.json');
   try{
     execFileSync(process.execPath,[path.join(scripts,'handoff.cjs'),'prepare',f.run,one.file],{env:f.env});
-    save(other,{id,kind:'question',text:'B'+suffix+'\nLONG_TASK_EVENT '+JSON.stringify({id,kind:'question'})});
+    save(other,{id,kind:'question',technical:false,text:'B'+suffix+'\nLONG_TASK_EVENT '+JSON.stringify({id,kind:'question'})});
     assert.throws(()=>execFileSync(process.execPath,[path.join(scripts,'handoff.cjs'),'prepare',f.run,other],{env:f.env,stdio:'pipe'}),/Command failed/);
   }finally{fs.rmSync(f.root,{recursive:true,force:true});}
 });

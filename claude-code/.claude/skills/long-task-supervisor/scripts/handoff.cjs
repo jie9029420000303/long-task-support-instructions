@@ -14,7 +14,19 @@ function acquire(lock){
 async function prepare(){
   need(run&&path.isAbsolute(runArg||'')&&path.isAbsolute(inputArg||''),'Usage: handoff.cjs prepare ABS_RUN ABS_EVENT_JSON');
   const event=validateEvent(read(inputArg)),{binding,state}=loadRun(run);need(!stopped(run,state),'Stopped or accepted run cannot accept a handoff');
-  const eventHash=digest(event),eventFile=path.join(run,'handoff-'+event.id+'.json'),ack=path.join(run,'handoff-ack-'+event.id+'.json'),lock=path.join(run,'watcher.lock'),statePath=path.join(run,'daemon-state.json');
+  const eventFile=path.join(run,'handoff-'+event.id+'.json'),gateFile=path.join(run,'question-gate.json');
+  // A question goes to the supervisor only once it says whether it is technical and, when it is, carries the experts'
+  // records (Jay 2026-12-02, as Codex's watcher does). The mainline gets what is missing at once, without waking the
+  // supervisor; the same gap twice in a row goes on to the supervisor, who asks the experts itself. A retry of a saved
+  // event keeps the outcome it had.
+  if(fs.existsSync(eventFile)){const saved=read(eventFile);if(saved.questionGate)event.questionGate=saved.questionGate;}
+  else{
+    const gap=event.kind==='question'?require('./rework.cjs').questionGate(event):null;
+    if(gap&&!(fs.existsSync(gateFile)&&read(gateFile).gap===gap)){save(gateFile,{gap,eventId:event.id,at:now()});throw Error('LONG_TASK_QUESTION_GATE：'+gap);}
+    if(gap)event.questionGate=gap;
+    if(fs.existsSync(gateFile))fs.unlinkSync(gateFile);
+  }
+  const eventHash=digest(event),ack=path.join(run,'handoff-ack-'+event.id+'.json'),lock=path.join(run,'watcher.lock'),statePath=path.join(run,'daemon-state.json');
   if(fs.existsSync(eventFile))need(digest(read(eventFile))===eventHash,'Same handoff ID has different content');
   else fs.writeFileSync(eventFile,JSON.stringify(event,null,2)+'\n',{flag:'wx'});
   need(!state.handoffEvents?.[event.id]||state.handoffEvents[event.id]===eventHash,'Same handoff ID has different content');
