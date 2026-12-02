@@ -68,6 +68,8 @@ function init() {
   // The supervisor's opening research of outside references and the environment (Jay 2026-11-28), from its own subagent.
   const priorArt = require('./rework.cjs').openingResearch(run, { executorId: input.supervisorId, platform: 'codex',
     createdAt: new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString() }, input.priorArt, { inherited: Boolean(inherited) });
+  // The opening interview's decision tree (Jay 2026-12-02 11A): every branch settled, the two roots by Jay, and his confirmation.
+  const intake = require('./rework.cjs').openingIntake(run, input.intake, { inherited: Boolean(inherited) });
   const fourth=input.fourthExecutorModel && require('./model-fallback.cjs').availableFourth(input.fourthExecutorModel);
   if(input.fourthExecutorModel)need(fourth,'The fourth executor model and effort must be in the current Codex catalog');
   const modelPolicy=require('./model-fallback.cjs').modelPolicy(input.modelPolicy!==undefined || input.modelFallback!==undefined ? input : inherited?.binding||{});
@@ -78,6 +80,7 @@ function init() {
   login.write(run, input.loginSites);
   if (hosts) write(path.join(run, 'production.json'), {hosts, at:now()});
   if (priorArt) write(path.join(run, 'prior-art.json'), priorArt);
+  if (intake) write(path.join(run, 'intake.json'), intake);
   if (input.segments !== undefined) segments.write(run, input.segments, criterionIds);
   if (input.efficiency !== undefined) efficiency.write(run, {allowedRoots:input.allowedRoots}, input.efficiency, new Set(criterionIds));
   // One page of formats and commands to reread after compaction instead of the whole skill (Jay 2026-10-29).

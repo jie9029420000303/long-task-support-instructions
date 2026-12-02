@@ -267,6 +267,19 @@ function qaRecords(list,since,{mentioned=null,agent='',overview=false,label='qaR
     return {path:file,createdAt:new Date(created).toISOString(),body};
   });
 }
+// A question the mainline sends the supervisor says whether it asks for a choice between technical approaches, and a
+// technical one comes with the experts' records (Jay 2026-12-02「只要碰到要帶決定技術面的問題，他都一定要問專家」):
+// jev-spec-entry reached the supervisor as a question whose options the mainline drafted after a test, recommending a
+// way around the Jev check, and the failure loop never saw it because nothing had failed. Records made within the day
+// before the question count. Returns what the mainline must do first, or null when the question may go on.
+const QUESTION_QA_MS=24*3600*1000;
+function questionGate(event,now=Date.now()){
+  if(typeof event.technical!=='boolean')return '提問事件的 LONG_TASK_EVENT 要寫 "technical"：要監督或 Jay 在技術做法之間選擇時寫 true，其他寫 false。';
+  if(!event.technical)return null;
+  let records=[];
+  try{records=qaRecords(Array.isArray(event.qaRecords)?event.qaRecords:[],now-QUESTION_QA_MS);}catch(error){return error.message;}
+  return records.length?null:'技術提問要先問專家：照 tech-experts 的「開專家的方法」問相關領域，請專家回答根因三題（問題最早在哪一步產生、既有機制為什麼給出錯的答案、推薦做法在哪一層修，有沒有繞過或取代既有機制），提問包附現象、錯誤證據、已試過的做法和打算採用的做法，整合回答後把問答紀錄的絕對路徑寫進 LONG_TASK_EVENT 的 "qaRecords" 再送 question。其他不受影響的工作照做。';
+}
 const named=(records,url)=>{const bare=url.replace(/#.*$/,'').replace(/\/+$/,'');return records.find(record=>record.body.includes(bare));};
 // 關卡二 (Jay 2026-11-23): research lists the direct cause of each failure and their common upstream cause, the excluded
 // causes, and (Jay 2026-11-27 decision 50) the development and test/acceptance environment conditions and the packages
@@ -395,7 +408,7 @@ function raiseAlerts(run,binding,{title}={}){
     options:a.trigger==='external'?['排除外部原因後照原決定重派','我要調整方向（請寫明）']:['照研究結論再做一輪','我要調整方向（請寫明）']}))},{binding});
   return fresh.map(a=>a.key);
 }
-module.exports={openingResearch,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,qaRecords,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
+module.exports={openingResearch,openingIntake,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,qaRecords,questionGate,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
 // Opening research (Jay 2026-11-28「監督任務今天如果被觸發了時候，他第一件事情應該是要先去看給他的這個計畫內容，有沒有先做外部
 // 開源 GitHub 或是一些技術文件 ... 的引用」, then「大部分的狀況我應該在事前就會先做完 ... 如果有疏漏的話，就是進到監督任務後他
 // 再做一次 ... 如果裡面已經有做過的話，那他就是再做一次驗證」). Before a new run exists the supervisor's own research subagent
@@ -403,12 +416,15 @@ module.exports={openingResearch,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIM
 // have none. Its transcript is read the same way as a rework study: it searched, and every reference appears after the
 // search. A continued run keeps its first run's opening research; a run under the system temp directory is a test, and
 // there the record is checked only when it is given.
-function openingResearch(run,conversation,input,{inherited=false}={}){
-  // The run folder does not exist yet: the nearest existing parent is resolved (macOS /var is /private/var).
+// An opening record may be left out only by a run continued from another (it keeps that run's) or a test run made under
+// the temporary folder. The run folder does not exist yet: the nearest existing parent is resolved (macOS /var is /private/var).
+function openingOptional(run,inherited){
   const real=file=>{const full=path.resolve(file);try{return fs.realpathSync(full);}catch{const up=path.dirname(full);return up===full?full:path.join(real(up),path.basename(full));}};
   const tmp=real(process.env.LONG_TASK_TEMP_ROOT||require('node:os').tmpdir()),at=real(path.dirname(run));
-  const test=at===tmp||at.startsWith(tmp+path.sep);
-  if(input===undefined&&(inherited||test))return null;
+  return inherited||at===tmp||at.startsWith(tmp+path.sep);
+}
+function openingResearch(run,conversation,input,{inherited=false}={}){
+  if(input===undefined&&openingOptional(run,inherited))return null;
   need(input&&typeof input==='object','priorArt is required: the opening research of outside references and the environment, done by a research subagent of this supervisor (see SKILL「開案五項與環境」)');
   need(typeof input.documented==='boolean','priorArt.documented 寫需求文件原本有沒有外部參考與環境評估（true＝已有、這次驗證；false＝沒有或有缺、這次補做）');
   need(text(input.researchAgent),'priorArt.researchAgent 寫監督派出的研究子代理代號');
@@ -426,6 +442,56 @@ function openingResearch(run,conversation,input,{inherited=false}={}){
   need(!unseen.length,'這些參考沒有出現在問答紀錄裡，也不在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、'));
   return {documented:input.documented,researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),references:seen,environment:input.environment.trim(),
     ...(text(input.notFound)?{notFound:input.notFound.trim()}:{}),at:new Date().toISOString()};
+}
+// The opening interview (Jay 2026-12-02 9A, 11A; the decision tree and its rounds adapted from Matt Pocock's grilling,
+// MIT). Before, the opening only checked that the five items were written, so a requirement written but never thought
+// through reached the run: Julie v1.7.0's spec asked for the Jev check and Jev blocked the spec's own change sentences.
+// Every branch of the tree says how it was settled. The two roots, the business purpose and the functional need, are
+// Jay's: only his words in a source or his answer settle them; the supervisor cannot delegate them and research cannot
+// rewrite them (「這兩點如果都可以被研究跟被追問，那基準到底是什麼？」). The run opens only once Jay confirmed the
+// shared understanding.
+const INTAKE_ROOTS={business:'商業目的',need:'功能需求目的'};
+const TEXT_SOURCE=/\.(md|markdown|txt|json|ya?ml|csv|html?)$/i;
+const squash=value=>String(value).replace(/\s+/g,'');
+function openingIntake(run,input,{inherited=false}={}){
+  if(input===undefined&&openingOptional(run,inherited))return null;
+  need(input&&typeof input==='object'&&Array.isArray(input.branches),'intake is required: the opening decision tree, every branch settled and Jay\'s confirmation (see references/intake.md)');
+  const ids=new Set();
+  const branches=input.branches.map(branch=>{
+    need(branch&&/^[\w-]+$/.test(branch.id||'')&&!ids.has(branch.id),'決策樹每個分支要有唯一的 id（英數字、底線或連字號）：'+JSON.stringify(branch?.id));ids.add(branch.id);
+    const name='分支 '+branch.id;
+    need(text(branch.question)&&text(branch.answer),name+' 要寫 question（要決定什麼）與 answer（定下來的內容）');
+    need(branch.dependsOn===undefined||Array.isArray(branch.dependsOn),name+' 的 dependsOn 要是分支 id 陣列');
+    need(['source','jay','expert','supervisor'].includes(branch.settledBy),name+' 還沒定：settledBy 寫 source（來源文件）、jay（Jay 的回答）、expert（專家問答紀錄）或 supervisor（監督代決）');
+    need(!INTAKE_ROOTS[branch.id]||['source','jay'].includes(branch.settledBy),INTAKE_ROOTS[branch.id]+'是樹根，只能用來源文件裡 Jay 的原文（source）或 Jay 的回答（jay）定；監督不能代決，研究不能改寫，做不到時把事實交 Jay 決定');
+    const out={id:branch.id,question:branch.question.trim(),answer:branch.answer.trim(),dependsOn:[...(branch.dependsOn||[])],settledBy:branch.settledBy};
+    if(branch.settledBy==='source'){
+      need(typeof branch.source==='string'&&path.isAbsolute(branch.source)&&fs.statSync(branch.source,{throwIfNoEntry:false})?.isFile()&&text(branch.quote),name+' 用來源文件定：寫 source（來源文件絕對路徑）與 quote（原文）');
+      need(!TEXT_SOURCE.test(branch.source)||squash(fs.readFileSync(branch.source,'utf8')).includes(squash(branch.quote)),name+' 的 quote 不在來源文件裡：'+branch.source);
+      Object.assign(out,{source:branch.source,quote:branch.quote.trim()});
+    }else if(branch.settledBy==='jay'){
+      need(text(branch.quote)&&!Number.isNaN(Date.parse(branch.at||'')),name+' 用 Jay 的回答定：寫 quote（原話）與 at（時間）');
+      Object.assign(out,{quote:branch.quote.trim(),at:branch.at});
+    }else if(branch.settledBy==='expert'){
+      out.qaRecords=qaRecords(branch.qaRecords??[],0,{label:name+' 的 qaRecords'}).map(record=>record.path);
+      need(out.qaRecords.length,name+' 用專家定：qaRecords 寫問答紀錄的絕對路徑');
+    }else{
+      need(text(branch.basis)&&text(branch.revert)&&typeof branch.technical==='boolean',name+' 由監督代決：寫 basis（契約條文或代決原則）、revert（怎麼改回）與 technical（是不是在技術做法之間選擇）');
+      Object.assign(out,{basis:branch.basis.trim(),revert:branch.revert.trim(),technical:branch.technical});
+      if(branch.technical){
+        out.qaRecords=qaRecords(branch.qaRecords??[],0,{label:name+' 的 qaRecords'}).map(record=>record.path);
+        need(out.qaRecords.length,name+' 是技術做法的選擇：先問專家，qaRecords 寫問答紀錄的絕對路徑');
+      }
+    }
+    return out;
+  });
+  for(const [id,label] of Object.entries(INTAKE_ROOTS))need(ids.has(id),'決策樹要有樹根 '+id+'（'+label+'）');
+  for(const branch of branches)for(const dep of branch.dependsOn)need(ids.has(dep)&&dep!==branch.id,'分支 '+branch.id+' 依賴不存在的分支：'+dep);
+  const deps=new Map(branches.map(branch=>[branch.id,branch.dependsOn])),done=new Set(),visiting=new Set();
+  const visit=id=>{if(done.has(id))return;need(!visiting.has(id),'決策樹的依賴形成循環：'+id);visiting.add(id);deps.get(id).forEach(visit);visiting.delete(id);done.add(id);};
+  branches.forEach(branch=>visit(branch.id));
+  need(text(input.confirmed?.quote)&&!Number.isNaN(Date.parse(input.confirmed?.at||'')),'intake.confirmed 寫 Jay 確認雙方理解一致的原話（quote）與時間（at）：樹走完、Jay 確認後才寫契約');
+  return {branches,confirmed:{quote:input.confirmed.quote.trim(),at:input.confirmed.at},at:new Date().toISOString()};
 }
 if(require.main===module){
   const [command,run,inputFile]=process.argv.slice(2);

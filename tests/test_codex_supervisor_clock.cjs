@@ -386,7 +386,7 @@ test('successful completion breaks a failure streak instead of waking on scatter
 // 2026-10-28: wait_threads failed once the supervisor's turn ended and the run reconnected for 9 hours; since v0.34.0
 // the watcher reads the executor with read_thread only.
 test('the watcher delivers the exact question once through read_thread and never calls wait_threads',async()=>{
-  const f=fixture({final:'Need the approved source.\nLONG_TASK_EVENT {"kind":"question"}'});
+  const f=fixture({final:'Need the approved source.\nLONG_TASK_EVENT {"kind":"question","technical":false}'});
   const mock=read(f.mock);mock.waitError={code:-32000,message:'MCP error -32000: Codex app tool request failed'};save(f.mock,mock);
   f.start();
   try{
@@ -413,7 +413,7 @@ test('a read permission rejection stops with the error and is recorded as a read
 
 // 2026-10-29: the App returned the bridge failure without its "MCP error -32000: " prefix and the retry never engaged.
 test('a bridge failure without the MCP prefix is retried like the prefixed one',async()=>{
-  const f=fixture({final:'Need the approved source.\nLONG_TASK_EVENT {"kind":"question"}'}),errors=path.join(f.root,'read-errors');
+  const f=fixture({final:'Need the approved source.\nLONG_TASK_EVENT {"kind":"question","technical":false}'}),errors=path.join(f.root,'read-errors');
   fs.writeFileSync(errors,'2');const mock=read(f.mock);mock.readErrorFile=errors;mock.readErrorMessage='Codex app tool request failed';save(f.mock,mock);
   f.env.LONG_TASK_READ_RETRY_MS='50';f.start();
   try{
@@ -428,7 +428,7 @@ test('a bridge failure without the MCP prefix is retried like the prefixed one',
 // 2026-11-13 OPS: App 26.1106 reworded the reply; the watcher matched only the old text and restarted in a loop.
 for(const [label,sizeLimitText] of [['the first wording',undefined],['the App 26.1106 wording','Thread history exceeds the read size limit. Try fewer turns. A single oversized turn cannot be read by this tool.']])
 test('a read over the size limit is shrunk instead of failing the same way every time ('+label+')',async()=>{
-  const f=fixture({final:'Need the approved source.\nLONG_TASK_EVENT {"kind":"question"}'});
+  const f=fixture({final:'Need the approved source.\nLONG_TASK_EVENT {"kind":"question","technical":false}'});
   const mock=read(f.mock);mock.sizeLimitChars=50000;if(sizeLimitText)mock.sizeLimitText=sizeLimitText;save(f.mock,mock);f.start();
   try{
     await until(()=>pending(f)?.kind==='question'&&sends(f).length===1);
@@ -440,7 +440,7 @@ test('a read over the size limit is shrunk instead of failing the same way every
 
 // 2026-10-11 equity re-review: one transient read_thread bridge error ended a live watcher with a pending event.
 test('a transient read failure is retried and the watcher keeps delivering instead of stopping',async()=>{
-  const f=fixture({final:'Need the approved source.\nLONG_TASK_EVENT {"kind":"question"}'}),errors=path.join(f.root,'read-errors');
+  const f=fixture({final:'Need the approved source.\nLONG_TASK_EVENT {"kind":"question","technical":false}'}),errors=path.join(f.root,'read-errors');
   fs.writeFileSync(errors,'2');const mock=read(f.mock);mock.readErrorFile=errors;save(f.mock,mock);
   f.env.LONG_TASK_READ_RETRY_MS='50';f.start();
   try{

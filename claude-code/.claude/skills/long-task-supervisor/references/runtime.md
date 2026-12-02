@@ -8,6 +8,8 @@
 
 `priorArt` 新開的 run 必填（使用者 2026-11-28，開案研究見 SKILL「開案五項與環境」；續接舊 run 沿用第一個 run 的開案研究，可省略）：`{"documented":true|false,"researchAgent":"監督派出的研究子代理代號","environment":"環境評估結論：每條驗收條文在哪一層環境驗、需要的服務、硬體、資料與套件版本","references":[{"url":"…","license":"…","maintenance":"…","fit":"…"}]}`。`documented` 寫需求文件原本有沒有這些內容（true＝這次驗證，false＝這次補做）；真的沒有可沿用的參考時 `references` 留空並寫 `notFound`。研究問了專家時，`qaRecords` 寫各專家問答紀錄的絕對路徑，程式核對它們在問答紀錄資料夾、回答不是「作答中」、路徑出現在研究子代理的紀錄裡，參考的網址出現在問答紀錄裡就算讀過。init 讀研究子代理的紀錄，沒有網路搜尋或參考網址沒出現在搜尋之後就拒絕，通過後寫成 `RUN/prior-art.json`（含搜尋紀錄與每項參考的查閱時間）。
 
+`intake` 新開的 run 必填（使用者 2026-12-02 選 11A；續接舊 run 可省略）：開案追問的決策樹，格式與檢查見[開案追問](intake.md#寫進-init)。有分支沒定、樹根不是用 Jay 的原文或回答定，或沒有 Jay 確認理解一致的原話，init 就拒絕，通過後寫成 `RUN/intake.json`。
+
 ```text
 node <installed-skill>/scripts/login-check.cjs PREP_DIR_OR_RUN
 node <installed-skill>/scripts/supervise.cjs init RUN INPUT.json
@@ -67,7 +69,7 @@ reply／reject 在呼叫桌面原生傳訊前先執行 `node <skill>/scripts/sup
 
 綁定完成後，監督把精確 run 路徑及本節交給執行對話。執行者在需要代答、阻塞判斷或送驗時，先保存事件，再以桌面原生跨對話工具喚醒監督，補足背景通知可能無法啟動模型的情況。只有 `question`、`blocked`、`submission` 走這條路徑；純背景等待與一般進度走[執行層原生續接](execution-wake.md)，監督巡查照常，不傳保活訊息。
 
-1. 為本次事件產生唯一 UUID，另存 `EVENT.json`：`id`、`kind`、完整回覆正文 `text`，送驗另含 `candidate.cjs` 產生的 `revision`、`manifest`（有區段表時另含 `segment`、`criteria`）。事件 ID 不因重試改變；正文不含最後的 `LONG_TASK_EVENT` 行。
+1. 為本次事件產生唯一 UUID，另存 `EVENT.json`：`id`、`kind`、完整回覆正文 `text`，提問另含 `technical`（在技術做法之間選擇寫 true 並加一天內的 `qaRecords`，見執行技能的技術提問先問專家；缺少時 prepare 回 `LONG_TASK_QUESTION_GATE` 請主線補、不叫醒監督，同一個缺口連續兩次才交監督），送驗另含 `candidate.cjs` 產生的 `revision`、`manifest`（有區段表時另含 `segment`、`criteria`）。事件 ID 不因重試改變；正文不含最後的 `LONG_TASK_EVENT` 行。
 2. 執行 `node <skill>/scripts/handoff.cjs prepare <ABS_RUN> <ABS_EVENT_JSON>`。程式先存原文並放進 run 的持久佇列（每個事件一個 `handoff-request-<id>.json`，依送出先後），再與 watcher 以同一鎖交接：監督手上沒有待決事件時，佇列最前面的事件成為 pending；監督還在處理前一個事件時，本事件留在佇列（輸出 `queued:true` 與 `ahead`：前面的事件與排第幾），等該事件決策、watcher 重掛後依序成為 pending，不報錯、不遺失（2026-10-12／13 A 開發 22 次 prepare 有 7 次被「Another event is already pending」拒絕，一則提問和一則補件送驗沒送到監督）。事件存進 pending 或佇列後，才輸出 `ready:true` 及原生傳訊所需的精確目的地與短訊。這一步不呼叫模型或 CLI。
 3. 只有本次回傳 `ready:true` 才呼叫桌面原生傳訊一次，原樣使用 `targetDesktopId`、`message`。傳訊資格在呼叫前已落檔；中斷後再次 prepare 不會給第二次資格。`queued:true` 也照送這一則短訊（它會叫醒可能沒醒的監督），然後續做其他工作，不重試、不換 ID、不改請使用者處理。`ready:false`、錯誤或送達不明均先查事件、pending、佇列、收據及精確監督 transcript，不盲重送、不換新 ID 重試。
 4. 原生工具回傳後另存 `{eventId,marker,status,messageId}`，其中 `status` 是 `delivered`、`queued` 或 `unknown`；unknown 可不含 messageId。執行 `node <skill>/scripts/handoff.cjs receipt <ABS_RUN> <ABS_RECEIPT_JSON>` 保存結果。已排隊不代表模型已讀。

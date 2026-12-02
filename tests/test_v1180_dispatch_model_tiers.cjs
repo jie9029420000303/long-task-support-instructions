@@ -143,7 +143,7 @@ test('the supervisor judges a submission at xhigh and handles a question at High
   const keep=fs.mkdtempSync(path.join(os.tmpdir(),'v1180-candidate-')),file=path.join(keep,'candidate.txt'),manifest=path.join(keep,'manifest.json');
   fs.writeFileSync(file,'alpha\n');save(manifest,{files:[{path:file,sha256:sha(file)}]});
   const submission=fixture({final:'QA result submitted.\nLONG_TASK_EVENT '+JSON.stringify({kind:'submission',revision:'sha256:'+sha(manifest),manifest})});
-  const question=fixture({final:'Which value should I write?\nLONG_TASK_EVENT {"kind":"question"}'});
+  const question=fixture({final:'Which value should I write?\nLONG_TASK_EVENT {"kind":"question","technical":false}'});
   try{
     submission.start();question.start();
     const woken=f=>f.calls().find(call=>call.threadId==='supervisor-qa'&&call.model);

@@ -36,6 +36,8 @@
 
 `priorArt` 新開的 run 必填（使用者 2026-11-28，開案研究見 SKILL「開案五項與環境」；續接舊 run 沿用第一個 run 的開案研究，可省略）：`{"documented":true|false,"researchAgent":"監督派出的研究子代理代號","environment":"環境評估結論：每條驗收條文在哪一層環境驗、需要的服務、硬體、資料與套件版本","references":[{"url":"…","license":"…","maintenance":"…","fit":"…"}]}`。`documented` 寫需求文件原本有沒有這些內容（true＝這次驗證，false＝這次補做）；真的沒有可沿用的參考時 `references` 留空並寫 `notFound`。研究問了專家時，`qaRecords` 寫各專家問答紀錄的絕對路徑，程式核對它們在問答紀錄資料夾、回答不是「作答中」、路徑出現在研究子代理的紀錄裡，參考的網址出現在問答紀錄裡就算讀過。init 讀研究子代理的紀錄，沒有網路搜尋或參考網址沒出現在搜尋之後就拒絕，通過後寫成 `RUN/prior-art.json`（含搜尋紀錄與每項參考的查閱時間）。
 
+`intake` 新開的 run 必填（使用者 2026-12-02 選 11A；續接舊 run 可省略）：開案追問的決策樹，格式與檢查見[開案追問](intake.md#寫進-init)。有分支沒定、樹根不是用 Jay 的原文或回答定，或沒有 Jay 確認理解一致的原話，init 就拒絕，通過後寫成 `RUN/intake.json`。
+
 建立或綁定前先依[模型路由](model-routing.md)選定並傳入執行模型；Claude 監督不依賴 App 全域預設。模型路線另記在啟動 prompt 與 sidecar，不將執行設定改寫進已鎖定的驗收條文。
 
 先保存來源快照，再實際計算 SHA-256。來源是已定案文件與對話摘錄，不能用會持續變動的進度 log 充當鎖定條文。允許根目錄只列本次已授權的專案／工作區。Run 目錄建議 `<projectRoot>/.codex/long-task-supervisor/<executorId>`，不要在真實專案寫合成測試資料。
@@ -67,7 +69,8 @@ node <installed-skill>/scripts/supervise.cjs stop RUN "<使用者原話>"
 ```text
 LONG_TASK_EVENT {"kind":"progress","nextAction":"接下來要執行的具體工作"}
 LONG_TASK_EVENT {"kind":"waiting","nextAction":"讀回結果後整合與續派","waitMinutes":15,"waitFor":[{"ledger":"/允許根目錄/resources.json","id":"r1"}]}
-LONG_TASK_EVENT {"kind":"question"}
+LONG_TASK_EVENT {"kind":"question","technical":false}
+LONG_TASK_EVENT {"kind":"question","technical":true,"qaRecords":["/技術專家問答紀錄的絕對路徑"]}
 LONG_TASK_EVENT {"kind":"blocked"}
 LONG_TASK_EVENT {"kind":"submission","revision":"sha256:<候選清單檔的 SHA-256>","manifest":"<候選清單檔絕對路徑>","segment":"S2","criteria":["A3","A4"]}
 ```

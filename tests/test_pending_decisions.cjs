@@ -19,7 +19,7 @@ function withEnv(values,fn){
   try{return fn();}finally{for(const [key,value] of Object.entries(old))if(value===undefined)delete process.env[key];else process.env[key]=value;}
 }
 const at=minute=>new Date(Date.UTC(2026,9,13,22,minute)).toISOString();
-const item=(key,ask,extra={})=>({key,kind:'credential',ask,recommend:'A 兩個都重登',why:'驗證碼只有你收得到',...extra});
+const item=(key,ask,extra={})=>({key,kind:'credential',ask,recommend:'A 兩個都重登',why:'驗證碼只有你收得到',technical:false,...extra});
 function fixture(platform){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'pending-decisions-')),run=path.join(root,'run');fs.mkdirSync(run);
   const source=path.join(root,'jay-words.md');
@@ -44,7 +44,7 @@ for(const [platform,scripts] of versions){
     try{
       for(const kind of ['defer_scope','restrict','manual_alternative','external']){
         change(f,{raise:[item(kind,kind,{kind})]});
-        const record={key:kind,ask:kind,choice:'choose',basis:'evidence',revert:'restore previous choice'};
+        const record={key:kind,ask:kind,choice:'choose',basis:'evidence',revert:'restore previous choice',technical:false};
         assert.throws(()=>change(f,{delegate:[record]}),/answer/);
         assert.throws(()=>change(f,{delegate:[{...record,kind:'major_change'}]}),/answer/);
         assert.ok(pending.ask(f.run).items.some(i=>i.key===kind));
@@ -202,11 +202,11 @@ for(const [platform,scripts] of versions){
       // Every delegation names its kind (Jay 2026-12-01 第 2 題甲); an open item keeps its own, so the open
       // major_change still shows its cost, and a new key without a kind is refused.
       const layoutCost={impact:{resources:'不需新資源',efficiency:'不影響',alternatives:['兩欄'],borrowed:false},claims:[]};
-      assert.throws(()=>change(f,{delegate:[{key:'layout',ask:'首頁卡片要兩欄還是三欄？',choice:'三欄',basis:'契約 A3 寫明桌機一屏看完',revert:'跟監督說改兩欄'}]}),/impact\.resources/);
-      assert.throws(()=>change(f,{delegate:[{key:'retry',ask:'測試失敗要重試幾次？',choice:'重試 2 次',basis:'能自動就不加人工關卡',revert:'改回不重試'}]}),/代決要寫 kind/);
+      assert.throws(()=>change(f,{delegate:[{key:'layout',ask:'首頁卡片要兩欄還是三欄？',choice:'三欄',basis:'契約 A3 寫明桌機一屏看完',revert:'跟監督說改兩欄',technical:false}]}),/impact\.resources/);
+      assert.throws(()=>change(f,{delegate:[{key:'retry',ask:'測試失敗要重試幾次？',choice:'重試 2 次',basis:'能自動就不加人工關卡',revert:'改回不重試',technical:false}]}),/代決要寫 kind/);
       assert.throws(()=>change(f,{raise:[item('cleanup','暫存檔什麼時候清？',{kind:'routine'})]}),/用 delegate 登記/,'a routine matter is never put to Jay');
-      const out=change(f,{delegate:[{key:'layout',ask:'首頁卡片要兩欄還是三欄？',choice:'三欄',basis:'契約 A3 寫明桌機一屏看完',revert:'跟監督說改兩欄',...layoutCost},
-        {key:'retry',kind:'routine',ask:'測試失敗要重試幾次？',choice:'重試 2 次',basis:'能自動就不加人工關卡',revert:'改回不重試'}]},1);
+      const out=change(f,{delegate:[{key:'layout',ask:'首頁卡片要兩欄還是三欄？',choice:'三欄',basis:'契約 A3 寫明桌機一屏看完',revert:'跟監督說改兩欄',technical:false,...layoutCost},
+        {key:'retry',kind:'routine',ask:'測試失敗要重試幾次？',choice:'重試 2 次',basis:'能自動就不加人工關卡',revert:'改回不重試',technical:false}]},1);
       assert.deepEqual(pending.load(f.run).items.filter(entry=>entry.status==='delegated').map(entry=>[entry.key,entry.kind]),[['layout','major_change'],['retry','routine']]);
       assert.deepEqual(out.delegatedKeys,['layout','retry']);
       assert.deepEqual(out.open.map(entry=>entry.key),['r24'],'a delegated item no longer waits on Jay');
@@ -214,7 +214,7 @@ for(const [platform,scripts] of versions){
       const view=pending.view(f.run);
       assert.deepEqual(view.delegated.map(entry=>[entry.key,entry.choice,entry.revert]),[['layout','三欄','跟監督說改兩欄'],['retry','重試 2 次','改回不重試']]);
       // Revising its own decision keeps the earlier one on record.
-      change(f,{delegate:[{key:'retry',kind:'routine',ask:'測試失敗要重試幾次？',choice:'重試 3 次',basis:'主機偶發逾時',revert:'改回不重試'}]},2);
+      change(f,{delegate:[{key:'retry',kind:'routine',ask:'測試失敗要重試幾次？',choice:'重試 3 次',basis:'主機偶發逾時',revert:'改回不重試',technical:false}]},2);
       const retry=pending.load(f.run).items.find(entry=>entry.key==='retry');
       assert.equal(retry.delegated.choice,'重試 3 次');assert.equal(retry.history.at(-1).delegated.choice,'重試 2 次');
       assert.equal(pending.view(f.run).delegated[0].key,'retry','newest first');
@@ -222,7 +222,7 @@ for(const [platform,scripts] of versions){
       change(f,{answer:[{key:'layout',choice:'B',quote:'B'}]},3);
       const layout=pending.load(f.run).items.find(entry=>entry.key==='layout');
       assert.equal(layout.status,'answered');assert.equal(layout.history.at(-1).delegated.choice,'三欄');
-      assert.throws(()=>change(f,{delegate:[{key:'layout',ask:'首頁卡片要兩欄還是三欄？',choice:'三欄',basis:'契約 A3',revert:'改兩欄'}]}),/already answered/);
+      assert.throws(()=>change(f,{delegate:[{key:'layout',ask:'首頁卡片要兩欄還是三欄？',choice:'三欄',basis:'契約 A3',revert:'改兩欄',technical:false}]}),/already answered/);
     }finally{f.done();}
   });
 
