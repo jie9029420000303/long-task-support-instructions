@@ -223,6 +223,17 @@ def ledger_of(args):
     die("需要 --state <狀態目錄>/state.md 或 --ledger <帳本路徑>")
 
 
+def package_ledger(args):
+    """登記用的帳本。給 --state 時，--wp 必須是同一個狀態目錄的工作包（或「主線」）：收件判定寫在這包所在的狀態目錄，
+    stop --remove 與 prune 只在帳本旁邊找判定，登記到別的狀態目錄，判定 PASS 後也刪不掉（2026-12-02 學習模式：
+    線 b、c 把 163 筆資源登記在整合線的帳本，工作包與判定卻在各線自己的 sidecar）。"""
+    path = ledger_of(args)
+    if args.state and package_passed(path.parent, args.wp) is None:
+        die(f"工作包 {args.wp} 不在 {path.parent}：--state 用這包所在的狀態目錄（多條線時是這條線自己的 sidecar）；"
+            "主線自己的資源寫 --wp 主線")
+    return path
+
+
 def next_id(data):
     used = {r.get("id") for r in data["resources"]}
     n = len(data["resources"]) + 1
@@ -881,7 +892,7 @@ def cmd_start(args):
     if not command:
         die("缺少要啟動的指令：start … -- <指令>")
     ttl = args.ttl or (ACCEPTANCE_TTL if args.close == "acceptance" else 0)
-    path = ledger_of(args)
+    path = package_ledger(args)
     cwd = Path(args.cwd or os.getcwd()).resolve()
     with locked(path) as data:
         rid = next_id(data)
@@ -983,7 +994,7 @@ def process_group_members(pgid, exclude=()):
 def cmd_register(args):
     if args.close in NEEDS_REASON and not args.reason:
         die(f"--close {args.close} 必須附 --reason（寫明為什麼保留或是誰的資源）")
-    path = ledger_of(args)
+    path = package_ledger(args)
     record = {"wp": args.wp, "close": args.close, "reason": args.reason, "created_at": now().isoformat()}
     if args.ttl:
         record.update(ttl=args.ttl, expires_at=expiry(args.ttl))
@@ -1067,7 +1078,7 @@ def cmd_run_container(args):
     ttl = args.ttl or (ACCEPTANCE_TTL if args.close == "acceptance" else 0)
     if not ttl:
         die("需要 --ttl：多久沒續期就自動停止，至少抓工作包時程基準的兩倍")
-    path = ledger_of(args)
+    path = package_ledger(args)
     protected = args.protect or any(a == "--tmpfs" or a.startswith("--tmpfs=") or "type=tmpfs" in a for a in command)
     labels = {"lt.task": path.parent.name, "lt.wp": args.wp, "lt.close": args.close, "lt.ledger": os.path.realpath(path)}
     volumes = label_new_volumes(command, labels)
@@ -1524,7 +1535,7 @@ def tmp_base():
 def cmd_tmpdir(args):
     """工作包自己的暫存資料夾（使用者 2026-11-19 定案）：測試把瀏覽器設定檔、驅動暫存丟進系統暫存區，跑完不刪，只有
     重開機才清（2026-11-19 重開機後 12 小時 12,291 項、2.24GiB；前一天清理前 12GiB）。放在任務自己的資料夾，判定後整個刪。"""
-    path = ledger_of(args)
+    path = package_ledger(args)
     with locked(path) as data:
         for res in data["resources"]:
             if (res.get("kind") == "tmp" and res.get("wp") == args.wp and not res.get("stopped_at")
