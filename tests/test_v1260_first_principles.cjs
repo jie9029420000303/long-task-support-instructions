@@ -52,10 +52,10 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
 
   test(platform+': a technical recommendation names its root cause and the supervisor\'s own expert record for this item',t=>{
     const qa=qaRoot(t),change=ledgerRun(t);
-    const whole=qa.write('2026-12-02_系統整合_jev.md','# 問答紀錄\n呼叫方與角度：監督，全案面\n問題：jev-spec-entry 規格改動句被擋\n## 回答全文\n在 Jev 那一層定義\n');
-    const other=qa.write('2026-12-02_系統整合_other.md','# 問答紀錄\n呼叫方與角度：監督，全案面\n問題：另一題\n## 回答全文\n無關\n');
-    const pending=qa.write('2026-12-02_系統整合_wip.md','# 問答紀錄\n呼叫方與角度：監督，全案面\n問題：jev-spec-entry\n## 回答全文\n\n作答中\n');
-    const executorAngle=qa.write('2026-12-02_系統整合_exec.md','# 問答紀錄\n呼叫方與角度：執行主線，執行面\n問題：jev-spec-entry\n## 回答全文\n照做\n');
+    const whole=qa.write('2026-12-02_系統整合_jev.md','# 2026-12-02 系統整合 測試題\n呼叫方與角度：監督，全案面\n問題：jev-spec-entry 規格改動句被擋\n## 回答全文\n在 Jev 那一層定義\n');
+    const other=qa.write('2026-12-02_系統整合_other.md','# 2026-12-02 系統整合 測試題\n呼叫方與角度：監督，全案面\n問題：另一題\n## 回答全文\n無關\n');
+    const pending=qa.write('2026-12-02_系統整合_wip.md','# 2026-12-02 系統整合 測試題\n呼叫方與角度：監督，全案面\n問題：jev-spec-entry\n## 回答全文\n\n作答中\n');
+    const executorAngle=qa.write('2026-12-02_系統整合_exec.md','# 2026-12-02 系統整合 測試題\n呼叫方與角度：執行主線，執行面\n問題：jev-spec-entry\n## 回答全文\n照做\n');
     assert.throws(()=>change({raise:[jev()]}),/要寫 technical/,'every item says whether it is technical');
     assert.throws(()=>change({raise:[jev({technical:true})]}),/firstPrinciples/);
     assert.throws(()=>change({raise:[jev({technical:true,firstPrinciples:{...firstPrinciples,bypass:{mechanism:'Jev 入口檢查'}}})]}),/whyNotRoot/,'going around a mechanism says why the root layer cannot be fixed');
@@ -69,7 +69,7 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
 
   test(platform+': a delegated design is always technical, and a routine decision says it is not',t=>{
     const qa=qaRoot(t),change=ledgerRun(t);
-    const record=qa.write('2026-12-02_infra_timeout.md','# 問答紀錄\n呼叫方與角度：監督，全案面\n問題：worker-timeout 逾時怎麼解\n## 回答全文\n拆成兩段\n');
+    const record=qa.write('2026-12-02_infra_timeout.md','# 2026-12-02 系統整合 測試題\n呼叫方與角度：監督，全案面\n問題：worker-timeout 逾時怎麼解\n## 回答全文\n拆成兩段\n');
     const design={key:'worker-timeout',kind:'design',ask:'評估工作逾時怎麼解？',choice:'拆成兩段',basis:'專家建議',revert:'改回單段',
       impact:{resources:'不增加',efficiency:'每件少 3 分',alternatives:['放大逾時'],borrowed:false},claims:[]};
     assert.throws(()=>change({delegate:[{...design,technical:false}]}),/design 是技術路線的選擇/);
@@ -82,7 +82,7 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
 
 test('a question the mainline marks itself is technical or not, and a technical one carries a recent expert record',t=>{
   const qa=qaRoot(t),{questionGate}=require(path.join(PLATFORMS.codex,'rework.cjs'));
-  const record=qa.write('2026-12-02_AI應用技術_q.md','# 問答紀錄\n呼叫方與角度：執行主線，執行面\n## 回答全文\n可行\n');
+  const record=qa.write('2026-12-02_AI應用技術_q.md','# 2026-12-02 系統整合 測試題\n呼叫方與角度：執行主線，執行面\n## 回答全文\n可行\n');
   assert.match(questionGate({}),/technical/);
   assert.equal(questionGate({technical:false}),null);
   assert.match(questionGate({technical:true}),/先問專家/);
@@ -138,7 +138,7 @@ test('a technical question without experts goes back to the mainline and the sup
 });
 
 test('a technical question with a recent expert record reaches the supervisor',async t=>{
-  const qa=qaRoot(t),record=qa.write('2026-12-02_AI應用技術_jev.md','# 問答紀錄\n呼叫方與角度：執行主線，執行面\n## 回答全文\n在 Jev 那一層定義\n');
+  const qa=qaRoot(t),record=qa.write('2026-12-02_AI應用技術_jev.md','# 2026-12-02 系統整合 測試題\n呼叫方與角度：執行主線，執行面\n## 回答全文\n在 Jev 那一層定義\n');
   const f=fixture('Jev 放行規則要你選\nLONG_TASK_EVENT '+JSON.stringify({kind:'question',technical:true,qaRecords:[record]}));
   try{
     f.start();
@@ -183,7 +183,7 @@ test('claude: a technical question without experts goes back to the mainline, an
 });
 
 test('claude: a technical question with a recent expert record reaches the supervisor at once',t=>{
-  const qa=qaRoot(t),record=qa.write('2026-12-02_AI應用技術_jev.md','# 問答紀錄\n呼叫方與角度：執行主線，執行面\n## 回答全文\n在 Jev 那一層定義\n');
+  const qa=qaRoot(t),record=qa.write('2026-12-02_AI應用技術_jev.md','# 2026-12-02 系統整合 測試題\n呼叫方與角度：執行主線，執行面\n## 回答全文\n在 Jev 那一層定義\n');
   const f=claudeRun(t);
   assert.match(f.prepare({}).error,/technical/);
   const sent=f.prepare({technical:true,qaRecords:[record]});

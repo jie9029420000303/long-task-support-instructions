@@ -278,7 +278,7 @@ function questionGate(event,now=Date.now()){
   if(!event.technical)return null;
   let records=[];
   try{records=qaRecords(Array.isArray(event.qaRecords)?event.qaRecords:[],now-QUESTION_QA_MS);}catch(error){return error.message;}
-  return records.length?null:'技術提問要先問專家：照 tech-experts 的「開專家的方法」問相關領域，提問包寫明根因三題（問題最早在哪一步產生、既有機制為什麼給出錯的答案、推薦做法在哪一層修，有沒有繞過或取代既有機制），整合回答後把問答紀錄的絕對路徑寫進 LONG_TASK_EVENT 的 "qaRecords" 再送 question。其他不受影響的工作照做。';
+  return records.length?null:'技術提問要先問專家：照 tech-experts 的「開專家的方法」問相關領域，請專家回答根因三題（問題最早在哪一步產生、既有機制為什麼給出錯的答案、推薦做法在哪一層修，有沒有繞過或取代既有機制），提問包附現象、錯誤證據、已試過的做法和打算採用的做法，整合回答後把問答紀錄的絕對路徑寫進 LONG_TASK_EVENT 的 "qaRecords" 再送 question。其他不受影響的工作照做。';
 }
 const named=(records,url)=>{const bare=url.replace(/#.*$/,'').replace(/\/+$/,'');return records.find(record=>record.body.includes(bare));};
 // 關卡二 (Jay 2026-11-23): research lists the direct cause of each failure and their common upstream cause, the excluded

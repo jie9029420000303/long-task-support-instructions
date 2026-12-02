@@ -70,7 +70,7 @@ function technicalOf(item,key,kind){
   need(fp.bypass===false||Boolean(fp.bypass&&text(fp.bypass.mechanism)&&text(fp.bypass.whyNotRoot)),
     key+': firstPrinciples.bypass 寫 false，或推薦做法繞過、另開或取代既有機制時寫 {"mechanism":那個機制,"whyNotRoot":為什麼不能在根因那一層修}');
   const records=require('./rework.cjs').qaRecords(Array.isArray(item.qaRecords)?item.qaRecords:[],0,{overview:true,label:key+': qaRecords'});
-  need(records.length,key+': technical 為 true 要先以全案面問專家，qaRecords 寫問答紀錄的絕對路徑（提問寫明這題的代號 '+key+'）');
+  need(records.length,key+': technical 為 true 要先以全案面問專家，qaRecords 寫問答紀錄的絕對路徑（提問包的「問題」或「案情」寫這題的代號 '+key+'）');
   const unnamed=records.filter(record=>!record.body.includes(key)).map(record=>record.path);
   need(!unnamed.length,key+': 這些問答紀錄的提問沒寫這題的代號 '+key+'，認不出是這題問的：'+unnamed.join('、'));
   return {technical:true,firstPrinciples:{origin:fp.origin.trim(),whyWrong:fp.whyWrong.trim(),fixLayer:fp.fixLayer.trim(),
