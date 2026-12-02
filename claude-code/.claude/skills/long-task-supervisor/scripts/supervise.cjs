@@ -114,6 +114,8 @@ function init() {
   // The supervisor's opening research of outside references and the environment (Jay 2026-11-28), from its own subagent.
   const priorArt = require('./rework.cjs').openingResearch(run, { executorId: path.basename(supervisorLog, '.jsonl'), executorLog: supervisorLog, platform: 'claude' },
     input.priorArt, { inherited: Boolean(inherited) });
+  // The opening interview's decision tree (Jay 2026-12-02 11A): every branch settled, the two roots by Jay, and his confirmation.
+  const intake = require('./rework.cjs').openingIntake(run, input.intake, { inherited: Boolean(inherited) });
   const executorId = input.executorId;
   need(executorId !== visible.id && /^[a-f0-9-]{36}$/.test(executorId), 'Invalid executor session ID');
   const existingLog = transcript(executorId);
@@ -131,6 +133,7 @@ function init() {
   else save(path.join(run, 'contract.json'), contract);
   login.write(run, input.loginSites);
   if (priorArt) save(path.join(run, 'prior-art.json'), priorArt);
+  if (intake) save(path.join(run, 'intake.json'), intake);
   if (input.segments !== undefined) segments.write(run, input.segments, criterionIds);
   if (input.efficiency !== undefined) efficiency.write(run, {allowedRoots:input.allowedRoots}, input.efficiency, new Set(criterionIds));
   // One page of formats and commands to reread after compaction instead of the whole skill (Jay 2026-10-29).
