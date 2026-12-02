@@ -30,9 +30,19 @@ function weightOf(plan){
 function fresh(value,reset,now){return Number.isFinite(value)&&value>=0&&value<=100&&Number.isFinite(reset)&&reset>now;}
 // OpenCodex reports OpenAI resets in seconds and Anthropic resets in milliseconds.
 const millis=at=>Number.isFinite(at)&&at<1e12?at*1000:at;
-function stopLine(account){
+function setLine(account){
   const line=account?.autoSwitchThresholdOverride;
   return Number.isFinite(line)&&line>0&&line<=100?line:null;
+}
+// A shared account spends its week out (Jay 2026-12-02「停用線應該要跟重置日做彈性移動 ... 剩下三天還很多，就應該要釋放」,
+// 「應該是依照初始的上限定義幅度，最終就是要花完」): from three days before its weekly reset its line rises evenly from the
+// line Jay set to 100 at the reset. The line is the only place the pause, the resume and the ladder read, so a paused
+// account resumes on the reading after its rising line passes its use. Jay's own accounts keep the line he set.
+const RELEASE_MS=3*24*3600*1000;
+function stopLine(account,now){
+  const line=setLine(account),left=millis(account?.quota?.weeklyResetAt)-now;
+  if(line===null||!shared(account)||!(left>0&&left<RELEASE_MS))return line;
+  return Math.round((line+(100-line)*(1-left/RELEASE_MS))*10)/10;
 }
 const shared=account=>/共用/.test(String(account?.label||''));
 // The main slot and a pool slot of one ChatGPT account are one account, whose line is the one set. They share an
@@ -42,13 +52,13 @@ function sameOpenAIAccount(a,b){
   if(a.upstreamAccountKey&&b.upstreamAccountKey)return a.upstreamAccountKey===b.upstreamAccountKey;
   return Boolean(a.email)&&a.email===b.email&&a.plan===b.plan;
 }
-function openaiAccounts(data){
+function openaiAccounts(data,now){
   const accounts=[];
   for(const account of (Array.isArray(data?.accounts)?data.accounts:[])){
     if(!account||account.provider!=='openai')continue;
     const known=accounts.find(item=>item.slots.some(slot=>sameOpenAIAccount(slot,account)));
-    if(!known){accounts.push({...account,line:stopLine(account),slots:[account]});continue;}
-    known.slots.push(account);known.line??=stopLine(account);known.paused=known.paused&&account.paused;
+    if(!known){accounts.push({...account,line:stopLine(account,now),setLine:setLine(account),slots:[account]});continue;}
+    known.slots.push(account);known.line??=stopLine(account,now);known.setLine??=setLine(account);known.paused=known.paused&&account.paused;
   }
   return accounts;
 }
@@ -60,7 +70,7 @@ function openaiAccounts(data){
 function evaluateOpenAI(data,now=Date.now()){
   if(!data||data.error)return {held:false,floor:OPENAI_FLOOR,accounts:[],resetAt:null,...(data?.error?{error:data.error}:{})};
   const accounts=[];
-  for(const account of openaiAccounts(data)){
+  for(const account of openaiAccounts(data,now)){
     if(account.paused)continue;
     const q=account.quota||{};
     const windows=['fiveHour','weekly','monthly'].map(name=>({name,used:q[name+'Percent'],resetAt:millis(q[name+'ResetAt'])})).filter(w=>fresh(w.used,w.resetAt,now));
@@ -89,9 +99,9 @@ function floorOf(quota,role){
 function evaluate(data,now=Date.now(),previous=null,stopped=new Set(),openai=null){
   const rows=[];let weight=0,available=0;
   const count=(account,provider)=>{
-    const w=weightOf(account.plan),q=account.quota||{},line=provider==='openai'?account.line:stopLine(account);
+    const w=weightOf(account.plan),q=account.quota||{},line=provider==='openai'?account.line:stopLine(account,now),set=provider==='openai'?account.setLine:setLine(account);
     const weekly=fresh(q.weeklyPercent,millis(q.weeklyResetAt),now)?q.weeklyPercent:null;
-    const row={label:account.label||account.id||'unknown',provider,plan:account.plan||null,weight:w,line:line??100,shared:shared(account),weeklyUsed:weekly,
+    const row={label:account.label||account.id||'unknown',provider,plan:account.plan||null,weight:w,line:line??100,...(set!==null&&set!==line?{setLine:set}:{}),shared:shared(account),weeklyUsed:weekly,
       weeklyResetAt:millis(q.weeklyResetAt)||null,fiveHourUsed:fresh(q.fiveHourPercent,q.fiveHourResetAt,now)?q.fiveHourPercent:null,fiveHourResetAt:q.fiveHourResetAt||null};
     rows.push(row);
     if(w===null){row.counted=false;row.note='方案沒有約定權重';return;}
@@ -103,7 +113,7 @@ function evaluate(data,now=Date.now(),previous=null,stopped=new Set(),openai=nul
   };
   const claude=(Array.isArray(data?.accounts)?data.accounts:[]).filter(a=>a&&a.provider==='anthropic');
   for(const account of claude.filter(a=>!a.paused||stopped.has(a.id)))count(account,'anthropic');
-  for(const account of openaiAccounts(openai).filter(a=>!a.paused||a.slots.some(slot=>stopped.has(slot.id))))count(account,'openai');
+  for(const account of openaiAccounts(openai,now).filter(a=>!a.paused||a.slots.some(slot=>stopped.has(slot.id))))count(account,'openai');
   const share=weight>0?Math.round(available/weight*1000)/10:null;
   // The five-hour window matters only for Claude accounts that can still serve this week.
   const serving=rows.filter(r=>r.provider==='anthropic'&&!r.stopped&&r.weight!==null&&r.weeklyUsed!==null&&r.weeklyUsed<r.line);
@@ -142,7 +152,7 @@ function planStops(data,ledger,now=Date.now()){
   for(const account of (Array.isArray(data?.accounts)?data.accounts:[])){
     if(!account||!['anthropic','openai'].includes(account.provider)||!account.id)continue;
     const entry=ledger.accounts[account.id], q=account.quota||{}, label=account.label||account.id, provider=account.provider;
-    const line=shared(account)?stopLine(account):null, resetAt=millis(q.weeklyResetAt);
+    const line=shared(account)?stopLine(account,now):null, resetAt=millis(q.weeklyResetAt);
     const weekly=fresh(q.weeklyPercent,resetAt,now)?q.weeklyPercent:null;
     if(entry?.state==='paused'){
       if(now>=entry.resetAt){actions.push({type:account.paused?'resume':'forget',id:account.id,provider,label});continue;}
@@ -338,9 +348,10 @@ function describe(quota){
   const why=quota.step===0?'各角色用順位第一站':'降級第 '+quota.step+' 階（'+(quota.available===null?'可用量算不出來':'低於 '+LADDER[Math.min(quota.step,LADDER.length)-1]+'%')+(quota.fiveHourStep?'，另因 5 小時額度都已用到 '+FIVE_HOUR_HIGH+'% 多降一階':'')+'）'+
     '：子代理退 '+floorOf(quota,'subagent')+' 站、監督退 '+floorOf(quota,'supervisor')+' 站、執行主線退 '+floorOf(quota,'executor')+' 站';
   const stops=(quota.stops||[]).map(s=>s.label+' 是共用帳號，週用量到停用線 '+s.line+'%，已暫停到 '+when(s.resetAt)+' 重置');
+  const released=(quota.accounts||[]).filter(r=>r.setLine!==undefined).map(r=>r.label+' 是共用帳號，'+when(r.weeklyResetAt)+' 重置前 3 天停用線從 '+r.setLine+'% 逐步放到 100%，目前 '+r.line+'%');
   const failed=(quota.stopActions||[]).filter(a=>a.error).map(a=>a.label+(a.type==='pause'?' 暫停':' 恢復')+'失敗：'+a.error);
   return 'Agent 可用量 '+share+'（停用線以上留給你）：'+why+(next!==undefined&&quota.available!==null?'；低於 '+next+'% 再降一階':'')+
-    [...stops,...failed].map(s=>'；'+s).join('')+(quota.error?'；讀取錯誤：'+quota.error:'')+unread;
+    [...released,...stops,...failed].map(s=>'；'+s).join('')+(quota.error?'；讀取錯誤：'+quota.error:'')+unread;
 }
 // The reading has failed for 30 minutes: the supervisor hears it once for each stretch of failures.
 function unreadableAlert(quota,now=Date.now()){

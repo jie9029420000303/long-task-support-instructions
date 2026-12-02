@@ -23,8 +23,8 @@ function withEnv(values,fn){
   const restore=()=>{for(const [key,value] of Object.entries(old))if(value===undefined)delete process.env[key];else process.env[key]=value;};
   return Promise.resolve().then(fn).finally(restore);
 }
-// The 2026-11-23 21:40 accounts: jay@xplorx (no own threshold), a***e (70, paused by Jay), b***e (50, shared), jjdigi (none).
-function reading(now,{b=52,bPaused=false,jay=2,small=23,bReset=now+DAY,wwPaused=true,wwReset=now+2*DAY,bLabel='b***e@xplorx.co（共用帳號）'}={}){
+// The 2026-11-23 21:40 accounts (the shared one four days from its reset, before its line starts rising, v1.27.0): jay@xplorx (no own threshold), a***e (70, paused by Jay), b***e (50, shared), jjdigi (none).
+function reading(now,{b=52,bPaused=false,jay=2,small=23,bReset=now+4*DAY,wwPaused=true,wwReset=now+2*DAY,bLabel='b***e@xplorx.co（共用帳號）'}={}){
   return {accounts:[
     {provider:'anthropic',id:'jay',label:'jay@xplorx.co',plan:'max_20x',paused:false,autoSwitchThresholdOverride:null,quota:{weeklyPercent:jay,weeklyResetAt:now+7*DAY}},
     {provider:'anthropic',id:'ww',label:'a***e@wwinno.com',plan:'max_20x',paused:wwPaused,autoSwitchThresholdOverride:70,quota:{weeklyPercent:61,weeklyResetAt:wwReset}},
@@ -136,7 +136,7 @@ test('a stopped account is judged again by its current threshold: raised above i
       assert.deepEqual(read(ledger).accounts,{},'the stop record is dropped');
       assert.equal(state.claudeQuota.available,71.3,'counted under its new line: (98*4+29*4+77)/(400+320+100)');
       assert.doesNotMatch(quota.describe(state.claudeQuota),/週用量到停用線/);
-      save(file,reading(now+HOUR,{b:80,bReset:now+DAY}));
+      save(file,reading(now+HOUR,{b:80,bReset:now+4*DAY}));
       const file80=read(file);file80.accounts[2].autoSwitchThresholdOverride=80;save(file,file80);
       await quota.refresh(state,now+HOUR);
       assert.deepEqual(ocx.calls().at(-1),['account','pause','anthropic','bb'],'the new 80% line stops it when reached');
