@@ -79,7 +79,10 @@ function freeCapacity(snapshot,binding,run){
   return Math.max(0,seats-occupied);
 }
 function agentSeatCount(inFlight){return (inFlight||[]).filter(item=>item.handle!=='main'&&!String(item.handle||'').startsWith('resource:')).length;}
-function planningBasis(binding){return digest({contractSha256:binding.contractSha256,contractStateSha256:binding.contractStateSha256||null});}
+// The amendment hash is the task's, read from the run folder (lanes.contractState); a bare snapshot checked without a run
+// folder only has the binding it was given.
+function stateOf(binding,run){return run?require('./lanes.cjs').contractState(run):binding.contractStateSha256||null;}
+function planningBasis(binding,run){return digest({contractSha256:binding.contractSha256,contractStateSha256:stateOf(binding,run)});}
 // run: the run directory; with it the limit also respects this machine's shared total (machine.cjs).
 function planReview(snapshot,binding,run){
   const p=snapshot.packages,completed=new Set(p.completed.map(item=>item.id));
@@ -92,9 +95,9 @@ function planReview(snapshot,binding,run){
     .map(item=>({id:item.id,dependencies:item.dependencies}));
   const covered=new Set(['ready','inFlight','blocked','returned'].flatMap(list=>(p[list]||[]).flatMap(item=>item.acceptanceIds||[])));
   const uncovered=(snapshot.acceptance?.items||[]).filter(item=>!['PASS','EXCLUDED'].includes(item.status)&&!covered.has(item.id)).map(item=>item.id);
-  const basis=planningBasis(binding),verified=snapshot.capacity.verified,shared=machine.dispatchLimit(binding,run,snapshot.capacity.throttle?.limit??verified),limit=shared.limit;
-  return {basis,reviewRequired:Boolean(binding.contractStateSha256||snapshot.planningReview)&&snapshot.planningReview?.basis!==basis,
-    source:{contractSha256:binding.contractSha256,contractStateSha256:binding.contractStateSha256||null},eligible,dependenciesReady,uncovered,
+  const state=stateOf(binding,run),basis=planningBasis(binding,run),verified=snapshot.capacity.verified,shared=machine.dispatchLimit(binding,run,snapshot.capacity.throttle?.limit??verified),limit=shared.limit;
+  return {basis,reviewRequired:Boolean(state||snapshot.planningReview)&&snapshot.planningReview?.basis!==basis,
+    source:{contractSha256:binding.contractSha256,contractStateSha256:state},eligible,dependenciesReady,uncovered,
     capacity:{verified,dispatchLimit:limit,activeAgents:agentSeatCount(p.inFlight),free:Math.max(0,limit-agentSeatCount(p.inFlight)),
       ...(snapshot.capacity.throttle?{throttle:snapshot.capacity.throttle}:{}),...(shared.machine?{machine:shared.machine}:{})}};
 }

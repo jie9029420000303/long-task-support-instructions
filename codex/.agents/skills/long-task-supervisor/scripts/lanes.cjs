@@ -21,6 +21,10 @@ function save(file,value){const temp=file+'.'+process.pid+'.tmp';fs.writeFileSyn
 function laneOf(run){return read(path.join(run,'binding.json'),{})?.lane||null;}
 function taskRun(run){return laneOf(run)?.task||run;}
 function taskFile(run,name){return path.join(TASK_FILES.has(name)?taskRun(run):run,name);}
+// The amendment journal is one per task (TASK_FILES), so the hash it was last checked against is kept once, in the run
+// folder's binding.json, and read from there on every check. Lanes copied it when they were opened and the next amendment
+// stopped every other lane (WebRPA 2026-12-02); a watcher's binding held in memory goes stale the same way.
+function contractState(run){return read(path.join(taskRun(run),'binding.json'),{})?.contractStateSha256||null;}
 function registry(task){return read(path.join(task,REGISTRY),null)||{limit:1,confirmations:[],lanes:[]};}
 // Every lane of the task with its folder and executor, main first.
 function all(run){
@@ -72,8 +76,9 @@ function add(run,input,criterionIds,executor){
   fs.mkdirSync(dir,{recursive:true});
   for(const name of ['contract.json','login-sites.json','格式摘要.md',...SWITCHES])if(fs.existsSync(path.join(task,name)))fs.copyFileSync(path.join(task,name),path.join(dir,name));
   for(const [name,content] of Object.entries(executor.files||{}))fs.writeFileSync(path.join(dir,name),content);
-  const environment=input.environment||null,fields=executor.binding(dir);
-  save(path.join(dir,'binding.json'),{...main,...fields,executorId:executor.executorId,allowedRoots:main.allowedRoots.concat(dir),createdAt:new Date().toISOString(),
+  // The task's amendment hash stays in the run folder only (contractState).
+  const environment=input.environment||null,fields=executor.binding(dir),{contractStateSha256:taskOnly,...shared}=main;
+  save(path.join(dir,'binding.json'),{...shared,...fields,executorId:executor.executorId,allowedRoots:main.allowedRoots.concat(dir),createdAt:new Date().toISOString(),
     lane:{id:input.id,task,integratorId:main.executorId,environment}});
   save(path.join(dir,'daemon-state.json'),executor.state);
   const lane={id:input.id,run:dir,executorId:executor.executorId,...(fields.executorDesktopId?{executorDesktopId:fields.executorDesktopId}:{}),environment,addedAt:new Date().toISOString()};
@@ -116,4 +121,4 @@ function reworkTargets(run,binding,decision){
 }
 // Each lane with its watcher's phase and last read, for the dashboard of main.
 function overview(run){return all(run).map(lane=>{const state=read(path.join(lane.run,'daemon-state.json'),{});return {...lane,phase:state.phase||null,lastReadAt:state.lastReadAt||null};});}
-module.exports={MAIN,TASK_FILES,overview,SWITCHES,laneOf,taskRun,taskFile,registry,all,withTaskLock,confirm,add,setSwitch,clearSwitch,targets,route,reworkTargets};
+module.exports={MAIN,TASK_FILES,overview,SWITCHES,laneOf,taskRun,taskFile,contractState,registry,all,withTaskLock,confirm,add,setSwitch,clearSwitch,targets,route,reworkTargets};

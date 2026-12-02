@@ -70,8 +70,9 @@ function validateRow(row,binding,contract,known=new Set(contract.criteria.map(it
 }
 function effective(run,binding){
   const contract=base(run,binding),file=require('./lanes.cjs').taskFile(run,'contract-amendments.jsonl');
-  if(!fs.existsSync(file)){need(!binding.contractStateSha256,'Amendment journal is missing');return contract;}
-  need(!binding.contractStateSha256||sha(file)===binding.contractStateSha256,'Amendment journal changed; reconcile before continuing');
+  const expected=require('./lanes.cjs').contractState(run);
+  if(!fs.existsSync(file)){need(!expected,'Amendment journal is missing');return contract;}
+  need(!expected||sha(file)===expected,'Amendment journal changed; reconcile before continuing');
   const rows=journal(run);
   need(rows.length,'Amendment journal is empty');
   const criteria=new Map(contract.criteria.map(item=>[item.id,{...item}])),excluded=new Map(),authorizationUpdates=new Map(),ids=new Set();
@@ -168,9 +169,10 @@ function append(run,binding,input,options={}){
   for(const change of row.changes){if(change.action==='exclude')allExcluded.add(change.id);else if(['restore','replace'].includes(change.action))allExcluded.delete(change.id);}
   need(allExcluded.size<contract.criteria.length,'Cannot exclude every acceptance criterion');
   fs.appendFileSync(file,JSON.stringify(row)+'\n');
-  binding.contractStateSha256=sha(file);
-  const bindingFile=path.join(run,'binding.json');
-  fs.writeFileSync(bindingFile+'.tmp',JSON.stringify(binding,null,2)+'\n');fs.renameSync(bindingFile+'.tmp',bindingFile);
+  // Recorded once for the task, in the run folder's binding.json, whichever lane recorded it (lanes.contractState).
+  const bindingFile=path.join(require('./lanes.cjs').taskRun(run),'binding.json'),owner=read(bindingFile);
+  owner.contractStateSha256=sha(file);
+  fs.writeFileSync(bindingFile+'.tmp',JSON.stringify(owner,null,2)+'\n');fs.renameSync(bindingFile+'.tmp',bindingFile);
   const result=effective(run,binding);
   return {recorded:true,contractStateSha256:result.contractStateSha256,active:result.criteria.map(item=>item.id),excluded:result.excluded.map(item=>item.id)};
 }
