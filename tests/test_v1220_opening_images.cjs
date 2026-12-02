@@ -86,8 +86,16 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
 test('an image built in a subagent turn is read from its transcript with the turn it belongs to',()=>{
   const pace=require(path.join(CODEX,'pace.cjs'));
   assert.ok(pace.imageCommand({type:'custom_tool_call',input:'await tools.exec_command({cmd:"cd app && docker buildx build -t bpm-app:1 ."})'}));
-  assert.ok(pace.imageCommand({type:'function_call',arguments:'{"cmd":"docker save bpm-app:1 | ssh ops-staging sudo docker load"}'}));
-  assert.equal(pace.imageCommand({type:'function_call',arguments:'{"cmd":"docker ps -a && docker logs x"}'}),null);
+  assert.ok(pace.imageCommand({type:'function_call',name:'exec_command',arguments:'{"cmd":"docker save bpm-app:1 | ssh ops-staging sudo docker load"}'}));
+  assert.equal(pace.imageCommand({type:'function_call',name:'exec_command',arguments:'{"cmd":"docker ps -a && docker logs x"}'}),null);
+  // Only what runs is an image build (2026-12-02 學習模式 lane b): text that names one in a report or a search is data.
+  const call=cmd=>({type:'function_call',name:'exec_command',arguments:JSON.stringify({cmd})});
+  for(const data of ["perl -pi -e 's/docker build/建映像（不屬本包）/g' report.md","echo '未跑：docker build' >> report.md",
+    'rg -n "docker build" docs',"cat > report.md <<'EOF'\n- 未跑 docker build .\nEOF"])
+    assert.equal(pace.imageCommand(call(data)),null,data);
+  for(const run of ["ssh ops-staging 'cd /srv/app && docker build -t app:2 .'",'bash -c "docker compose -f stack.yml build web"',
+    'sudo /usr/local/bin/docker image push app:2'])
+    assert.ok(pace.imageCommand(call(run)),run);
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'v1220-pace-'));
   try{
     const d=new Date(),pad=n=>String(n).padStart(2,'0'),dir=path.join(root,'sessions',String(d.getFullYear()),pad(d.getMonth()+1),pad(d.getDate()));

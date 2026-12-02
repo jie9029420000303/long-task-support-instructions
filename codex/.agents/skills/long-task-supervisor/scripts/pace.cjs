@@ -62,12 +62,31 @@ function firstLine(file){
 // Turns are summed because a subagent waits between messages, and that wait is not output time.
 // Building, pushing or moving an image is deployment work, which stays with the mainline (Jay 2026-11-28 3A: workspace E
 // built images 42 times since 11/14, 20 of them in subagents, one in research c69).
-const IMAGE_BUILD=/\bdocker\s+(?:buildx\s+)?build\b|\bdocker\s+compose\b[^\n;&|]*\sbuild\b|\bdocker\s+(?:image\s+)?(?:push|save|load)\b/;
+// Only what really runs counts, read as the shell reads it (the same reading as production writes below): matching the
+// words of a whole call took a subagent's perl -pi -e 's/docker build/…/' on its report, and reports naming docker build
+// as a step not run, for image builds (2026-12-02 學習模式 lane b, 16 times on one key).
+const IMAGE_BUILD=/^docker\s+(?:buildx\s+)?build\b|^docker\s+compose\b.*\sbuild\b|^docker\s+(?:image\s+)?(?:push|save|load)\b/;
 function imageCommand(payload){
   if(!['custom_tool_call','function_call'].includes(payload?.type))return null;
-  const body=String(payload.input||payload.arguments||'');
-  const found=IMAGE_BUILD.exec(body);
-  return found?body.slice(Math.max(0,found.index-40),found.index+120).replace(/\s+/g,' ').trim():null;
+  for(const command of commandsOf(payload)){const hit=imageBuildIn(command,0);if(hit)return hit.replace(/\s+/g,' ').trim().slice(0,160);}
+  return null;
+}
+// The first simple command of a script that builds, pushes or moves an image. A shell's -c string or fed script and
+// what ssh runs on its host are scripts of their own; quoted text and other programs' arguments are data.
+function imageBuildIn(script,depth){
+  if(depth>4)return null;
+  const {text,bodies}=hereDocuments(script);
+  for(const item of simpleCommands(text)){
+    const words=wordsOf(item.raw.replace(/<<\u0001\d+\u0001/g,'')),at=programAt(words),program=path.basename(words[at]||'');
+    const fed=[...item.raw.matchAll(/<<\u0001(\d+)\u0001/g)].map(match=>bodies[match[1]]);
+    const line=[program,...words.slice(at+1)].join(' ');
+    if(IMAGE_BUILD.test(line))return line;
+    let inner=[];
+    if(SHELLS.has(program)){const flag=words.findIndex((word,position)=>position>at&&/^-[a-z]*c[a-z]*$/.test(word));inner=flag>0&&words[flag+1]!==undefined?[words[flag+1]]:fed;}
+    else if(program==='ssh'){const hostAt=sshHostAt(words,at);if(hostAt>=0)inner=[words.slice(hostAt+1).join(' '),...fed];}
+    for(const inside of inner){const hit=imageBuildIn(inside,depth+1);if(hit)return hit;}
+  }
+  return null;
 }
 const unquote=text=>text.replace(/\\(.)/g,(match,char)=>({n:'\n',t:'\t',r:'\r'})[char]??char);
 // Commands a tool call will run: exec_command calls inside a code-mode exec script, or a direct call's arguments. In a
