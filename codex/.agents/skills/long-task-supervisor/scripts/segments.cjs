@@ -1,6 +1,6 @@
 // The segment table of a run (Jay 2026-11-25): a segment is a group of related acceptance criteria and their
 // dependencies. The executor's mainline loads one segment at a time, sends its packages to subagents, takes each delivery
-// in, and submits the segment once all are adopted; the supervisor rules on that segment's criteria while the mainline
+// in, and submits the segment's criteria as soon as their packages are adopted, the rest staying remaining (Jay 2026-12-02 5A); the supervisor rules on that segment's criteria while the mainline
 // starts the next. Before, the unit of review was a candidate grouped by scenario, code and test path, which did not map
 // to criteria: 工區 E sent 122 submissions in 11/18～11/24 and had 1 of 45 criteria passed after 11 days.
 // The supervisor writes the table (it knows the whole task); the mainline proposes changes by question. It is the
