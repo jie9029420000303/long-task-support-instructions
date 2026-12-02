@@ -38,6 +38,8 @@ node "<skill>/scripts/dispatch.cjs" write "<RUN>" "<完整快照輸入 JSON 絕�
 | `blocked` | `kind`、`exclusiveResources`、`evidence` | 具體阻塞，只限四種原因（見[受阻只限四種](#受阻只限四種)）；排他資源衝突用 `resource_conflict` |
 | `completed` | `acceptanceIds`、`evidence` | 已核對工作與所支援的驗收條目；不是監督已接受 |
 
+**真實測試排在同一處**（使用者 2026-12-02）：真實環境的實跑排在同一個排他資源上依序等（例如同一台工作電腦的同一個測試程式），而環境表還有同一層、已授權的其他資源時，監督請執行端開第二條測試線並行，不動正式服務。另一處要先補安裝、權限或支援多處的功能才能用時，把那段排成開發工作與現行實跑並行，需要新授權的照授權規則處理。起因是 WebRPA 學習模式 S2 的三組實跑全排在 win-1 的同一個測試程式，G2 等了 10 小時。
+
 真實測試資源（例如正式主機的排查名額、測試身分）用 `capacity.resources:[{key,slots}]` 宣告總名額，各包用 `uses:[{key,units}]` 宣告占用。在途包的占用合計低於名額，同時有可立即開跑的包（標了 `independent`、`safe`、依賴已全部完成、排他資源未被占用、所需名額放得下的就緒包，或只因資源衝突受阻的包）也要用同一資源時，背景程式通知監督評估能否並行；同一資源的這組可派包沒變就不再通知。`capacity.verified` 仍只表示 AI 子代理席位。
 
 在途包的 `handle`：單獨派出的子代理寫 `agent:<agentId>`；執行端用 `long-task-batch` 工作流程派出的寫 `workflow:<runId>:<工作包 id>`，監督從工作流程紀錄（`subagents/workflows/<runId>/journal.jsonl` 的代理標籤）找到它；資源帳本啟動的程序寫 `resource:<id>`。主線自己做的工作包（例如在Browser pane走真實操作）填 `main`：監督把執行對話自己紀錄裡最後一次實際工作（輪詢不算）與 evidence 的修改時間都算成這包的活動，不會因為新存檔點還沒列進 evidence 就判成程序停住；主線真的停下，由「執行端與子代理都停了 5 分鐘」那條叫醒。每次 `dispatch.cjs write` 另在 run 目錄附加一行 `dispatch-history.jsonl`（時間、activity、就緒／在途／受阻包與未通過條件），供事後量「有工作卻空等」的時間。
