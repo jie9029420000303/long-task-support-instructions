@@ -179,9 +179,9 @@ function checked(run,binding,value){
   else if(binding.dispatchAudit?.acceptance||fs.existsSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl')))throw Error('Acceptance progress is missing from the current snapshot');
   return value;
 }
-function reviewed(value,binding,reason){
+function reviewed(run,value,binding,reason){
   if(reason!==undefined){if(!reason.trim())throw Error('--reviewed needs the actual reconciliation reason');
-    value.planningReview={basis:planningBasis(binding),reason,at:new Date().toISOString()};}
+    value.planningReview={basis:planningBasis(binding,run),reason,at:new Date().toISOString()};}
   return value;
 }
 let lock;
@@ -229,7 +229,7 @@ try{
     console.log(JSON.stringify(acceptance.summarize(run,snapshot.acceptance)));}
   else if(command==='reconcile'){const snapshot=checked(run,binding,JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')));
     console.log(JSON.stringify(planReview(snapshot,binding,run)));}
-  else if(command==='write'){const value=checked(run,binding,reviewed(JSON.parse(fs.readFileSync(positional[2],'utf8')),binding,flag('reviewed')));
+  else if(command==='write'){const value=checked(run,binding,reviewed(run,JSON.parse(fs.readFileSync(positional[2],'utf8')),binding,flag('reviewed')));
     console.log(JSON.stringify({written:true,path:save(run,binding,value),planningRevision:value.planningRevision,reconciliation:planReview(value,binding,run)}));}
   else{
     const stateDir=path.resolve(positional[2]),options={activity:flag('activity'),revision:flag('revision'),base:flag('base')};
@@ -308,7 +308,7 @@ try{
         const segment=table.find(item=>item.id===named[0]);if(!segment)throw Error('送審：區段 '+named[0]+' 不在 segments.json');
         segmentOf={segment:segment.id,criteria:segment.criteria};}}
     // Validate the whole snapshot before touching any package file, so a rejected change leaves everything as it was.
-    const draft=build(run,binding,stateDir,options,overrides,packageDir);applyAcceptance(draft,updates);reviewed(draft,binding,flag('reviewed'));
+    const draft=build(run,binding,stateDir,options,overrides,packageDir);applyAcceptance(draft,updates);reviewed(run,draft,binding,flag('reviewed'));
     const notes=review && command==='collect'?require('./review-followup.cjs').collectionNotes(run).filter(n=>!draft.readCollectionNotes?.includes(n.eventId)):[];
     if(notes.length)draft.readCollectionNotes=[...(draft.readCollectionNotes||[]),...notes.map(n=>n.eventId)];
     const prior=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
