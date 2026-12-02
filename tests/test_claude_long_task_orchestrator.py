@@ -113,6 +113,21 @@ class ScopeOverlapTests(unittest.TestCase):
         right = write_wp(self.dir, "wp-b.md", "src/b.py", "瀏覽器:pane")
         self.assertEqual(1, self.gate(left, right))
 
+    def test_shared_resources_are_kind_and_name_and_prose_is_sent_back(self):
+        # 使用者 2026-12-02 選 A：共用資源寫成句子或沒有種類的名稱時退回，括號裡的說明不讀，兩個平台讀法相同。
+        prose = write_wp(self.dir, "prose.md", "src/a.py", "拋棄式 postgres:17（名稱加 wpa 前綴）")
+        bare = write_wp(self.dir, "bare.md", "src/b.py", "- win-1")
+        self.assertEqual(2, self.gate(prose))
+        self.assertEqual(2, self.gate(bare))
+        left = write_wp(self.dir, "wp-a.md", "src/c.py", "容器:wpa-pg（拋棄式 postgres:17）、工作電腦:win-1")
+        right = write_wp(self.dir, "wp-b.md", "src/d.py", "容器:wpb-pg（拋棄式 postgres:17）\n無（其他不共用）")
+        items, missing = scope_overlap.scope_of(left)
+        self.assertIsNone(missing)
+        self.assertNotIn("共用:postgres:17", items)
+        self.assertEqual(0, self.gate(left, right))
+        same_machine = write_wp(self.dir, "wp-c.md", "src/e.py", "工作電腦:win-1")
+        self.assertEqual(1, self.gate(left, same_machine))
+
     def test_research_topics_collide_only_when_equal(self):
         a = write_wp(self.dir, "c-1.md", "evidence/C-1/**", "議題:cdc")
         b = write_wp(self.dir, "c-2.md", "evidence/C-2/**", "議題:batch")

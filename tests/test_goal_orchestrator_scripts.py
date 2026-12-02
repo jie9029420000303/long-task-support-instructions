@@ -87,6 +87,23 @@ class ScopeOverlapTests(unittest.TestCase):
             )
             self.assertEqual(1, scope_overlap.main([str(left), str(right)]))
 
+    def test_shared_resources_are_kind_and_name_and_prose_is_sent_back(self):
+        # 使用者 2026-12-02 選 A：WebRPA 學習模式 114 包把共用資源寫成句子或沒有種類的名稱（「win-1」「拋棄式 postgres:17（…）」），
+        # 派工閘一直讀不到，兩包同時用 win-1 也沒被比對；寫的當下退回，主線改成「種類:名稱」。
+        with tempfile.TemporaryDirectory() as directory:
+            prose = self.write_prompt(directory, "prose.md", "src/a.py", "拋棄式 postgres:17（名稱加 wpa 前綴）")
+            bare = self.write_prompt(directory, "bare.md", "src/b.py", "- win-1")
+            self.assertEqual(2, scope_overlap.main([str(prose)]))
+            self.assertEqual(2, scope_overlap.main([str(bare)]))
+            left = self.write_prompt(directory, "left.md", "src/c.py", "容器:wpa-pg（拋棄式 postgres:17）、工作電腦:win-1")
+            right = self.write_prompt(directory, "right.md", "src/d.py", "容器:wpb-pg（拋棄式 postgres:17）\n無（其他不共用）")
+            items, missing = scope_overlap.scope_of(left)
+            self.assertIsNone(missing)
+            self.assertEqual({"共用:容器:wpa-pg", "共用:工作電腦:win-1"}, {i for i in items if i.startswith("共用:容器") or i.startswith("共用:工作電腦")})
+            self.assertEqual(0, scope_overlap.main([str(left), str(right)]))
+            same_machine = self.write_prompt(directory, "same.md", "src/e.py", "工作電腦:win-1")
+            self.assertEqual(1, scope_overlap.main([str(left), str(same_machine)]))
+
     def test_recursive_scope_covers_child_file(self):
         with tempfile.TemporaryDirectory() as directory:
             left = self.write_prompt(directory, "left.md", "src/**", "無")
