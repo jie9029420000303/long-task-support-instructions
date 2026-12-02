@@ -3,7 +3,7 @@
 
 用法：python3 scope-overlap.py <wp/*.md ...>
       加 --in-flight <檔...> 把在途工作包一併納入比對。
-輸出：每個交集項與它出現的工作包；有交集 exit 1，無交集 exit 0，缺必要段或 [工作區] 欄位不合格 exit 2。
+輸出：每個交集項與它出現的工作包；有交集 exit 1，無交集 exit 0，缺必要段、[工作區] 欄位不合格或 [共用資源] 有看不懂的寫法 exit 2。
 [工作區]：每行一個 `鍵:值`，必填 `path:<絕對路徑>`、`worktree:<唯一識別值>`、`base:<commit 或 SHA-256>`；
   相同 path 或相同 worktree 即交集，base 相同可並行。只讀／只寫 evidence 的包以自己的 evidence 目錄當工作區。
 [可修改範圍]：認路徑類項目（含 / 且以副檔名、`/**`、`/*` 結尾，或無目錄前綴的檔名）；路徑以空白與標點切成完整 token，
@@ -12,13 +12,14 @@
 [共用資源]：只寫實際會讀取、鎖定或改動的 `鍵:值` 正值（全形冒號也可），同名即交集，例如 `瀏覽器:playwright`、
   `套件:安裝`、`migration:134`、`服務:3300`、`DB:ops_acceptance`、`帳號:ceo`、`議題:<slug>`；寫「無」代表沒有。
   「不使用／不安裝／不修改／不啟動」等否定值不算占用，會被忽略（禁止事項寫在 [禁止事項]）。
+  每項寫成「種類:名稱」，一行一項或用「、」分開，括號裡的說明不讀；寫成句子或沒有種類的項目
+  （如「拋棄式 postgres:17（名稱加前綴）」「win-1」）退回。
 """
 import re, sys, collections, os
 
 SECTION = re.compile(r"\[可修改範圍\](.*?)(?=\n\[|\n## |\Z)", re.S)
 SHARED = re.compile(r"\[共用資源\](.*?)(?=\n\[|\n## |\Z)", re.S)
 WORKSPACE = re.compile(r"\[工作區\](.*?)(?=\n\[|\n## |\Z)", re.S)
-KV = re.compile(r"([A-Za-z一-鿿_]+)[:：]([\w\-.|/]+)")
 TAG = re.compile(r"(表|資料|帳號|table|data|account)[:：]([\w\-.]+)")
 LINE_KV = re.compile(r"^([A-Za-z一-鿿_]+)[:：](.+)$")
 BULLET = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)")
@@ -63,16 +64,38 @@ def _scope_items(body):
     return items
 
 
+# [共用資源] 的讀法（使用者 2026-12-02 選 A）：每行一項或用「、，;」分開的多項，每項都是「種類:名稱」，括號裡的說明不算。
+# 看不懂的寫法退回，請主線改寫，不從句子裡猜：WebRPA 學習模式 15 包寫「拋棄式 postgres:17（名稱加本包前綴）」，
+# 句中的映像版本被監督端讀成共用資源，誤判 6 次；「正式主機（唯讀 ssh）」這類真的共用卻因為不是這個寫法而沒被比對。
+NOTE = re.compile(r"（[^（）]*）|\([^()]*\)")
+ITEM_SPLIT = re.compile(r"[、，,;；]")
+CLAIM = re.compile(r"^([A-Za-z\u4e00-\u9fff_]+)[:：](\S+)$")
+
+
 def _shared_items(body):
+    """回傳 (項目集合, 看不懂的寫法)；有看不懂的寫法回 (None, 說明)。"""
     items = set()
-    for k, v in KV.findall(body):
-        key = k.strip().lower()
-        for val in v.split("|"):
-            val = val.strip().lower()
-            if val in NEGATIVE or val.startswith("不"):
-                continue  # 否定值是禁止事項，不是資源占用
-            items.add(f"共用:{key}:{val}")
-    return items
+    for raw in body.splitlines():
+        line = NOTE.sub("", _clean(raw)).strip()
+        if line.lower() in {"", "無", "none", "-"}:
+            continue
+        for part in ITEM_SPLIT.split(line):
+            part = part.strip().strip("` 。")
+            if not part:
+                continue
+            match = CLAIM.match(part)
+            if not match:
+                return None, (
+                    f"[共用資源] 看不懂「{part}」：每項寫成「種類:名稱」，例如「容器:wps2cancelrace-pg」「帳號:jay-uat」，"
+                    "說明放在括號裡；只用本包自己開的資源也寫它的名稱，沒有共用資源寫「無」"
+                )
+            key = match.group(1).lower()
+            for value in match.group(2).split("|"):
+                value = value.strip().lower()
+                if value in NEGATIVE or value.startswith("不"):
+                    continue  # 否定值是禁止事項，不是資源占用
+                items.add(f"共用:{key}:{value}")
+    return items, None
 
 
 def _workspace_items(body):
@@ -110,7 +133,10 @@ def scope_of(path):
     ws, err = _workspace_items(w.group(1))
     if ws is None:
         return None, err
-    return _scope_items(m.group(1)) | _shared_items(s.group(1)) | ws, None
+    shared, unreadable = _shared_items(s.group(1))
+    if shared is None:
+        return None, unreadable
+    return _scope_items(m.group(1)) | shared | ws, None
 
 
 def covers(a, b):

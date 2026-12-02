@@ -15,16 +15,20 @@ const USAGE='Usage: dispatch.cjs write ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | summar
 // Work-package files are the bookkeeping (Jay 2026-10-15). In GDB v1.2.0 the main line spent 99 minutes and 506 turns
 // on records alone, rewriting snapshot JSON and a generator of its own by hand. Each wp/<id>.md carries one
 // "[狀態] {json}" line; the snapshot is derived from those files, so a state change is one command.
-// [共用資源] may span lines and use the orchestrator's Chinese prefixes (帳號:、瀏覽器:、DB: …); every key:value is a claim
-// except a negative value. "容器:無" or "套件:不安裝" says the package does not use it, and both platforms' scope-overlap.py
-// already skip these values (behavioral cases 22 and 17). Counting them here woke the WebRPA learning-mode supervisor 16
-// times on 12/02 for a resource_conflict on 容器:無 it could only observe.
+// [共用資源] is read the way both platforms' scope-overlap.py read it (Jay 2026-12-02 A): one item per line or several
+// split by 、，;, each item "種類:名稱", notes in brackets ignored, and a negative value ("容器:無", "套件:不安裝") is no
+// claim (behavioral cases 22 and 17). The gate rejects any other wording before dispatch; packages written before that
+// are read the same way here, so prose such as "拋棄式 postgres:17（名稱加本包前綴）" is no claim. Reading every key:value
+// anywhere woke the WebRPA learning-mode supervisor 22 times on 12/02 for conflicts on 容器:無 and postgres:17.
 const NEGATIVE=new Set(['','-','無','none','n/a','na','null','disabled','禁止','not-used','not_use','not-use']);
 const KINDS={worktree:'worktree','工作區':'worktree',browser:'browser','瀏覽器':'browser',account:'account','帳號':'account',database:'database',db:'database',
   '資料庫':'database','資料':'database',host:'test_environment','主機':'test_environment',test_environment:'test_environment',env:'test_environment',environment:'test_environment','測試環境':'test_environment'};
+const NOTE=/（[^（）]*）|\([^()]*\)/g,CLAIM=/^([A-Za-z_\u4e00-\u9fff]+)[:：](\S+)$/u;
 const claims=text=>{const section=(text.match(/^\[共用資源\]([\s\S]*?)(?=\n\[|\n## |$(?![\s\S]))/m)||[])[1]||'';
-  return [...section.matchAll(/([A-Za-z_\u4e00-\u9fff]+)[:：]([^\s，、,;；（）()「」]+)/g)].filter(([,,value])=>!NEGATIVE.has(value.toLowerCase())&&!value.startsWith('不'))
-    .map(([,prefix,value])=>({key:prefix+':'+value,kind:KINDS[prefix]||KINDS[prefix.toLowerCase()]||'other'}));};
+  return section.split('\n').flatMap(line=>line.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/,'').replace(NOTE,'').split(/[、，,;；]/))
+    .map(part=>part.trim().replace(/^[`\s]+|[`\s。]+$/g,'').match(CLAIM)).filter(Boolean)
+    .flatMap(([,prefix,value])=>value.split('|').map(item=>item.trim()).filter(item=>!NEGATIVE.has(item.toLowerCase())&&!item.startsWith('不'))
+      .map(item=>({key:prefix+':'+item,kind:KINDS[prefix]||KINDS[prefix.toLowerCase()]||'other'})));};
 const listOf=text=>{const value=(text||'').trim();return !value||/^(無|none|-)$/i.test(value)?[]:value.split(/[、,，\s]+/).map(item=>item.trim()).filter(Boolean);};
 const tagLine=(text,tag)=>{const match=text.match(new RegExp('^\\['+tag+'\\][ \\t]*(.*)$','m'));return match?match[1].trim():null;};
 const packageId=(text,file)=>((tagLine(text,'工作包')||'').match(/id\s*[=＝]\s*([^；;\s]+)/)||[])[1]||path.basename(file,'.md');
