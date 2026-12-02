@@ -35,6 +35,18 @@ node <installed-skill>/scripts/supervise.cjs stop RUN "<使用者原話>"
 
 待實測（尚未在真實 App 驗證，不宣稱已驗證）：①有保持載入在跑時，記憶體壓力不會暫停監督對話；②保持載入在跑時，接收器結束仍會發完成通知並啟動真實模型回合。以上依 main.log 推論。驗證步驟：在隔離的桌面 Code 對話建一個暫存資料夾並寫入 `daemon-state.json`（內容 `{"phase":"watching"}`），用背景 Bash 掛 `claude-hold.cjs <該資料夾>`，再掛一個約 20 秒後結束的背景指令（代替接收器），然後結束回合；確認完成通知產生的是真實模型回合（transcript 的 `message.model` 是 claude 模型，不是 `<synthetic>`），並查 main.log：該對話在這段期間沒有 `Pausing session`；最後在資料夾放 STOP，確認保持載入印 `LONG_TASK_HOLD_END` 結束。第一場真實長任務另核對：每次接收器結束後，監督都在數秒內起真實模型回合。
 
+## 多條執行主線
+
+使用者 2026-12-02 定案（1A、2A、2B、3A、4A）：區段能同時開工時，每條線開一個執行主線對話，各自只載入分給它的區段。起因是 WebRPA 學習模式所有區段擠在同一個執行主線，上下文一直變大，約 22 小時壓縮 23 次。
+
+- **線數**：開案追問依區段依賴推薦線數（含整合線），Jay 確認後寫在 intake 的 `lanes`，init 記成 `RUN/lanes.json`。進行中的任務要加線時，監督把線數和區段分配寫成題目問 Jay，Jay 確認後跑 `supervise.cjs lanes RUN <檔>`（`{"limit":3,"quote":"Jay 原話","at":"<ISO 時間>"}`，原話要是本回合收到的）。線數不自動減。
+- **整合線與開線**：run 目錄本身是線 `main`，它的執行主線是整合線。其他線用 `supervise.cjs lane RUN <檔>` 開，檔案 `{"id":"b","executorId":"<transcript id>","executorDesktopId":"local_…","executorMarker":"LONG_TASK_BIND:<uuid>","executorPrompt":"…","environment":"ENV-B"}`；新的桌面執行對話跟主線一樣，先送帶唯一綁定標記的 prompt。執行對話的建立與授權照上方一次性啟動，給它的 prompt 裡 RUN 寫這條線的目錄 `RUN/lanes/<id>`，派工快照、事件與送驗都在那裡。程式建立 `RUN/lanes/<id>/`，照它印出的 `next` 在本對話的 App 背景 Bash 用 `claude-watch.cjs` 啟動這條線目錄的背景監看，再用 `segments` 把區段分給這條線（區段加 `"lane":"<id>"`，沒寫的屬 main）。
+- **共用與各自**：契約、修訂、待決帳、區段表、效率預期、驗收紀錄、不合格計數和正式機清單全任務只有一份，放在 run 目錄，各線讀寫同一份。每條線的背景監看狀態、送訊紀錄、派工快照和模型路線放在自己的目錄。
+- **部署與送驗**：契約環境表有給這條線專用測試環境的 ENV- 條文時，開線寫在 `environment`，這條線自己部署、送驗。沒有的，區段證據齊了送 `lane_ready`（帶區段、分支、commit）。背景程式不能送訊，所以叫醒監督：`context` 帶 `laneRoute`，監督用桌面送訊工具把 `message` 送到整合線的 `executorDesktopId`，再寫 `observe`，送訊回報的 `status` 與 `messageId` 寫在決定檔的 `laneDelivery`。沒有自己環境的線送 submission 時，`laneRoute` 給的是 `reply`，照一般 reply 送回這條線。`decision` 輸出 `laneRework` 時，把每筆的 `message` 送到它的 `executorDesktopId`，那是屬於其他線區段的不合格條文。轉交記在 `RUN/lane-handoffs.jsonl`。
+- **停止與暫停**：在 run 目錄跑 stop、pause、resume 會作用到每條線；在某條線的目錄跑 stop 只停那條線。整個任務通過時，其他線一起停。
+- **查看**：`status RUN` 列出每條線；要看某條線的背景監看，對那條線的目錄跑 status。儀表板列出各線與區段所屬的線。
+- **續接舊 run**：新 run 從單線開始，要多線照上面加線。
+
 ## 執行對話的事件
 
 執行者每個完成回合在**最終回覆末尾**放一行：

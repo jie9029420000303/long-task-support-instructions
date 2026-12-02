@@ -10,6 +10,7 @@ const pending = require('./pending-decisions.cjs');
 const login = require('./login-check.cjs');
 const segments = require('./segments.cjs');
 const efficiency = require('./efficiency.cjs');
+const lanes = require('./lanes.cjs');
 const [command, runArg, other] = process.argv.slice(2);
 const run = runArg && path.resolve(runArg);
 const now = () => new Date().toISOString();
@@ -81,6 +82,9 @@ function init() {
   if (hosts) write(path.join(run, 'production.json'), {hosts, at:now()});
   if (priorArt) write(path.join(run, 'prior-art.json'), priorArt);
   if (intake) write(path.join(run, 'intake.json'), intake);
+  // The number of lanes Jay settled in the interview (Jay 2026-12-02 2A); a run without it has the single lane main.
+  const laneBranch = intake?.branches.find(branch => branch.id === 'lanes');
+  if (intake) lanes.confirm(run, {limit:intake.lanes, quote:laneBranch.quote, at:laneBranch.at || intake.confirmed.at});
   if (input.segments !== undefined) segments.write(run, input.segments, criterionIds);
   if (input.efficiency !== undefined) efficiency.write(run, {allowedRoots:input.allowedRoots}, input.efficiency, new Set(criterionIds));
   // One page of formats and commands to reread after compaction instead of the whole skill (Jay 2026-10-29).
@@ -120,6 +124,8 @@ function status() {
   const response=state.pending&&state.supervisorWake?.[state.pending.id];
   return {
     run, executorId: binding.executorId, supervisorId: binding.supervisorId,
+    // Every lane of the task (Jay 2026-12-02): run status on a lane's folder for that lane's watcher.
+    lane: binding.lane?.id || lanes.MAIN, lanes: lanes.all(run).map(({id, run: dir, executorId, environment}) => ({id, run: dir, executorId, environment})),
     // The system clock, for every time written this turn (2026-11-10): copy it, never estimate or convert by hand.
     nowTaipei: require('./execution-wake.cjs').taipei(),
     phase: state.phase, active: ['watching', 'awaiting_decision', 'needs_user'].includes(state.phase) ? alive : false,
@@ -272,7 +278,9 @@ function decision() {
 function stop() {
   const {binding} = load();
   freshQuote(binding, 'Stop');
-  fs.writeFileSync(path.join(run, 'STOP'), now() + '\n');
+  // Stopping the task stops every lane; stopping a lane's folder stops that lane only.
+  if (binding.lane) fs.writeFileSync(path.join(run, 'STOP'), now() + '\n');
+  else lanes.setSwitch(run, 'STOP', now() + '\n');
   return { run, stopRequested: true, quote: other };
 }
 // A pause or stop must come from words that reached the supervisor in this turn: typed by Jay, or forwarded to it
@@ -311,22 +319,42 @@ function production() {
   const hosts = [...new Set(process.argv.slice(4).map(host => host.trim()).filter(Boolean))];
   need(hosts.length, 'Name the production hosts: supervise.cjs production RUN <alias or address>...');
   need(hosts.every(host => /^[\w.:@-]+$/.test(host)), 'A host is one alias or address without spaces');
-  write(path.join(run, 'production.json'), {hosts, at:now()});
+  write(lanes.taskFile(run, 'production.json'), {hosts, at:now()});
   return { run, production:hosts };
 }
 function pause() {
   const {binding} = load();
   freshQuote(binding, 'Pause');
-  write(path.join(run, 'PAUSED.json'), {quote:other, at:now()});
+  lanes.setSwitch(run, 'PAUSED.json', JSON.stringify({quote:other, at:now()}, null, 2) + '\n');
   return { run, paused:true };
 }
 function resume() {
   load();
   const file = path.join(run, 'PAUSED.json');
   if (!fs.existsSync(file)) return { run, paused:false };
-  fs.appendFileSync(path.join(run, 'pause-history.jsonl'), JSON.stringify({...read(file), resumedAt:now(), resumeQuote:other || null}) + '\n');
-  fs.unlinkSync(file);
+  fs.appendFileSync(lanes.taskFile(run, 'pause-history.jsonl'), JSON.stringify({...read(file), resumedAt:now(), resumeQuote:other || null}) + '\n');
+  lanes.clearSwitch(run, 'PAUSED.json');
   return { run, paused:false, resumed:true };
+}
+// Lanes (Jay 2026-12-02 4A): a running task gets more lanes only after Jay confirmed the number this turn.
+function laneLimit() {
+  need(other && path.isAbsolute(other), 'Use absolute lanes input path');
+  const {binding} = load(), input = read(other);
+  contractState.supervisorOnly(binding);
+  freshQuote(binding, 'Lanes', input.quote);
+  return lanes.confirm(run, input);
+}
+// A new lane bound to its own executor conversation; its watcher is started like any run's, on the lane folder.
+function laneAdd() {
+  need(other && path.isAbsolute(other), 'Use absolute lane input path');
+  const {binding} = load(), input = read(other);
+  contractState.supervisorOnly(binding);
+  need(!input.executorCursor || typeof input.executorCursor === 'string', 'Invalid executor cursor');
+  need(!input.executorCursor || (typeof input.executorBaselineTurnId === 'string' && input.executorBaselineTurnId), 'Existing executor needs its latest turn ID as baseline');
+  const lane = lanes.add(run, input, contractState.effective(run, binding).criteria.map(item => item.id), {executorId:input.executorId, binding:() => ({}),
+    state:{phase:'starting', cursor:input.executorCursor || null, seen:input.executorBaselineTurnId ? [input.executorBaselineTurnId] : [], messages:[], pending:null,
+      inflight:null, reads:0, starts:0}});
+  return {...lane, next:'在本對話用 run-watch.cjs 啟動 ' + lane.run + ' 的背景監看，再用 segments 把區段分給線 ' + lane.id};
 }
 // The dashboard's 待你決定 follows the ledger at once, also after acceptance when no watcher rewrites the page.
 function refreshDashboard(binding) {
@@ -469,7 +497,9 @@ try {
     : command === 'pause' ? pause()
     : command === 'production' ? production()
     : command === 'resume' ? resume()
-    : (() => { throw Error('Commands: init RUN INPUT, production RUN HOST..., status RUN, brief RUN, context RUN EVENT_ID, authorization RUN, decision RUN FILE, pending RUN FILE, ask RUN, shown RUN KEY..., relocate-sources RUN FILE, attach-dispatch RUN, segments RUN FILE, efficiency RUN FILE, dispatch-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN'); })();
+    : command === 'lanes' ? laneLimit()
+    : command === 'lane' ? laneAdd()
+    : (() => { throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, production RUN HOST..., status RUN, brief RUN, context RUN EVENT_ID, authorization RUN, decision RUN FILE, pending RUN FILE, ask RUN, shown RUN KEY..., relocate-sources RUN FILE, attach-dispatch RUN, segments RUN FILE, efficiency RUN FILE, dispatch-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN'); })();
   Promise.resolve(result).then(value => console.log(JSON.stringify(value)), error => { console.error(error.message); process.exitCode = 1; });
 } catch (error) {
   console.error(error.message);

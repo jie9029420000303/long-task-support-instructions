@@ -19,7 +19,7 @@ const positive=value=>Number.isFinite(value)&&value>0;
 const round=minutes=>Math.round(minutes*10)/10;
 const readJson=file=>JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
 function load(run){
-  const file=path.join(run,FILE);
+  const file=require('./lanes.cjs').taskFile(run,FILE);
   return fs.existsSync(file)?readJson(file):{criteria:{},log:[]};
 }
 const expectations=run=>load(run).criteria;
@@ -58,7 +58,7 @@ function write(run,binding,input,known){
     contract.userSource(authority.source,authority.quote,binding.allowedRoots);
   }
   const entry={at:new Date().toISOString(),set:Object.keys(set),removed:remove,...(looser.length?{loosened:looser,authority}:{})};
-  const file=path.join(run,FILE),value={schemaVersion:1,updatedAt:entry.at,criteria:next,log:[...(current.log||[]),entry]};
+  const file=require('./lanes.cjs').taskFile(run,FILE),value={schemaVersion:1,updatedAt:entry.at,criteria:next,log:[...(current.log||[]),entry]};
   fs.writeFileSync(file+'.tmp',JSON.stringify(value,null,2)+'\n');fs.renameSync(file+'.tmp',file);
   return {recorded:true,file,criteria:Object.keys(next),...(looser.length?{loosened:looser}:{})};
 }
@@ -109,7 +109,7 @@ function blockers(criteria,history,criterionId){
   return out;
 }
 function history(run){
-  const file=path.join(run,HISTORY);
+  const file=require('./lanes.cjs').taskFile(run,HISTORY);
   return fs.existsSync(file)?fs.readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)):[];
 }
 // A real run the mainline records directly (a run outside formal-case.cjs and outside the snapshot's lastAttempt).
@@ -127,7 +127,7 @@ function recordRun(run,binding,input){
   const rows=history(run),prior=rows.find(r=>r.kind==='attempt'&&r.criterionId===row.criterionId&&r.id===row.id);
   if(prior){need(JSON.stringify(prior)===JSON.stringify(row),'這筆實跑已登記過、內容不同：'+row.id);return {recorded:row.id,duplicate:true};}
   const verdict=judge(expectations(run),row,rows);
-  fs.appendFileSync(path.join(run,HISTORY),[row,...(verdict?[verdict]:[])].map(r=>JSON.stringify(r)).join('\n')+'\n');
+  fs.appendFileSync(require('./lanes.cjs').taskFile(run,HISTORY),[row,...(verdict?[verdict]:[])].map(r=>JSON.stringify(r)).join('\n')+'\n');
   return {recorded:row.id,minutes:round(minutesOf(row)),...(verdict?{counted:verdict.reason}:{})};
 }
 // A real-run package's baseline is the expectation of its cases (decision 48), so a slow run is late by its expectation.

@@ -89,7 +89,9 @@ function eventOf(text,id){
   const line=text.split('\n').map(value=>value.trim()).filter(value=>value.startsWith('LONG_TASK_EVENT ')).pop();
   let value={kind:'unmarked_final'};
   if(line){try{value=JSON.parse(line.slice('LONG_TASK_EVENT '.length));}catch{value={kind:'protocol_error'};}}
-  if(!value||!['progress','question','blocked','waiting','submission'].includes(value.kind))value={kind:line?'protocol_error':'unmarked_final'};
+  if(!value||!['progress','question','blocked','waiting','submission','lane_ready'].includes(value.kind))value={kind:line?'protocol_error':'unmarked_final'};
+  // A lane hands a finished segment to the integrating lane by its branch and commit (Jay 2026-12-02 2B).
+  if(value.kind==='lane_ready'&&!['segment','branch','commit'].every(key=>typeof value[key]==='string'&&value[key].trim()))value={kind:'protocol_error'};
   if(['progress','waiting'].includes(value.kind)&&!(typeof value.nextAction==='string'&&value.nextAction.trim()))value={kind:'protocol_error'};
   if(value.kind==='submission'&&(!/^sha256:[a-f0-9]{64}$/.test(value.revision||'')||typeof value.manifest!=='string'))value={kind:'protocol_error'};
   if(value.id!==undefined){
@@ -101,6 +103,7 @@ function eventOf(text,id){
   }
   return {id:value.id||id,kind:value.kind,revision:value.revision||null,manifest:value.manifest||null,
     ...(value.kind==='submission'&&typeof value.segment==='string'?{segment:value.segment,criteria:Array.isArray(value.criteria)?value.criteria:[]}:{}),
+    ...(value.kind==='lane_ready'?{segment:value.segment.trim(),branch:value.branch.trim(),commit:value.commit.trim()}:{}),
     nextAction:value.nextAction||null,waitMinutes:Number.isFinite(value.waitMinutes)?value.waitMinutes:null,
     ...(Array.isArray(value.waitFor)?{waitFor:value.waitFor}:{}),
     ...(uuidExecutionWatch(value.executionWatch)?{executionWatch:value.executionWatch}:{}),
@@ -455,7 +458,7 @@ async function waitChange(){
   });
 }
 async function watch(){
-  need(!fs.existsSync(path.join(run,'contract-update.lock')),'Contract update is in progress');
+  need(!fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock')),'Contract update is in progress');
   if(fs.existsSync(lockPath)){
     const old=read(lockPath);
     need(!ownerAlive(old.pid),'Another desktop watcher owns this run');

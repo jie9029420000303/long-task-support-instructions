@@ -167,7 +167,7 @@ function checked(run,binding,value){
     }
   }
   if(value.acceptance)acceptance.validate(value.acceptance,contractState.effective(run,binding));
-  else if(binding.dispatchAudit?.acceptance||fs.existsSync(path.join(run,'acceptance-history.jsonl')))throw Error('Acceptance progress is missing from the current snapshot');
+  else if(binding.dispatchAudit?.acceptance||fs.existsSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl')))throw Error('Acceptance progress is missing from the current snapshot');
   return value;
 }
 function reviewed(value,binding,reason){
@@ -319,7 +319,7 @@ try{
     for(const item of overrides){const temporary=item.file+'.tmp-'+process.pid;fs.writeFileSync(temporary,item.text,{flag:'wx'});fs.renameSync(temporary,item.file);}
     const counts=Object.fromEntries(LISTS.map(name=>[name,value.packages[name].length]));
     const written=save(run,binding,value);if(starting)machine.recordStart(run);
-    if(counted.length)fs.appendFileSync(path.join(run,'acceptance-history.jsonl'),counted.map(row=>JSON.stringify(row)).join('\n')+'\n');
+    if(counted.length)fs.appendFileSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl'),counted.map(row=>JSON.stringify(row)).join('\n')+'\n');
     const rework_=counted.length?rework.status(run).filter(row=>counted.some(c=>c.criterionId===row.criterionId)):[];
     console.log(JSON.stringify({written:true,path:written,planningRevision:value.planningRevision,activity:value.activity,packages:counts,reconciliation:planReview(value,binding,run),
       ...(staggeredMs>0?{staggeredSeconds:Math.round(staggeredMs/1000)}:{}),

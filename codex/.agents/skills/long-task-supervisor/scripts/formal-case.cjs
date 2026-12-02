@@ -63,7 +63,7 @@ function validatePackage(pkg, criteria) {
   required(pkg.acceptanceIds.every(id=>criteria.some(c=>c.id===id && c.status!=='EXCLUDED')), 'Formal package refers to an unknown or excluded criterion');
 }
 function loadState(run) {
-  const file = path.join(run,'formal-cases.json');
+  const file = require('./lanes.cjs').taskFile(run,'formal-cases.json');
   return fs.existsSync(file) ? read(file) : {permits:[]};
 }
 function dispatchCheck(run, snapshot, previous) {
@@ -74,7 +74,7 @@ function dispatchCheck(run, snapshot, previous) {
   checkMappings(current,loadState(run));
 }
 function readHistory(run) {
-  return fs.readFileSync(path.join(run,'acceptance-history.jsonl'),'utf8').split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line));
+  return fs.readFileSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl'),'utf8').split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line));
 }
 function main(command, run, inputFile, output) {
   required(path.isAbsolute(run) && path.isAbsolute(inputFile), 'Use absolute run and input paths');
@@ -85,7 +85,7 @@ function main(command, run, inputFile, output) {
     const snapshot=read(file), progress=snapshot.acceptance;
     audit.summarize(run,progress);
     required(progress?.items,'An existing acceptance table is required');
-    const stateFile=path.join(run,'formal-cases.json'), state=loadState(run), rows=readHistory(run);
+    const stateFile=require('./lanes.cjs').taskFile(run,'formal-cases.json'), state=loadState(run), rows=readHistory(run);
     const entry=state.permits.find(r=>r.permit.id===input.id);
     if (command==='select') {
       const pkg = snapshot.packages.inFlight.find(p=>p.id===input.workPackage && p.testKind==='formal');
@@ -137,7 +137,7 @@ function main(command, run, inputFile, output) {
     const outcome=result.interrupted || result.cleanupOk===false || native==='STOPPED' ? 'BLOCKED' : native;
     const hash=crypto.createHash('sha256').update(JSON.stringify(receipt)).digest('hex');
     if (entry.finished) {required(entry.finished===hash,'Conflicting receipt for completed attempt');return {duplicate:true,id:p.id};}
-    const directory=path.join(run,'formal-receipts');
+    const directory=require('./lanes.cjs').taskFile(run,'formal-receipts');
     fs.mkdirSync(directory,{recursive:true,mode:0o700});
     const evidence=path.join(directory,p.nonce+'.json');
     preserve(evidence,receipt);

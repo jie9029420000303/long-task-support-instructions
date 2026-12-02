@@ -30,14 +30,17 @@ function validate(input,criterionIds){
   const deps=new Map(segments.map(segment=>[segment.id,segment.dependsOn||[]])),done=new Set(),visiting=new Set();
   const visit=id=>{if(done.has(id))return;need(!visiting.has(id),'區段依賴形成循環：'+id);visiting.add(id);deps.get(id).forEach(visit);visiting.delete(id);done.add(id);};
   segments.forEach(segment=>visit(segment.id));
-  return segments.map(segment=>({id:segment.id,...(segment.title?{title:String(segment.title)}:{}),criteria:[...segment.criteria],dependsOn:[...(segment.dependsOn||[])]}));
+  return segments.map(segment=>({id:segment.id,...(segment.title?{title:String(segment.title)}:{}),criteria:[...segment.criteria],dependsOn:[...(segment.dependsOn||[])],
+    ...(segment.lane?{lane:String(segment.lane)}:{})}));
 }
 function read(run){
-  const file=path.join(run,FILE);
+  const file=require('./lanes.cjs').taskFile(run,FILE);
   return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')).segments:null;
 }
 function write(run,input,criterionIds){
-  const segments=validate(input,criterionIds),file=path.join(run,FILE);
+  // A segment names the lane that works on it (Jay 2026-12-02 1A); without one it is main's.
+  const segments=validate(input,criterionIds),file=require('./lanes.cjs').taskFile(run,FILE),lanes=require('./lanes.cjs').all(run).map(lane=>lane.id);
+  for(const segment of segments)need(!segment.lane||lanes.includes(segment.lane),'區段 '+segment.id+' 分給不存在的線：'+segment.lane+'（現有 '+lanes.join('、')+'）');
   fs.writeFileSync(file+'.tmp',JSON.stringify({schemaVersion:1,updatedAt:new Date().toISOString(),segments},null,2)+'\n');
   fs.renameSync(file+'.tmp',file);
   return segments;
@@ -46,7 +49,7 @@ function write(run,input,criterionIds){
 function progress(segments,items=[]){
   if(!segments)return null;
   const status=new Map(items.map(item=>[item.id,item.status]));
-  return segments.map(segment=>({id:segment.id,...(segment.title?{title:segment.title}:{}),dependsOn:segment.dependsOn,criteria:segment.criteria,
+  return segments.map(segment=>({id:segment.id,...(segment.title?{title:segment.title}:{}),...(segment.lane?{lane:segment.lane}:{}),dependsOn:segment.dependsOn,criteria:segment.criteria,
     passed:segment.criteria.filter(id=>['PASS','EXCLUDED'].includes(status.get(id)))}));
 }
 module.exports={FILE,validate,read,write,progress};

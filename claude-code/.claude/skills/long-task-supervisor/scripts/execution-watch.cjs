@@ -84,7 +84,7 @@ async function watch(run){
   const stopped=()=>fs.existsSync(path.join(run,'STOP'))||read(path.join(run,'daemon-state.json')).phase==='accepted';
   try{
     while(!stopped()){
-      if(!fs.existsSync(path.join(run,'PAUSED.json'))&&!fs.existsSync(path.join(run,'contract-update.lock'))){
+      if(!fs.existsSync(path.join(run,'PAUSED.json'))&&!fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock'))){
         for(const name of fs.readdirSync(dir).filter(name=>uuid.test(name.slice(0,-5))&&name.endsWith('.json'))){
           const id=name.slice(0,-5),item=request(run,id,binding),p=paths(run,id);
           if(fs.existsSync(p.receipt))continue;
@@ -93,7 +93,7 @@ async function watch(run){
           const inspection=completion.inspect(binding,{event:item},snapshot(run,binding),pace.agentRuns(binding),receipts);
           const due=item.kind==='progress'||Date.now()>=Date.parse(item.createdAt)+item.waitMinutes*60000;
           if(inspection.blocked||item.kind!=='progress'&&!inspection.ready.length&&!(due&&!inspection.observable))continue;
-          if(stopped()||fs.existsSync(path.join(run,'PAUSED.json'))||fs.existsSync(path.join(run,'contract-update.lock')))break;
+          if(stopped()||fs.existsSync(path.join(run,'PAUSED.json'))||fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock')))break;
           load(run);
           const marker='LONG_TASK_EXECUTION_RESUME:'+id;
           const prompt=marker+'\n'+completion.prompt(item,inspection)+'\n先讀 '+p.state+'，再以此參數陣列執行收件命令：'+

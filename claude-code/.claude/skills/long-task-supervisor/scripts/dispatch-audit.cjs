@@ -169,7 +169,7 @@ function inspect(run,binding,state){
   const file=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');let snapshot,issues,agentSource={available:false,error:'SNAPSHOT_UNAVAILABLE'},wpSource={available:false,reason:'SNAPSHOT_UNAVAILABLE'},snapshotAvailable=false,agentIssues=[],wpIssues=[];
   try{snapshot=parse(JSON.parse(fs.readFileSync(file,'utf8')),binding);
     if(snapshot.acceptance)acceptance.validate(snapshot.acceptance,contractState.effective(run,binding));
-    else if(binding.dispatchAudit?.acceptance||fs.existsSync(path.join(run,'acceptance-history.jsonl')))throw Error('Acceptance progress is missing from the current snapshot');
+    else if(binding.dispatchAudit?.acceptance||fs.existsSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl')))throw Error('Acceptance progress is missing from the current snapshot');
     snapshotAvailable=true;
     issues=derive(snapshot,binding,run);
     wpSource=workPackageCheck(run,binding,snapshot,file);

@@ -28,10 +28,10 @@ const need=(ok,message)=>{if(!ok)throw Error(message);};
 const text=value=>typeof value==='string'&&value.trim().length>0;
 const read=file=>JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
 function rows(run){
-  const file=path.join(run,HISTORY);
+  const file=require('./lanes.cjs').taskFile(run,HISTORY);
   return fs.existsSync(file)?fs.readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)):[];
 }
-function append(run,list){if(list.length)fs.appendFileSync(path.join(run,HISTORY),list.map(row=>JSON.stringify(row)).join('\n')+'\n');}
+function append(run,list){if(list.length)fs.appendFileSync(require('./lanes.cjs').taskFile(run,HISTORY),list.map(row=>JSON.stringify(row)).join('\n')+'\n');}
 // Per criterion: the failures since Jay's last ruling (resume), the studies and supervisor decisions registered since
 // then, the outside causes in a row (an adoption or a quality failure starts them again), every resume and every failure
 // ever recorded. A study counts for the failures before it; the count itself goes on. Jay's ruling on outside causes
@@ -486,12 +486,17 @@ function openingIntake(run,input,{inherited=false}={}){
     return out;
   });
   for(const [id,label] of Object.entries(INTAKE_ROOTS))need(ids.has(id),'決策樹要有樹根 '+id+'（'+label+'）');
+  // How many lanes may run at once (Jay 2026-12-02 2A): the supervisor works it out from the segments' dependencies and
+  // recommends a number, and Jay settles it, because every lane is one more mainline on the top model.
+  const lanes=branches.find(branch=>branch.id==='lanes');
+  need(Number.isInteger(input.lanes)&&input.lanes>=1&&lanes&&['source','jay'].includes(lanes.settledBy),
+    'intake.lanes 寫 Jay 確認的並行線數（含整合線，至少 1），決策樹要有分支 lanes，用 Jay 的原文（source）或回答（jay）定');
   for(const branch of branches)for(const dep of branch.dependsOn)need(ids.has(dep)&&dep!==branch.id,'分支 '+branch.id+' 依賴不存在的分支：'+dep);
   const deps=new Map(branches.map(branch=>[branch.id,branch.dependsOn])),done=new Set(),visiting=new Set();
   const visit=id=>{if(done.has(id))return;need(!visiting.has(id),'決策樹的依賴形成循環：'+id);visiting.add(id);deps.get(id).forEach(visit);visiting.delete(id);done.add(id);};
   branches.forEach(branch=>visit(branch.id));
   need(text(input.confirmed?.quote)&&!Number.isNaN(Date.parse(input.confirmed?.at||'')),'intake.confirmed 寫 Jay 確認雙方理解一致的原話（quote）與時間（at）：樹走完、Jay 確認後才寫契約');
-  return {branches,confirmed:{quote:input.confirmed.quote.trim(),at:input.confirmed.at},at:new Date().toISOString()};
+  return {branches,lanes:input.lanes,confirmed:{quote:input.confirmed.quote.trim(),at:input.confirmed.at},at:new Date().toISOString()};
 }
 if(require.main===module){
   const [command,run,inputFile]=process.argv.slice(2);

@@ -34,8 +34,9 @@ function fixture(t){
     {id:'business',question:'為什麼要做',answer:'業務拜訪前五分鐘內查到客戶歷史交易',settledBy:'source',source,quote:'讓業務在拜訪前 五分鐘內查到客戶的歷史交易'},
     {id:'need',question:'要做出什麼功能',answer:'用客戶名稱查最近一年交易',settledBy:'jay',quote:'查最近一年就夠',at:'2026-12-02T09:00:00+08:00',dependsOn:['business']},
     {id:'sync',question:'資料怎麼同步',answer:'每日增量同步',settledBy:'expert',qaRecords:[record],dependsOn:['need']},
-    {id:'layout',question:'結果頁欄位順序',answer:'日期、金額、品項',settledBy:'supervisor',basis:'契約目標：查得快',revert:'改欄位順序設定',technical:false,dependsOn:['need']}],
-    confirmed:{quote:'對，就是這樣',at:'2026-12-02T09:30:00+08:00'}});
+    {id:'layout',question:'結果頁欄位順序',answer:'日期、金額、品項',settledBy:'supervisor',basis:'契約目標：查得快',revert:'改欄位順序設定',technical:false,dependsOn:['need']},
+    {id:'lanes',question:'同時開幾條執行主線',answer:'2 條',settledBy:'jay',quote:'開兩條',at:'2026-12-02T09:20:00+08:00',dependsOn:['need']}],
+    lanes:2,confirmed:{quote:'對，就是這樣',at:'2026-12-02T09:30:00+08:00'}});
   return {root,source,record,env,tree,run:path.join(root,'runs','run')};
 }
 const branch=(input,id)=>input.branches.find(item=>item.id===id);
@@ -85,7 +86,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   test(platform+': a settled tree that Jay confirmed is kept with how each branch was settled',t=>{
     const f=fixture(t);
     const out=withEnv(f.env,()=>openingIntake(f.run,f.tree()));
-    assert.deepEqual(out.branches.map(item=>[item.id,item.settledBy]),[['business','source'],['need','jay'],['sync','expert'],['layout','supervisor']]);
+    assert.deepEqual(out.branches.map(item=>[item.id,item.settledBy]),[['business','source'],['need','jay'],['sync','expert'],['layout','supervisor'],['lanes','jay']]);
     assert.equal(branch(out,'business').source,f.source);
     assert.deepEqual(branch(out,'sync').qaRecords,[f.record]);
     assert.equal(out.confirmed.quote,'對，就是這樣');
@@ -110,5 +111,7 @@ test('codex: init writes the confirmed tree, and an unconfirmed one leaves no ru
   fs.writeFileSync(input,JSON.stringify({...value,intake:f.tree()}));
   execFileSync(process.execPath,[script,'init',run,input],{env,stdio:'pipe'});
   const saved=JSON.parse(fs.readFileSync(path.join(run,'intake.json'),'utf8'));
-  assert.deepEqual(saved.branches.map(item=>item.id),['business','need','sync','layout']);
+  assert.deepEqual(saved.branches.map(item=>item.id),['business','need','sync','layout','lanes']);
+  // The number of lanes Jay confirmed is what the supervisor may open (v1.28.0).
+  assert.equal(JSON.parse(fs.readFileSync(path.join(run,'lanes.json'),'utf8')).limit,2);
 });
