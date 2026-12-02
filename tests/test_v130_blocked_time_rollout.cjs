@@ -239,7 +239,7 @@ test('Codex: when the App cannot return one oversized executor turn, the watcher
   delete env.CODEX_THREAD_ID;
   // OPS 2026-11-10 04:01-04:04: every read of the executor failed even at 1 turn and 500 characters per item, so the
   // watcher restarted at its startup read proof. Here the executor's latest turn asks a question.
-  executorTurn(f.executorLog,'t0','Which login should the B6 check use?\nLONG_TASK_EVENT {"kind":"question"}');
+  executorTurn(f.executorLog,'t0','Which login should the B6 check use?\nLONG_TASK_EVENT {"kind":"question","technical":false}');
   const child=spawn(process.execPath,[path.join(X,'native-watch.cjs'),f.run],{env,stdio:['ignore','pipe','pipe']});
   let err='';child.stderr.on('data',chunk=>{err+=chunk;});
   const status=()=>JSON.parse(execFileSync(process.execPath,[path.join(X,'supervise.cjs'),'status',f.run],{env,encoding:'utf8'}));

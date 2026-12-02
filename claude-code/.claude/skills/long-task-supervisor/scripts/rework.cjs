@@ -267,6 +267,19 @@ function qaRecords(list,since,{mentioned=null,agent='',overview=false,label='qaR
     return {path:file,createdAt:new Date(created).toISOString(),body};
   });
 }
+// A question the mainline sends the supervisor says whether it asks for a choice between technical approaches, and a
+// technical one comes with the experts' records (Jay 2026-12-02「只要碰到要帶決定技術面的問題，他都一定要問專家」):
+// jev-spec-entry reached the supervisor as a question whose options the mainline drafted after a test, recommending a
+// way around the Jev check, and the failure loop never saw it because nothing had failed. Records made within the day
+// before the question count. Returns what the mainline must do first, or null when the question may go on.
+const QUESTION_QA_MS=24*3600*1000;
+function questionGate(event,now=Date.now()){
+  if(typeof event.technical!=='boolean')return '提問事件的 LONG_TASK_EVENT 要寫 "technical"：要監督或 Jay 在技術做法之間選擇時寫 true，其他寫 false。';
+  if(!event.technical)return null;
+  let records=[];
+  try{records=qaRecords(Array.isArray(event.qaRecords)?event.qaRecords:[],now-QUESTION_QA_MS);}catch(error){return error.message;}
+  return records.length?null:'技術提問要先問專家：照 tech-experts 的「開專家的方法」問相關領域，提問包寫明根因三題（問題最早在哪一步產生、既有機制為什麼給出錯的答案、推薦做法在哪一層修，有沒有繞過或取代既有機制），整合回答後把問答紀錄的絕對路徑寫進 LONG_TASK_EVENT 的 "qaRecords" 再送 question。其他不受影響的工作照做。';
+}
 const named=(records,url)=>{const bare=url.replace(/#.*$/,'').replace(/\/+$/,'');return records.find(record=>record.body.includes(bare));};
 // 關卡二 (Jay 2026-11-23): research lists the direct cause of each failure and their common upstream cause, the excluded
 // causes, and (Jay 2026-11-27 decision 50) the development and test/acceptance environment conditions and the packages
@@ -395,7 +408,7 @@ function raiseAlerts(run,binding,{title}={}){
     options:a.trigger==='external'?['排除外部原因後照原決定重派','我要調整方向（請寫明）']:['照研究結論再做一輪','我要調整方向（請寫明）']}))},{binding});
   return fresh.map(a=>a.key);
 }
-module.exports={openingResearch,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,qaRecords,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
+module.exports={openingResearch,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,qaRecords,questionGate,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
 // Opening research (Jay 2026-11-28「監督任務今天如果被觸發了時候，他第一件事情應該是要先去看給他的這個計畫內容，有沒有先做外部
 // 開源 GitHub 或是一些技術文件 ... 的引用」, then「大部分的狀況我應該在事前就會先做完 ... 如果有疏漏的話，就是進到監督任務後他
 // 再做一次 ... 如果裡面已經有做過的話，那他就是再做一次驗證」). Before a new run exists the supervisor's own research subagent

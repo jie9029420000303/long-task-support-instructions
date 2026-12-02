@@ -67,7 +67,8 @@ node <installed-skill>/scripts/supervise.cjs stop RUN "<使用者原話>"
 ```text
 LONG_TASK_EVENT {"kind":"progress","nextAction":"接下來要執行的具體工作"}
 LONG_TASK_EVENT {"kind":"waiting","nextAction":"讀回結果後整合與續派","waitMinutes":15,"waitFor":[{"ledger":"/允許根目錄/resources.json","id":"r1"}]}
-LONG_TASK_EVENT {"kind":"question"}
+LONG_TASK_EVENT {"kind":"question","technical":false}
+LONG_TASK_EVENT {"kind":"question","technical":true,"qaRecords":["/技術專家問答紀錄的絕對路徑"]}
 LONG_TASK_EVENT {"kind":"blocked"}
 LONG_TASK_EVENT {"kind":"submission","revision":"sha256:<候選清單檔的 SHA-256>","manifest":"<候選清單檔絕對路徑>","segment":"S2","criteria":["A3","A4"]}
 ```

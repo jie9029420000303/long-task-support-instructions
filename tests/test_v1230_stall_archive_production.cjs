@@ -386,7 +386,14 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
   const claims=[{claim:'Claude 視覺一次最多 20 張圖',basis:'verified',source:'https://docs.anthropic.com/vision'},{claim:'切格會讓欄位對不齊',basis:'inferred'}];
   test(platform+': a delegated design names its cost, the alternatives and how sure each technical claim is',t=>{
     const f=decisionRun(t),change=value=>pending.apply(f.run,value,{binding:f.binding,at:'2026-11-30T05:00:00Z'});
-    const decision=extra=>({key:'tile-read',kind:'design',ask:'讀單要切格還是整頁？',choice:'切格讀',basis:'實測欄位對齊較好',revert:'跟監督說改整頁讀',...extra});
+    // A design decision is technical: it carries first principles and the supervisor's own expert record (Jay 2026-12-02).
+    const qa=path.join(f.root,'qa','2026-11');fs.mkdirSync(qa,{recursive:true});const record=path.join(qa,'tile-read.md');
+    fs.writeFileSync(record,'# 問答紀錄\n呼叫方與角度：監督，全案面\n問題：tile-read 讀單要切格還是整頁\n## 回答全文\n切格讀\n');
+    const old=process.env.LONG_TASK_QA_ROOT;process.env.LONG_TASK_QA_ROOT=path.join(f.root,'qa');
+    t.after(()=>{if(old===undefined)delete process.env.LONG_TASK_QA_ROOT;else process.env.LONG_TASK_QA_ROOT=old;});
+    const firstPrinciples={origin:'讀單時整頁送給模型',whyWrong:'整頁時欄位對不齊',fixLayer:'送模型前的切圖',bypass:false};
+    const decision=extra=>({key:'tile-read',kind:'design',ask:'讀單要切格還是整頁？',choice:'切格讀',basis:'實測欄位對齊較好',revert:'跟監督說改整頁讀',
+      technical:true,firstPrinciples,qaRecords:[record],...extra});
     assert.throws(()=>change({delegate:[decision({claims})]}),/impact\.resources/);
     assert.throws(()=>change({delegate:[decision({impact:{...impact,alternatives:[]},claims})]}),/alternatives/);
     assert.throws(()=>change({delegate:[decision({impact:{...impact,borrowed:{from:'V54'}},claims})]}),/borrowed/);
@@ -398,12 +405,13 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
     assert.deepEqual(saved.impact.borrowed,impact.borrowed);
     assert.deepEqual(saved.claims.map(claim=>claim.basis),['verified','inferred']);
     // A small reversible choice is a routine one: the four fields and its kind (Jay 2026-12-01 第 2 題甲).
-    assert.throws(()=>change({delegate:[{key:'timeout',ask:'逾時幾分鐘？',choice:'10 分鐘',basis:'選擇原則',revert:'改回 30 分鐘'}]}),/代決要寫 kind/);
-    change({delegate:[{key:'timeout',kind:'routine',ask:'逾時幾分鐘？',choice:'10 分鐘',basis:'選擇原則',revert:'改回 30 分鐘'}]});
+    assert.throws(()=>change({delegate:[{key:'timeout',ask:'逾時幾分鐘？',choice:'10 分鐘',basis:'選擇原則',revert:'改回 30 分鐘',technical:false}]}),/代決要寫 kind/);
+    change({delegate:[{key:'timeout',kind:'routine',ask:'逾時幾分鐘？',choice:'10 分鐘',basis:'選擇原則',revert:'改回 30 分鐘',technical:false}]});
   });
   test(platform+': a version is locked only with its measured time within the expectation',t=>{
     const f=decisionRun(t),change=value=>pending.apply(f.run,value,{binding:f.binding,at:'2026-11-30T05:00:00Z'});
-    const decision=extra=>({key:'keep-v54',kind:'design',ask:'讀單程式要不要原樣保留 V54 版本？',choice:'原樣保留 V54',basis:'Jay 11/25',revert:'跟監督說解除保留',impact,claims,...extra});
+    // Keeping V54 follows Jay's 11/25 words, so it is not the supervisor's technical choice.
+    const decision=extra=>({key:'keep-v54',kind:'routine',technical:false,ask:'讀單程式要不要原樣保留 V54 版本？',choice:'原樣保留 V54',basis:'Jay 11/25',revert:'跟監督說解除保留',impact,claims,...extra});
     assert.throws(()=>change({delegate:[decision()]}),/lock\.efficiency/);
     assert.throws(()=>change({delegate:[decision({lock:{version:'V54',efficiency:{measuredMinutes:120.1,expectedMinutes:22.2,source:'efficiency.jsonl'}}})]}),/超過效率預期/);
     change({delegate:[decision({lock:{version:'V54',efficiency:{measuredMinutes:14,expectedMinutes:22.2,source:'efficiency.jsonl#PDS26020017'}}})]});

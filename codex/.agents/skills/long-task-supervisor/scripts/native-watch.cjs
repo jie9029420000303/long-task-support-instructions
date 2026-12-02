@@ -484,6 +484,8 @@ function extractEvent(turn, message) {
   return {id:turn.id,kind:item.kind,revision:item.revision || null,manifest:item.manifest || null,nextAction:item.nextAction || null,
     // A submission of one segment names it and its criteria (Jay 2026-11-25), as candidate.cjs prints them.
     ...(item.kind==='submission'&&typeof item.segment==='string'?{segment:item.segment,criteria:Array.isArray(item.criteria)?item.criteria:[]}:{}),
+    // A question says whether it asks for a technical choice and carries the experts' records (rework.cjs questionGate).
+    ...(item.kind==='question'?{declaredQuestion:true,technical:item.technical,qaRecords:item.qaRecords}:{}),
     waitMinutes:Number.isFinite(item.waitMinutes)?item.waitMinutes:null,
     ...(Array.isArray(item.waitFor)?{waitFor:item.waitFor}:{}),text,at:now()};
 }
@@ -1468,6 +1470,17 @@ async function watch() {
           event.completion=executionWake.facts(completionNow());
         }
       }
+      // A question the mainline marked itself goes to the supervisor only once it says whether it is technical and, when
+      // it is, carries the experts' records (Jay 2026-12-02). The watcher tells the mainline what is missing without
+      // waking the supervisor; the same gap twice in a row goes to the supervisor, who asks the experts itself.
+      const gap=event.declaredQuestion&&!paused?require('./rework.cjs').questionGate(event):null;
+      if(gap&&state.lastQuestionGate!==gap){
+        await sendAndRead(binding.executorId,'LONG_TASK_QUESTION_GATE：'+gap,'question-gate-'+event.id);
+        fs.appendFileSync(path.join(run,'auto-continue.jsonl'),JSON.stringify({at:now(),eventId:event.id,kind:'question_gate',sentTo:'executor'})+'\n');
+        state.lastQuestionGate=gap;state.seen.push(turn.id);state.cursor=nextCursor;checkpoint();continue;
+      }
+      if(gap)event.questionGate=gap;
+      delete state.lastQuestionGate;
       const autoKind=paused?null:autoContinueKind(event);
       if(autoKind&&state.lastAutoContinue?.kind!==autoKind){
         const inspection=event.kind==='waiting'?completionNow():{ready:[]};

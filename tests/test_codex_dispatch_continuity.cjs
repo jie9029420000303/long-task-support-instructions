@@ -99,7 +99,7 @@ test('a watcher recovers a review that spoke but did not decide, deduplicates ac
   const binding={platform:'codex',supervisorId:'supervisor-qa',executorId:'executor-qa',projectRoot:root,allowedRoots:[root],callerTurnId:'supervisor-turn',contractSha256:sha(path.join(run,'contract.json')),createdAt:new Date().toISOString()};
   save(path.join(run,'binding.json'),binding);save(path.join(run,'daemon-state.json'),{phase:'starting',cursor:null,seen:[],messages:[],pending:null,inflight:null,reads:0,starts:0});
   const fixture=path.join(root,'mock.json'),sent=path.join(root,'sent.json'),activity=path.join(root,'model-spoke'),completed=path.join(root,'turn-ended');
-  save(fixture,{supervisorId:binding.supervisorId,executorId:binding.executorId,final:'Need review.\nLONG_TASK_EVENT {"kind":"question"}',supervisorActivityGate:activity,supervisorCompletedGate:completed});
+  save(fixture,{supervisorId:binding.supervisorId,executorId:binding.executorId,final:'Need review.\nLONG_TASK_EVENT {"kind":"question","technical":false}',supervisorActivityGate:activity,supervisorCompletedGate:completed});
   // The first wake check comes SUPERVISOR_WAKE_MS after delivery. At 30 ms the test had to write the model-spoke gate within
   // about 50 ms of seeing the delivery; under load it missed, the reminder went out and the test timed out (2026-11-10:
   // 4 failures, also reproduced on v1.2.1 by writing the gate 200 ms late). 1.5 s keeps the same path without the race.
@@ -130,7 +130,7 @@ test('the existing keep-loaded timer still runs behind a pending review, and a u
   save(path.join(run,'contract.json'),{goal:'QA',authorization:'QA only',criteria:[{id:'A1',requirement:'QA',verify:'read',source:'source:1'}],sources:[{path:source,sha256:sha(source)}]});
   const binding={platform:'codex',supervisorId:'supervisor-qa',executorId:'executor-qa',projectRoot:root,allowedRoots:[root],callerTurnId:'qa',contractSha256:sha(path.join(run,'contract.json')),createdAt:new Date().toISOString()};
   save(path.join(run,'binding.json'),binding);save(path.join(run,'daemon-state.json'),{phase:'starting',cursor:null,seen:[],messages:[],pending:null,inflight:null,reads:0,starts:0});
-  const fixture=path.join(root,'mock.json'),sent=path.join(root,'sent.json');save(fixture,{supervisorId:binding.supervisorId,executorId:binding.executorId,final:'Review needed.\nLONG_TASK_EVENT {"kind":"question"}'});
+  const fixture=path.join(root,'mock.json'),sent=path.join(root,'sent.json');save(fixture,{supervisorId:binding.supervisorId,executorId:binding.executorId,final:'Review needed.\nLONG_TASK_EVENT {"kind":"question","technical":false}'});
   const child=spawn(process.execPath,[path.join(scripts,'native-watch.cjs'),run],{env:{...process.env,CODEX_HOME:path.join(root,'empty-home'),CODEX_APP_TOOLS_SERVER_PATH:path.join(__dirname,'mock-codex-app-server.cjs'),MOCK_CODEX_FIXTURE:fixture,MOCK_CODEX_SENT:sent,CODEX_KEEPALIVE_MS:'30',CODEX_SUPERVISOR_DECISION_POLL_MS:'10',CODEX_SUPERVISOR_WAKE_MS:'10000'},stdio:['ignore','pipe','pipe']});
   let stderr='';child.stderr.on('data',b=>stderr+=b);
   const state=()=>JSON.parse(fs.readFileSync(path.join(run,'daemon-state.json'))),count=()=>JSON.parse(fs.readFileSync(sent)).filter(x=>x.includes('LONG_TASK_DELIVERY:keepalive-')).length;

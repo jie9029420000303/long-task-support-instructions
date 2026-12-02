@@ -151,7 +151,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   // supervisor can check whether the criterion already answers it.
   test(platform+': a question to change acceptance names a current criterion or the goal',t=>{
     const f=fixture(t,platform),pending=require(path.join(scripts,'pending-decisions.cjs'));
-    const q=extra=>({key:'acc',kind:'acceptance',ask:'C1 要放寬嗎？',recommend:'A 照原條文',why:'改驗收要你同意',...extra});
+    const q=extra=>({key:'acc',kind:'acceptance',ask:'C1 要放寬嗎？',recommend:'A 照原條文',why:'改驗收要你同意',technical:false,...extra});
     const apply=value=>withEnv({CODEX_THREAD_ID:'supervisor-chat',CODEX_SESSION_ID:'supervisor-chat',CLAUDE_SESSION_ID:'supervisor-chat'},()=>pending.apply(f.root,value,{binding:f.binding}));
     assert.throws(()=>apply({raise:[q({})]}),/criteria/);
     assert.throws(()=>apply({raise:[q({criteria:['Z9']})]}),/criteria/);

@@ -20,7 +20,7 @@ const KINDS={defer_scope:'推薦延後、不做或少做',restrict:'推薦新增
 // Kinds the supervisor may never decide in his place. acceptance: adding acceptance detail asks Jay first (Jay
 // 2026-11-24「可以要求要增加驗收的細節，但前提是要先問過我」); rework_decision (Jay 2026-11-26) is his ruling on a criterion that failed six times, closed only by his answer.
 const MUST_ASK=['defer_scope','restrict','manual_alternative','external','paid','delete','prohibition','user_action','credential','irreversible','gate','acceptance','rework_decision'];
-const FIELDS=['kind','ask','recommend','why','options','criteria'],OPS=['raise','reopen','withdraw','answer','delegate'];
+const FIELDS=['kind','ask','recommend','why','options','criteria','technical','firstPrinciples','qaRecords'],OPS=['raise','reopen','withdraw','answer','delegate'];
 const KEY=/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const need=(ok,message)=>{if(!ok)throw Error(message);};
 const text=value=>typeof value==='string'&&value.trim();
@@ -44,12 +44,37 @@ function check(value,key,active){
   for(const field of ['ask','recommend','why'])need(text(value[field]),key+': a pending item needs '+field);
   const options=value.options===undefined?[]:value.options;
   need(Array.isArray(options)&&options.every(text),key+': options must be a list of choices');
-  const out={kind:value.kind,ask:value.ask.trim(),recommend:value.recommend.trim(),why:value.why.trim(),options:options.map(option=>option.trim())};
+  const out={kind:value.kind,ask:value.ask.trim(),recommend:value.recommend.trim(),why:value.why.trim(),options:options.map(option=>option.trim()),
+    ...(value.kind==='rework_decision'?{}:technicalOf(value,key,value.kind))};
   if(value.kind!=='acceptance')return out;
   const ids=active();
   need(Array.isArray(value.criteria)&&value.criteria.length&&value.criteria.every(id=>id==='goal'||ids.has(id)),
     key+': 改驗收的題目要寫 "criteria":[...]，列出問題卡在哪一條現行驗收條文（契約目標寫 "goal"）；現行條文有 '+[...ids].join('、'));
   return {...out,criteria:[...new Set(value.criteria)]};
+}
+// Every recommendation and every decision in Jay's place follows first principles (Jay 2026-12-02「他不管回答任何東西都
+// 要用第一性原理」), and one that chooses between technical approaches is put to the experts first (「監督只要碰到要帶
+// 決定技術面的問題，他都一定要問專家」). Julie v1.7.0's jev-spec-entry went to Jay recommending a new path around the Jev
+// check; no expert was asked and nothing said why Jev judged wrong. technical says whether the item chooses between
+// technical approaches; a design item always does. A technical item writes firstPrinciples: where the fact first
+// arises, why the existing mechanism gives the wrong answer, the layer the recommendation fixes, and whether it goes
+// around or replaces an existing mechanism. It also names the records of the experts the supervisor asked on the
+// whole case, each question naming this item's key. The program raises rework_decision itself after the research loop.
+const FIRST=['origin','whyWrong','fixLayer'];
+function technicalOf(item,key,kind){
+  need(typeof item.technical==='boolean',key+': 要寫 technical：在技術做法之間選擇（技術路線、架構、工具、呼叫方式、繞過或改動既有檢查）寫 true，其他寫 false');
+  need(item.technical||kind!=='design',key+': design 是技術路線的選擇，technical 要寫 true');
+  if(!item.technical)return {technical:false};
+  const fp=item.firstPrinciples;
+  need(fp&&typeof fp==='object'&&FIRST.every(name=>text(fp[name])),key+': technical 為 true 要寫 firstPrinciples：origin（問題最早在哪一步產生）、whyWrong（既有機制為什麼給出錯的答案）、fixLayer（推薦做法在哪一層修）與 bypass');
+  need(fp.bypass===false||Boolean(fp.bypass&&text(fp.bypass.mechanism)&&text(fp.bypass.whyNotRoot)),
+    key+': firstPrinciples.bypass 寫 false，或推薦做法繞過、另開或取代既有機制時寫 {"mechanism":那個機制,"whyNotRoot":為什麼不能在根因那一層修}');
+  const records=require('./rework.cjs').qaRecords(Array.isArray(item.qaRecords)?item.qaRecords:[],0,{overview:true,label:key+': qaRecords'});
+  need(records.length,key+': technical 為 true 要先以全案面問專家，qaRecords 寫問答紀錄的絕對路徑（提問寫明這題的代號 '+key+'）');
+  const unnamed=records.filter(record=>!record.body.includes(key)).map(record=>record.path);
+  need(!unnamed.length,key+': 這些問答紀錄的提問沒寫這題的代號 '+key+'，認不出是這題問的：'+unnamed.join('、'));
+  return {technical:true,firstPrinciples:{origin:fp.origin.trim(),whyWrong:fp.whyWrong.trim(),fixLayer:fp.fixLayer.trim(),
+    bypass:fp.bypass===false?false:{mechanism:fp.bypass.mechanism.trim(),whyNotRoot:fp.bypass.whyNotRoot.trim()}},qaRecords:records.map(record=>record.path)};
 }
 // Code catches the same key and the same wording; the model catches rewordings from the full list in its context.
 function twin(ledger,key,ask){
@@ -186,7 +211,7 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
     const kind=item.kind??(old&&isOpen(old)?old.kind:null);
     need(Object.hasOwn(KINDS,kind),key+': 代決要寫 kind：design（契約範圍內的重大設計、技術路線或做法選擇，另寫 impact 與 claims）、major_change（沒有明確推薦的超出範圍變更），或 routine（其他一般處置）');
     need(!MUST_ASK.includes(kind) && !MUST_ASK.includes(old?.kind),key+': this recommendation needs Jay’s answer; record it with raise or answer (a delegation takes '+delegable.join(', ')+')');
-    const delegated={choice:item.choice.trim(),basis:item.basis.trim(),revert:item.revert.trim(),...delegateDetail({...item,kind},key),at};
+    const delegated={choice:item.choice.trim(),basis:item.basis.trim(),revert:item.revert.trim(),...technicalOf(item,key,kind),...delegateDetail({...item,kind},key),at};
     if(old){(old.history||=[]).push({at,...pick(old),status:old.status,...(old.delegated?{delegated:old.delegated}:{})});
       Object.assign(old,{status:'delegated',ask:item.ask.trim(),kind,delegated,updatedAt:at});}
     else{twin(ledger,key,item.ask);
