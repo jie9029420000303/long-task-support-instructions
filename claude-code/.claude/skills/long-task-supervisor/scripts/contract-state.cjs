@@ -17,7 +17,7 @@ function exactTime(value){
 // A time already past may be rounded up to the minute, so up to one minute after the clock still counts as now.
 const notLater=ms=>ms!==null&&ms<=Date.now()+60000;
 function inside(file,root){const rel=path.relative(root,file);return rel===''||(!rel.startsWith('..'+path.sep)&&rel!=='..'&&!path.isAbsolute(rel));}
-const journal=run=>{const file=path.join(run,'contract-amendments.jsonl');return fs.existsSync(file)?fs.readFileSync(file,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)):[];};
+const journal=run=>{const file=require('./lanes.cjs').taskFile(run,'contract-amendments.jsonl');return fs.existsSync(file)?fs.readFileSync(file,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line)):[];};
 // No live process may write the run while its contract state is changed or copied. self: the PID of a Codex watcher
 // that records an amendment itself (2026-11-09); its own lock is not another writer, every other live owner still is.
 function idle(run,names,self){
@@ -69,7 +69,7 @@ function validateRow(row,binding,contract,known=new Set(contract.criteria.map(it
   return row;
 }
 function effective(run,binding){
-  const contract=base(run,binding),file=path.join(run,'contract-amendments.jsonl');
+  const contract=base(run,binding),file=require('./lanes.cjs').taskFile(run,'contract-amendments.jsonl');
   if(!fs.existsSync(file)){need(!binding.contractStateSha256,'Amendment journal is missing');return contract;}
   need(!binding.contractStateSha256||sha(file)===binding.contractStateSha256,'Amendment journal changed; reconcile before continuing');
   const rows=journal(run);
@@ -151,7 +151,7 @@ function lockOf(value,label){
 }
 function append(run,binding,input,options={}){
   safePoint(run,binding,options);
-  const contract=base(run,binding),file=path.join(run,'contract-amendments.jsonl');
+  const contract=base(run,binding),file=require('./lanes.cjs').taskFile(run,'contract-amendments.jsonl');
   effective(run,binding);
   const rows=journal(run);
   const prior=rows.find(row=>row.id===input.id);
@@ -190,7 +190,7 @@ function attachAcceptance(run,binding,progress){
 }
 function update(run,binding,work,options={}){
   safePoint(run,binding,options);
-  const file=path.join(run,'contract-update.lock');
+  const file=require('./lanes.cjs').taskFile(run,'contract-update.lock');
   fs.writeFileSync(file,JSON.stringify({pid:process.pid,at:new Date().toISOString()})+'\n',{flag:'wx'});
   try{return work();}finally{fs.unlinkSync(file);}
 }

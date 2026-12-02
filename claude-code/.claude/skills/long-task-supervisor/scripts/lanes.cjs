@@ -1,0 +1,119 @@
+'use strict';
+// Lanes (Jay 2026-12-02 1A, 2B, 3A, 4A;「長任務監督如果要多段同時開工 應該要每一段開一個執行主線對話」). One supervised
+// task can run several executor mainlines at once, each on the segments the supervisor gives it. Before, a run bound one
+// executor, so every segment open at the same time went into one context: WebRPA's mainline compacted 23 times in about
+// 22 hours. The run folder is the integrating lane (id main) and its executor the integrating mainline; every other lane
+// is a folder RUN/lanes/<id> that the watcher, the dispatch audit and the supervisor's commands treat as a run of its own,
+// with its own watcher state, deliveries, dispatch snapshot and model routes. What belongs to the task stays one copy in
+// the run folder and every lane reads and writes it there (taskFile). A run without lanes is the single lane main.
+const fs=require('node:fs');
+const path=require('node:path');
+const MAIN='main',REGISTRY='lanes.json',ID=/^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+// The task's own records. The contract itself never changes after init and each lane keeps a copy for its hash check.
+const TASK_FILES=new Set([REGISTRY,'lane-handoffs.jsonl','contract-amendments.jsonl','amend-request.json','amend-results','contract-update.lock',
+  'source-relocations.json','pending-decisions.json','pending-decisions.lock','segments.json','efficiency.json','production.json','intake.json',
+  'prior-art.json','acceptance-history.jsonl','formal-cases.json','formal-receipts','login-status.json','pause-history.jsonl']);
+// Switches that stop or pause the whole task are written into every lane, so each watcher reads them where it always did.
+const SWITCHES=['STOP','PAUSED.json'];
+const need=(ok,message)=>{if(!ok)throw Error(message);};
+const read=(file,fallback)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return fallback;}};
+function save(file,value){const temp=file+'.'+process.pid+'.tmp';fs.writeFileSync(temp,JSON.stringify(value,null,2)+'\n');fs.renameSync(temp,file);}
+function laneOf(run){return read(path.join(run,'binding.json'),{})?.lane||null;}
+function taskRun(run){return laneOf(run)?.task||run;}
+function taskFile(run,name){return path.join(TASK_FILES.has(name)?taskRun(run):run,name);}
+function registry(task){return read(path.join(task,REGISTRY),null)||{limit:1,confirmations:[],lanes:[]};}
+// Every lane of the task with its folder and executor, main first.
+function all(run){
+  const task=taskRun(run),main=read(path.join(task,'binding.json'),{});
+  return [{id:MAIN,run:task,executorId:main.executorId,...(main.executorDesktopId?{executorDesktopId:main.executorDesktopId}:{}),environment:null},...registry(task).lanes];
+}
+// Writers of a shared read-modify-write record wait for each other; a lock left by a dead writer is taken over after a minute.
+const held=new Set();
+function withTaskLock(run,name,work){
+  const file=taskFile(run,name),until=Date.now()+15000,sleeper=new Int32Array(new SharedArrayBuffer(4));
+  if(held.has(file))return work();
+  for(;;){
+    try{fs.writeFileSync(file,JSON.stringify({pid:process.pid,at:Date.now()})+'\n',{flag:'wx'});break;}
+    catch(error){
+      if(error.code!=='EEXIST')throw error;
+      const owner=read(file,null);
+      if(!owner||Date.now()-owner.at>60000){try{fs.unlinkSync(file);}catch{}continue;}
+      need(Date.now()<until,'Another writer holds '+file);
+      Atomics.wait(sleeper,0,0,50);
+    }
+  }
+  held.add(file);
+  try{return work();}finally{held.delete(file);try{fs.unlinkSync(file);}catch{}}
+}
+// How many lanes Jay confirmed (Jay 2026-12-02 2A): at the opening interview, or later for a running task (4A).
+function confirm(run,input){
+  const task=taskRun(run),value=registry(task);
+  need(Number.isInteger(input?.limit)&&input.limit>=1,'limit 寫 Jay 確認的並行線數（含整合線，至少 1）');
+  need(typeof input.quote==='string'&&input.quote.trim()&&!Number.isNaN(Date.parse(input.at||'')),'寫 Jay 確認線數的原話（quote）與時間（at）');
+  need(input.limit>=value.lanes.length+1,'已經有 '+(value.lanes.length+1)+' 條線，線數不能低於它');
+  value.limit=input.limit;value.confirmations.push({limit:input.limit,quote:input.quote.trim(),at:input.at});
+  save(path.join(task,REGISTRY),value);
+  return value;
+}
+// A new lane: its own folder that looks like a run bound to the new executor. The platform's supervise.cjs checks the
+// executor conversation and passes what its watcher needs: the executor's binding fields (given the lane folder), the
+// watcher's first state and the files it checks there. environment names the ENV- criterion of the test environment this
+// lane has to itself (Jay 2026-12-02 2B); without one the lane hands its work to main.
+function add(run,input,criterionIds,executor){
+  const task=taskRun(run),value=registry(task),main=read(path.join(task,'binding.json'),null);
+  need(main&&!main.lane,'Add lanes from the task run');
+  need(ID.test(input?.id||'')&&input.id!==MAIN&&!value.lanes.some(lane=>lane.id===input.id),'線代號要唯一，只用英數字、底線或連字號，不能是 main：'+JSON.stringify(input?.id));
+  const others=[main.executorId,main.supervisorId,...value.lanes.map(lane=>lane.executorId)];
+  need(typeof executor.executorId==='string'&&executor.executorId&&!others.includes(executor.executorId),'executorId 要是這條線自己的執行對話，不能跟其他線或監督相同');
+  need(value.lanes.length+2<=value.limit,'Jay 確認的線數是 '+value.limit+'，已經有 '+(value.lanes.length+1)+' 條；要多開先用 supervise.cjs lanes 記下 Jay 確認的新線數');
+  need(input.environment===undefined||input.environment===null||(/^ENV-/.test(input.environment)&&criterionIds.includes(input.environment)),'environment 寫契約環境表裡這條線專用測試環境的條文 ID（ENV- 開頭）');
+  const dir=path.join(task,'lanes',input.id);
+  need(!fs.existsSync(dir),'Lane folder exists: '+dir);
+  fs.mkdirSync(dir,{recursive:true});
+  for(const name of ['contract.json','login-sites.json','格式摘要.md',...SWITCHES])if(fs.existsSync(path.join(task,name)))fs.copyFileSync(path.join(task,name),path.join(dir,name));
+  for(const [name,content] of Object.entries(executor.files||{}))fs.writeFileSync(path.join(dir,name),content);
+  const environment=input.environment||null,fields=executor.binding(dir);
+  save(path.join(dir,'binding.json'),{...main,...fields,executorId:executor.executorId,allowedRoots:main.allowedRoots.concat(dir),createdAt:new Date().toISOString(),
+    lane:{id:input.id,task,integratorId:main.executorId,environment}});
+  save(path.join(dir,'daemon-state.json'),executor.state);
+  const lane={id:input.id,run:dir,executorId:executor.executorId,...(fields.executorDesktopId?{executorDesktopId:fields.executorDesktopId}:{}),environment,addedAt:new Date().toISOString()};
+  value.lanes.push(lane);save(path.join(task,REGISTRY),value);
+  return lane;
+}
+// Stop, pause and resume reach every lane.
+function setSwitch(run,name,content){for(const lane of all(run))fs.writeFileSync(path.join(lane.run,name),content);}
+function clearSwitch(run,name){for(const lane of all(run))try{fs.unlinkSync(path.join(lane.run,name));}catch{}}
+// The conversations a lane's watcher may send to: its own executor and the supervisor, the integrating mainline from a
+// lane, and every lane's mainline from main, which sends a ruling back to the lane that owns the failed criteria.
+function targets(run,binding){
+  return [binding.executorId,binding.supervisorId,...(binding.lane?[binding.lane.integratorId]:all(run).map(lane=>lane.executorId))].filter(Boolean);
+}
+// What the watcher does with an event of a lane before the supervisor sees it. A lane without its own test environment
+// does not deploy or submit: it hands its branch to main, which merges, deploys and submits (2B). Returns null when the
+// event goes on as before.
+function route(run,binding,event){
+  const lane=binding.lane;
+  if(event.kind==='lane_ready'){
+    if(!lane)return {target:binding.executorId,key:'lane-main-'+event.id,
+      prompt:'LONG_TASK_LANE：你是整合線，不送 lane_ready。合併各線交來的分支後，照區段送驗。'};
+    return {target:lane.integratorId,key:'lane-ready-'+event.id,handoff:{lane:lane.id,segment:event.segment,branch:event.branch,commit:event.commit},
+      prompt:'LONG_TASK_LANE_READY：線 '+lane.id+' 的區段 '+event.segment+' 證據齊了，請合併分支 '+event.branch+'（提交 '+event.commit+'），'+
+        '組成區段候選、部署到測試環境、跑該輪完整測試後送驗。合併有衝突時派子代理解。線 '+lane.id+' 的交件說明：\n'+event.text};
+  }
+  if(event.kind==='submission'&&lane&&!lane.environment)return {target:binding.executorId,key:'lane-submit-'+event.id,
+    prompt:'LONG_TASK_LANE：這條線（'+lane.id+'）沒有自己的測試環境，部署和送驗由整合線做。區段證據齊了就改送 '+
+      'LONG_TASK_EVENT {"kind":"lane_ready","segment":"<區段>","branch":"<分支>","commit":"<提交編號>"}，交件說明寫在事件前面。'};
+  return null;
+}
+// After a ruling, the lanes that own criteria it failed (逐包裁決的 failed), so they get the ruling too.
+function reworkTargets(run,binding,decision){
+  if(binding.lane)return [];
+  const segments=read(taskFile(run,'segments.json'),{})?.segments||[],lanes=all(run),owner=new Map();
+  for(const segment of segments)for(const id of segment.criteria||[])owner.set(id,segment.lane||MAIN);
+  const failed=(decision?.packageRulings||[]).flatMap(ruling=>ruling.failed||[]),byLane=new Map();
+  for(const id of failed){const laneId=owner.get(id);if(laneId&&laneId!==MAIN)byLane.set(laneId,[...(byLane.get(laneId)||[]),id]);}
+  return [...byLane].map(([id,criteria])=>({id,criteria,executorId:lanes.find(lane=>lane.id===id)?.executorId})).filter(lane=>lane.executorId);
+}
+// Each lane with its watcher's phase and last read, for the dashboard of main.
+function overview(run){return all(run).map(lane=>{const state=read(path.join(lane.run,'daemon-state.json'),{});return {...lane,phase:state.phase||null,lastReadAt:state.lastReadAt||null};});}
+module.exports={MAIN,TASK_FILES,overview,SWITCHES,laneOf,taskRun,taskFile,registry,all,withTaskLock,confirm,add,setSwitch,clearSwitch,targets,route,reworkTargets};

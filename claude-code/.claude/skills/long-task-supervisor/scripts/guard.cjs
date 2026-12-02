@@ -51,7 +51,7 @@ function inside(file, root) {
 // An archived locked source may move only with its exact hash, registered by relocate-sources.
 function relocatedSource(run, binding, source) {
   if (!run || !binding) return false;
-  const file = path.join(run, 'source-relocations.json');
+  const file = require('./lanes.cjs').taskFile(run, 'source-relocations.json');
   if (!fs.existsSync(file)) return false;
   const manifest = read(file);
   need(manifest?.schema === 1 && manifest.contractSha256 === binding.contractSha256 && Array.isArray(manifest.entries), 'Invalid source relocation manifest');

@@ -256,7 +256,7 @@ function checkSources() {
   return validateContract(require('./contract-state.cjs').effective(run,binding), {run, binding});
 }
 function lock() {
-  need(!fs.existsSync(path.join(run,'contract-update.lock')),'Contract update is in progress');
+  need(!fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock')),'Contract update is in progress');
   if (fs.existsSync(lockPath)) {
     const old = read(lockPath);
     const alive = require('./process-probe.cjs').probe(old.pid);
@@ -401,7 +401,7 @@ async function settleQueued() {
 }
 async function sendAndRead(target, prompt, key, options = {}) {
   need(!fs.existsSync(path.join(run,'STOP')),'Run stopped');
-  need([binding.executorId,binding.supervisorId].includes(target), 'Target is not bound');
+  need(require('./lanes.cjs').targets(run,binding).includes(target), 'Target is not bound');
   if (state.messages.some(item => item.key === key) || state.queuedDeliveries?.[key]) return;
   const receiptFile = path.join(run,'receipt-' + key + '.json');
   if (state.inflight) {
@@ -478,7 +478,9 @@ function extractEvent(turn, message) {
     try { item = JSON.parse(rest.trim()); }
     catch { try { item = JSON.parse(rest.split('\n')[0].trim()); } catch { item = {kind:'protocol_error'}; } }
   } else item = {kind:'unmarked_final'};
-  if (!item || !['submission','question','blocked','progress','waiting','unmarked_final'].includes(item.kind)) item = {kind:'protocol_error'};
+  if (!item || !['submission','question','blocked','progress','waiting','unmarked_final','lane_ready'].includes(item.kind)) item = {kind:'protocol_error'};
+  // A lane hands a finished segment to the integrating lane by its branch and commit (Jay 2026-12-02 2B).
+  if (item.kind === 'lane_ready' && !['segment','branch','commit'].every(key => typeof item[key] === 'string' && item[key].trim())) item = {kind:'protocol_error'};
   if (item.kind === 'submission' && (!/^sha256:[a-f0-9]{64}$/.test(item.revision) || typeof item.manifest !== 'string')) item = {kind:'protocol_error'};
   if (['progress','waiting'].includes(item.kind) && !(typeof item.nextAction === 'string' && item.nextAction.trim())) item = {kind:'protocol_error'};
   return {id:turn.id,kind:item.kind,revision:item.revision || null,manifest:item.manifest || null,nextAction:item.nextAction || null,
@@ -486,6 +488,7 @@ function extractEvent(turn, message) {
     ...(item.kind==='submission'&&typeof item.segment==='string'?{segment:item.segment,criteria:Array.isArray(item.criteria)?item.criteria:[]}:{}),
     // A question says whether it asks for a technical choice and carries the experts' records (rework.cjs questionGate).
     ...(item.kind==='question'?{declaredQuestion:true,technical:item.technical,qaRecords:item.qaRecords}:{}),
+    ...(item.kind==='lane_ready'?{segment:item.segment.trim(),branch:item.branch.trim(),commit:item.commit.trim()}:{}),
     waitMinutes:Number.isFinite(item.waitMinutes)?item.waitMinutes:null,
     ...(Array.isArray(item.waitFor)?{waitFor:item.waitFor}:{}),text,at:now()};
 }
@@ -773,11 +776,17 @@ async function pendingDecision() {
     // so the queue is the one the supervisor saw.
     for (const item of state.eventQueue || []) { (state.resolved ||= {})[item.id] = {event:item,closedWithAcceptance:event.id}; state.seen.push(item.id); }
     state.eventQueue = [];
+    // The task is accepted: every other lane stops with it.
+    for (const lane of require('./lanes.cjs').all(run)) if (lane.run !== run) fs.writeFileSync(path.join(lane.run,'STOP'), now() + '\n');
     (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256};
     state.seen.push(event.id); state.pending = null;
     state.phase = 'accepted'; state.acceptedAt = now(); checkpoint(); return;
   }
   await sendAndRead(binding.executorId,decision.reply,'answer-' + event.id);
+  // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
+  for (const lane of require('./lanes.cjs').reworkTargets(run,binding,decision))
+    await sendAndRead(lane.executorId,'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。'+
+      '照判定修正，證據齊了再送 lane_ready。判定全文：\n'+decision.reply,'lane-rework-'+lane.id+'-'+event.id);
   ruled(event);
   // Every instruction is tracked against a deadline; the clock wakes the supervisor if nothing acts on it.
   const given = decision.instruction;
@@ -909,7 +918,7 @@ async function subagentBuildNotice(){
 // by the mainline or a subagent: the production environment is only read back after a deploy, and writes are tried on
 // the test environment. The first one in a turn gets a note to the mainline; another in that same turn after the note
 // wakes the supervisor through a dispatch review. Commands from before the hosts were first read are not reported.
-function productionHosts(){try{const hosts=read(path.join(run,'production.json')).hosts;return Array.isArray(hosts)?hosts.filter(host=>typeof host==='string'&&host.trim()):[];}catch{return [];}}
+function productionHosts(){try{const hosts=read(require('./lanes.cjs').taskFile(run,'production.json')).hosts;return Array.isArray(hosts)?hosts.filter(host=>typeof host==='string'&&host.trim()):[];}catch{return [];}}
 async function productionWriteNotice(){
   if(isPaused()||state.inflight)return;
   const hosts=productionHosts();
@@ -1481,6 +1490,14 @@ async function watch() {
       }
       if(gap)event.questionGate=gap;
       delete state.lastQuestionGate;
+      // Lanes (Jay 2026-12-02): a lane's finished segment goes to the integrating mainline, and a lane without its own
+      // test environment is told to hand over instead of submitting. Neither wakes the supervisor.
+      const laneStep=require('./lanes.cjs').route(run,binding,event);
+      if(laneStep){
+        await sendAndRead(laneStep.target,laneStep.prompt,laneStep.key);
+        if(laneStep.handoff)fs.appendFileSync(require('./lanes.cjs').taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff})+'\n');
+        state.seen.push(turn.id);state.cursor=nextCursor;checkpoint();continue;
+      }
       const autoKind=paused?null:autoContinueKind(event);
       if(autoKind&&state.lastAutoContinue?.kind!==autoKind){
         const inspection=event.kind==='waiting'?completionNow():{ready:[]};

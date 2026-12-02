@@ -31,11 +31,11 @@ const bare=({history,...item})=>item;
 // Not yet on a card, or changed after the last card that listed it.
 const unpresented=item=>isOpen(item)&&(!item.presentedAt||item.updatedAt>item.presentedAt);
 function load(run){
-  const file=path.join(run,FILE);if(!fs.existsSync(file))return {schema:1,items:[]};
+  const file=require('./lanes.cjs').taskFile(run,FILE);if(!fs.existsSync(file))return {schema:1,items:[]};
   try{const ledger=JSON.parse(fs.readFileSync(file,'utf8'));need(Array.isArray(ledger?.items),'no items list');return ledger;}
   catch(error){throw Error(FILE+' is unreadable ('+error.message+'); restore it before changing the ledger');}
 }
-function store(run,ledger){const file=path.join(run,FILE);fs.writeFileSync(file+'.tmp',JSON.stringify(ledger,null,2)+'\n');fs.renameSync(file+'.tmp',file);}
+function store(run,ledger){const file=require('./lanes.cjs').taskFile(run,FILE);fs.writeFileSync(file+'.tmp',JSON.stringify(ledger,null,2)+'\n');fs.renameSync(file+'.tmp',file);}
 // An acceptance question names the criterion (or the contract goal, which has no ID) the problem blocks; the IDs must
 // be in the effective contract (Jay 2026-11-24 子題丙: two checks, no new required fields on a delegation).
 function check(value,key,active){
@@ -93,7 +93,7 @@ function legacy(state){
 }
 // The whole list for every wake: open items in full, closed ones with Jay's answer or the withdrawal reason.
 function view(run,state={},ledger=null){
-  const file=path.join(run,FILE);
+  const file=require('./lanes.cjs').taskFile(run,FILE);
   if(!ledger){
     if(!fs.existsSync(file))return {file,open:[],delegated:[],closed:[],unpresented:[],...legacy(state)};
     try{ledger=load(run);}catch(error){return {file,error:error.message,open:[],delegated:[],closed:[],unpresented:[]};}
@@ -253,7 +253,7 @@ function amend(run,binding,input,{at,self}={}){
 // last card already showed all of them unchanged, so there is nothing to ask again. Reading never stamps.
 function ask(run){
   const open=load(run).items.filter(isOpen);
-  return {file:path.join(run,FILE),items:open.map(bare),new:open.filter(unpresented).map(item=>item.key),repeat:open.length>0&&!open.some(unpresented)};
+  return {file:require('./lanes.cjs').taskFile(run,FILE),items:open.map(bare),new:open.filter(unpresented).map(item=>item.key),repeat:open.length>0&&!open.some(unpresented)};
 }
 // Stamp a card only when it listed every open item exactly once; stamping a subset would hide the rest behind
 // repeat:true (the 2026-10-13 GDB card at 22:11 carried 4 of 7 known items).
@@ -333,4 +333,6 @@ async function pushShown(run,result,title){
   const push=await pushOpen(run,{title});
   return {...result,push:{ok:push.ok===true,skipped:Boolean(push.skipped),...(push.reason?{reason:push.reason}:{}),error:push.error||null}};
 }
-module.exports={FILE,KINDS,load,view,apply,amend,ask,shown,pushShown,pushOpen,pushText,pushProblem};
+// Several lanes' watchers and the supervisor write the one ledger of the task, so each change holds its lock.
+const locked=work=>(run,...rest)=>require('./lanes.cjs').withTaskLock(run,'pending-decisions.lock',()=>work(run,...rest));
+module.exports={FILE,KINDS,load,view,apply:locked(apply),amend:locked(amend),ask,shown:locked(shown),pushShown,pushOpen,pushText,pushProblem};

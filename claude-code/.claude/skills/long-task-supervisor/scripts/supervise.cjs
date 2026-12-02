@@ -14,6 +14,7 @@ const pending = require('./pending-decisions.cjs');
 const login = require('./login-check.cjs');
 const segments = require('./segments.cjs');
 const efficiency = require('./efficiency.cjs');
+const lanes = require('./lanes.cjs');
 const { queued: handoffQueue } = require('./handoff-lib.cjs');
 const [command, runArgument, inputArgument] = process.argv.slice(2);
 const run = runArgument && path.resolve(runArgument);
@@ -134,6 +135,9 @@ function init() {
   login.write(run, input.loginSites);
   if (priorArt) save(path.join(run, 'prior-art.json'), priorArt);
   if (intake) save(path.join(run, 'intake.json'), intake);
+  // The number of lanes Jay settled in the interview (Jay 2026-12-02 2A); a run without it has the single lane main.
+  const laneBranch = intake?.branches.find(branch => branch.id === 'lanes');
+  if (intake) lanes.confirm(run, {limit:intake.lanes, quote:laneBranch.quote, at:laneBranch.at || intake.confirmed.at});
   if (input.segments !== undefined) segments.write(run, input.segments, criterionIds);
   if (input.efficiency !== undefined) efficiency.write(run, {allowedRoots:input.allowedRoots}, input.efficiency, new Set(criterionIds));
   // One page of formats and commands to reread after compaction instead of the whole skill (Jay 2026-10-29).
@@ -166,7 +170,10 @@ function status() {
   // Watching means the supervisor can be woken: the watcher reads, and the hold keeps the chat loaded when it hands off.
   const hold = holdAlive(run);
     // The system clock, for every time written this turn (2026-11-10): copy it, never estimate or convert by hand.
-  return {run,supervisorId:binding.supervisorId,executorId:binding.executorId,nowTaipei:require('./execution-wake.cjs').taipei(),
+  return {run,supervisorId:binding.supervisorId,executorId:binding.executorId,
+    // Every lane of the task (Jay 2026-12-02): run status on a lane's folder for that lane's watcher.
+    lane:binding.lane?.id || lanes.MAIN, lanes:lanes.all(run).map(({id, run:dir, executorId, executorDesktopId, environment}) => ({id, run:dir, executorId, executorDesktopId, environment})),
+    nowTaipei:require('./execution-wake.cjs').taipei(),
     phase:state.phase,active:alive && ready?.readVerified === true && state.phase==='watching' && hold,hold,
     readVerified:ready?.readVerified === true,reads:state.reads,acceptedAt:state.acceptedAt || null,error:state.error || null,
     unconfirmedDeliveries:Object.keys(state.unconfirmedDeliveries||{}), queued:handoffQueue(run).length,
@@ -291,7 +298,15 @@ function context() {
   // Reviewing a submission, the supervisor reads what the executor queued behind it: a newer submission is reviewed
   // first, and questions or blocks close with an acceptance and go on Jay's closing list.
   const queue = event.kind === 'submission' ? executorQueue().map(({id, kind, at, event:body}) => ({id, kind, at, text:body?.text ?? null})) : [];
+  // Lanes (Jay 2026-12-02 2B): a lane's finished segment goes to the integrating mainline, and a lane without its own test
+  // environment is told to hand over instead of submitting. The watcher cannot send, so the supervisor sends this message.
+  const step = lanes.route(run, binding, event);
+  const laneRoute = !step ? null : step.target === binding.executorId
+    ? {reply:step.prompt, record:'寫 disposition reply，reply 照抄這段，照一般 reply 預檢、送給這條線並記 delivery'}
+    : {executorDesktopId:lanes.all(run).find(lane => lane.executorId === step.target)?.executorDesktopId, message:'LONG_TASK_DELIVERY:' + event.id + '\n' + step.prompt,
+      record:'用桌面送訊工具把 message 送到 executorDesktopId（整合線），再寫 disposition observe，回報的 status 與 messageId 寫在 laneDelivery'};
   return {eventId:event.id, stopped:fs.existsSync(path.join(run,'STOP')), event:saved, brief:brief(), ...(!operational ? {detail:event} : {}),
+    ...(laneRoute ? {laneRoute} : {}),
     authorization:operational ? {command:'supervise.cjs authorization RUN', contractSha256:binding.contractSha256, contractStateSha256:contract.contractStateSha256 || null} : review.authorization(contract,binding),
     ...(event.kind === 'submission' ? {contract, ...(queue.length ? {queue} : {})} : {}),
     ...(event.kind === 'progress_review' ? {preflightArgv:[node,script,'progress-preflight',run,event.id]} : {}),
@@ -349,6 +364,10 @@ function decision() {
   const queue = value.disposition==='accept' ? executorQueue() : [];
   const newer = queue.filter(item => item.kind==='submission').map(item => item.id);
   need(!newer.length, 'A newer submission is queued (' + newer.join(', ') + '): record this event as observe, reason "superseded by queued submission <id>", then review that submission');
+  // A lane's finished segment was sent to the integrating mainline by the supervisor (context laneRoute).
+  const laneStep = lanes.route(run, binding, event), handedOver = event.kind==='lane_ready' && laneStep.target!==binding.executorId;
+  if (handedOver) need(value.disposition==='observe' && ['delivered','queued'].includes(input.laneDelivery?.status) && typeof input.laneDelivery.messageId==='string' && input.laneDelivery.messageId,
+    'lane_ready：照 context 的 laneRoute 把 message 送給整合線，再寫 observe，送訊回報的 status 與 messageId 寫在 laneDelivery');
   if (value.disposition==='needs_user') return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:false};
   if (value.disposition==='observe' && fs.existsSync(path.join(run,'STOP'))) {
     state.phase='stopped';save(path.join(run,'daemon-state.json'),state);
@@ -391,8 +410,15 @@ function decision() {
   save(path.join(run,'daemon-state.json'),state);
   for (const item of queue) fs.rmSync(item.file, {force:true});
   rework.recordRuling(run,event,value);
+  // The task is accepted: every other lane stops with it.
+  if (state.phase==='accepted') for (const lane of lanes.all(run)) if (lane.run!==run) fs.writeFileSync(path.join(lane.run,'STOP'),now()+'\n');
+  if (handedOver) fs.appendFileSync(lanes.taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff,messageId:input.laneDelivery.messageId})+'\n');
+  // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
+  const laneRework = lanes.reworkTargets(run,binding,value).map(lane => ({...lane, executorDesktopId:lanes.all(run).find(item => item.id===lane.id)?.executorDesktopId,
+    message:'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。照判定修正，證據齊了再送 lane_ready。判定全文：\n'+value.reply}));
   return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:true,
-    ...(queue.length ? {closedWithAcceptance:queue.map(({id, kind}) => ({id, kind}))} : {})};
+    ...(queue.length ? {closedWithAcceptance:queue.map(({id, kind}) => ({id, kind}))} : {}),
+    ...(laneRework.length ? {laneRework, next:'用桌面送訊工具把每筆 laneRework 的 message 送到它的 executorDesktopId'} : {})};
 }
 // A pause or stop must come from words that reached the supervisor in this turn: typed by Jay (origin human) or
 // forwarded by another desktop chat (origin peer). A compaction summary replays older messages with no time; on
@@ -412,21 +438,60 @@ function freshQuote(binding, action, quote = inputArgument) {
   need(found, action + ' quote did not reach the supervisor in this turn; it may be an old message replayed after ' +
     'compaction. Check the decision ledger and pause-history.jsonl before acting（這句不是本回合收到的話，可能是壓縮後重現的舊訊息；先查決策帳與暫停紀錄）');
 }
-function stop() {const {binding}=load();freshQuote(binding,'Stop');fs.writeFileSync(path.join(run,'STOP'),now()+'\n');return {run,stopRequested:true,quote:inputArgument};}
+// Stopping the task stops every lane; stopping a lane's folder stops that lane only.
+function stop() {
+  const {binding}=load();freshQuote(binding,'Stop');
+  if (binding.lane) fs.writeFileSync(path.join(run,'STOP'),now()+'\n');
+  else lanes.setSwitch(run,'STOP',now()+'\n');
+  return {run,stopRequested:true,quote:inputArgument};
+}
 // Jay's pause: the watcher keeps delivering real executor events but wakes no model for clocks or dispatch checks.
 function pause() {
   const {binding} = load();
   freshQuote(binding, 'Pause');
-  save(path.join(run, 'PAUSED.json'), {quote:inputArgument, at:now()});
+  lanes.setSwitch(run, 'PAUSED.json', JSON.stringify({quote:inputArgument, at:now()}, null, 2) + '\n');
   return {run, paused:true};
 }
 function resume() {
   load();
   const file = path.join(run, 'PAUSED.json');
   if (!fs.existsSync(file)) return {run, paused:false};
-  fs.appendFileSync(path.join(run, 'pause-history.jsonl'), JSON.stringify({...read(file), resumedAt:now(), resumeQuote:inputArgument || null}) + '\n');
-  fs.unlinkSync(file);
+  fs.appendFileSync(lanes.taskFile(run, 'pause-history.jsonl'), JSON.stringify({...read(file), resumedAt:now(), resumeQuote:inputArgument || null}) + '\n');
+  lanes.clearSwitch(run, 'PAUSED.json');
   return {run, paused:false, resumed:true};
+}
+// Lanes (Jay 2026-12-02 4A): a running task gets more lanes only after Jay confirmed the number this turn.
+function laneLimit() {
+  need(inputArgument && path.isAbsolute(inputArgument), 'Use absolute lanes input path');
+  const {binding} = load(), input = read(inputArgument);
+  contractState.supervisorOnly(binding);
+  freshQuote(binding, 'Lanes', input.quote);
+  return lanes.confirm(run, input);
+}
+// A new lane bound to its own desktop executor chat, which got its prompt with a unique bind marker, as at init.
+function laneAdd() {
+  need(inputArgument && path.isAbsolute(inputArgument), 'Use absolute lane input path');
+  const {binding} = load(), input = read(inputArgument);
+  contractState.supervisorOnly(binding);
+  need(typeof input.executorId === 'string' && /^[a-f0-9-]{36}$/.test(input.executorId), 'A visible desktop executor session is required');
+  need(typeof input.executorDesktopId === 'string' && /^local_[a-f0-9-]{36}$/.test(input.executorDesktopId) &&
+    ![binding.executorDesktopId, binding.supervisorDesktopId, ...lanes.all(run).map(lane => lane.executorDesktopId)].includes(input.executorDesktopId), 'executorDesktopId 要是這條線自己的桌面執行對話');
+  need(typeof input.executorMarker === 'string' && /^LONG_TASK_BIND:[a-f0-9-]{36}$/.test(input.executorMarker), 'Missing unique executor marker');
+  need(typeof input.executorPrompt === 'string' && input.executorPrompt.includes(input.executorMarker), 'Executor prompt must contain its bind marker');
+  const executorLog = transcript(input.executorId);
+  let markerOffset = -1, position = 0;
+  for (const line of fs.readFileSync(executorLog, 'utf8').split('\n')) {
+    try {const row = JSON.parse(line); if (row.type === 'user' && row.entrypoint === 'claude-desktop' &&
+      JSON.stringify(row.message?.content || '').includes(input.executorMarker)) markerOffset = position + Buffer.byteLength(line) + 1;} catch {}
+    position += Buffer.byteLength(line) + 1;
+  }
+  need(markerOffset >= 0, 'Executor prompt was not sent from Claude Desktop');
+  const lane = lanes.add(run, input, contractState.effective(run, binding).criteria.map(item => item.id), {executorId:input.executorId,
+    files:{'executor-prompt.txt':input.executorPrompt},
+    binding:dir => ({executorDesktopId:input.executorDesktopId, executorMarker:input.executorMarker, executorLog,
+      promptSha256:hash(path.join(dir, 'executor-prompt.txt'))}),
+    state:{phase:'idle', executorOffset:markerOffset, turnText:[], seen:[], pending:null, reads:0, lastExecutorActivityAt:Date.now()}});
+  return {...lane, next:'在本對話的 App 背景 Bash 用 claude-watch.cjs 啟動 ' + lane.run + ' 的背景監看，再用 segments 把區段分給線 ' + lane.id};
 }
 // Decisions waiting on Jay (runtime 待決帳): raise, reopen, withdraw or answer items in the run's ledger. An answer is
 // Jay's words received this turn (the pause rule), kept in a saved snapshot, or an amendment already recorded.
@@ -488,7 +553,8 @@ function progressPreflight(){const {binding}=load(),state=read(path.join(run,'da
       :command==='shown'?await pending.pushShown(run,pending.shown(run,process.argv.slice(4),{binding:load().binding}),'Claude 的監督對話')
       :command==='segments'?segmentTable():command==='efficiency'?efficiencyTable():command==='attach-dispatch'?attachDispatch():command==='dispatch-preflight'?dispatchPreflight()
       :command==='progress-preflight'?progressPreflight()
-      :(()=>{throw Error('Commands: init RUN INPUT, status RUN [--wait-active SECONDS], brief RUN, context RUN EVENT_ID, authorization RUN, decision-preflight RUN FILE EVENT_HASH CONTRACT_HASH STATE_HASH_OR_DASH, decision RUN FILE, pending RUN CHANGE.json, ask RUN, shown RUN KEY..., amend RUN FILE, effective-contract RUN, attach-acceptance RUN FILE, relocate-sources RUN FILE, segments RUN FILE, efficiency RUN FILE, attach-dispatch RUN, dispatch-preflight RUN EVENT_ID, progress-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN QUOTE; start the desktop watcher in App background Bash');})();
+      :command==='lanes'?laneLimit():command==='lane'?laneAdd()
+      :(()=>{throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, status RUN [--wait-active SECONDS], brief RUN, context RUN EVENT_ID, authorization RUN, decision-preflight RUN FILE EVENT_HASH CONTRACT_HASH STATE_HASH_OR_DASH, decision RUN FILE, pending RUN CHANGE.json, ask RUN, shown RUN KEY..., amend RUN FILE, effective-contract RUN, attach-acceptance RUN FILE, relocate-sources RUN FILE, segments RUN FILE, efficiency RUN FILE, attach-dispatch RUN, dispatch-preflight RUN EVENT_ID, progress-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN QUOTE; start the desktop watcher in App background Bash');})();
     console.log(JSON.stringify(value));
   } catch(error) {console.error(error.message);process.exitCode=1;}
 })();

@@ -30,7 +30,7 @@ function validate(progress,contract){
   return progress;
 }
 function history(run,required=false){
-  const file=path.join(run,'acceptance-history.jsonl');
+  const file=require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl');
   if(!fs.existsSync(file)){need(!required,'Acceptance history is missing; reconcile the saved snapshot and restore the journal before continuing');return [];}
   const rows=fs.readFileSync(file,'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line));
   need(!required||rows.length,'Acceptance history is empty; restore the journal before continuing');
@@ -84,7 +84,7 @@ function record(run,progress,snapshotFile=path.join(run,'dispatch.json')){
   }
   checkCurrentPasses([...rows,...add],progress);
   // Persist each completed result before replacing the current snapshot; retry is idempotent.
-  if(add.length)fs.appendFileSync(path.join(run,'acceptance-history.jsonl'),add.map(row=>JSON.stringify(row)).join('\n')+'\n');
+  if(add.length)fs.appendFileSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl'),add.map(row=>JSON.stringify(row)).join('\n')+'\n');
 }
 function summarize(run,progress,details=false){
   if(!progress)return null;

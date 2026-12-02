@@ -6,7 +6,9 @@ const digest=value=>{const copy={...value};delete copy.at;return crypto.createHa
 function save(file,value){fs.writeFileSync(file+'.tmp',JSON.stringify(value,null,2)+'\n');fs.renameSync(file+'.tmp',file);}
 function validateEvent(value){
   need(value&&typeof value.id==='string'&&/^[a-f0-9-]{36}$/.test(value.id),'Handoff event needs a stable UUID id');
-  need(['question','blocked','submission'].includes(value.kind),'Invalid handoff event kind');
+  need(['question','blocked','submission','lane_ready'].includes(value.kind),'Invalid handoff event kind');
+  // A lane hands a finished segment to the integrating lane by its branch and commit (Jay 2026-12-02 2B).
+  if(value.kind==='lane_ready')need(['segment','branch','commit'].every(key=>typeof value[key]==='string'&&value[key].trim()),'lane_ready needs segment, branch and commit');
   need(typeof value.text==='string'&&value.text.trim(),'Handoff event needs complete non-empty text');
   if(value.kind==='submission')need(/^sha256:[a-f0-9]{64}$/.test(value.revision||'')&&path.isAbsolute(value.manifest||''),'Invalid handoff submission');
   const line=eventLine(value),lines=value.text.split('\n'),index=lines.findLastIndex(item=>item.trim().startsWith('LONG_TASK_EVENT '));
@@ -18,7 +20,10 @@ function validateEvent(value){
     text:lines.join('\n'),at:value.at||new Date().toISOString()};
 }
 // A submission of one segment names it and its criteria (Jay 2026-11-25), as candidate.cjs prints them.
-function segmentOf(value){return value.kind==='submission'&&typeof value.segment==='string'?{segment:value.segment,criteria:Array.isArray(value.criteria)?value.criteria:[]}:{};}
+function segmentOf(value){
+  if(value.kind==='lane_ready')return {segment:value.segment.trim(),branch:value.branch.trim(),commit:value.commit.trim()};
+  return value.kind==='submission'&&typeof value.segment==='string'?{segment:value.segment,criteria:Array.isArray(value.criteria)?value.criteria:[]}:{};
+}
 function eventLine(value){const item={id:value.id,kind:value.kind,...(value.revision?{revision:value.revision}:{}),...(value.manifest?{manifest:value.manifest}:{}),...segmentOf(value)};return 'LONG_TASK_EVENT '+JSON.stringify(item);}
 function loadRun(run){
   const binding=read(path.join(run,'binding.json')),contract=path.join(run,'contract.json');

@@ -62,6 +62,18 @@ node <installed-skill>/scripts/supervise.cjs stop RUN "<使用者原話>"
 
 綁定既有執行對話時，先以 `wait_threads({targets:[{threadId:executorId}],timeoutMs:0})` 同時取當前 `cursor` 與 `latestTurn.id`，分別寫入 `executorCursor`、`executorBaselineTurnId`，從下一個新回合才開始監看；通知 API 即使游標未變仍會附上舊的 latestTurn，因此必須以 ID 排除它。新建執行對話須監看其第一個完成回合，不填這兩欄。
 
+## 多條執行主線
+
+使用者 2026-12-02 定案（1A、2A、2B、3A、4A）：區段能同時開工時，每條線開一個執行主線對話，各自只載入分給它的區段。起因是 WebRPA 學習模式所有區段擠在同一個執行主線，上下文一直變大，約 22 小時壓縮 23 次。
+
+- **線數**：開案追問依區段依賴推薦線數（含整合線），Jay 確認後寫在 intake 的 `lanes`，init 記成 `RUN/lanes.json`。進行中的任務要加線時，監督把線數和區段分配寫成題目問 Jay，Jay 確認後跑 `supervise.cjs lanes RUN <檔>`（`{"limit":3,"quote":"Jay 原話","at":"<ISO 時間>"}`，原話要是本回合收到的）。線數不自動減。
+- **整合線與開線**：run 目錄本身是線 `main`，它的執行主線是整合線。其他線用 `supervise.cjs lane RUN <檔>` 開，檔案 `{"id":"b","executorId":"<這條線的執行對話 id>","environment":"ENV-B"}`，綁既有對話時另加 `executorCursor` 與 `executorBaselineTurnId`。執行對話的建立與授權照上方一次性啟動，給它的 prompt 裡 RUN 寫這條線的目錄 `RUN/lanes/<id>`，派工快照、事件與送驗都在那裡。程式建立 `RUN/lanes/<id>/`，照它印出的 `next` 在本對話用 `run-watch.cjs` 啟動這條線目錄的背景監看，再用 `segments` 把區段分給這條線（區段加 `"lane":"<id>"`，沒寫的屬 main）。
+- **共用與各自**：契約、修訂、待決帳、區段表、效率預期、驗收紀錄、不合格計數和正式機清單全任務只有一份，放在 run 目錄，各線讀寫同一份。每條線的背景監看狀態、送訊紀錄、派工快照和模型路線放在自己的目錄。
+- **部署與送驗**：契約環境表有給這條線專用測試環境的 ENV- 條文時，開線寫在 `environment`，這條線自己部署、送驗。沒有的，區段證據齊了送 `lane_ready`（帶區段、分支、commit）。背景程式把它轉給整合線，由整合線合併、部署、跑該輪測試、送驗，不叫醒監督。沒有自己環境的線送 submission 時，背景程式提醒它改送 lane_ready。監督對整合線送驗的判定裡，逐包裁決 failed 的條文屬於其他線的區段時，背景程式把判定也送給那條線。轉交記在 `RUN/lane-handoffs.jsonl`。
+- **停止與暫停**：在 run 目錄跑 stop、pause、resume 會作用到每條線；在某條線的目錄跑 stop 只停那條線。整個任務通過時，其他線一起停。
+- **查看**：`status RUN` 列出每條線；要看某條線的背景監看，對那條線的目錄跑 status。儀表板列出各線與區段所屬的線。
+- **續接舊 run**：新 run 從單線開始，要多線照上面加線。
+
 ## 執行對話的事件
 
 執行技能把一行結構化標記放在**最終回覆**，每次只交最小狀態：

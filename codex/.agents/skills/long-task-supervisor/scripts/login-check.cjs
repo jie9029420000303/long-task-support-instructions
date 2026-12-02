@@ -60,7 +60,7 @@ function checkCommand(site){
 }
 function checkAll(run,list=sites(run),now=Date.now()){
   const results=list.map(site=>({...(text(site.check)?checkCommand(site):checkSite(site)),...(site.login?{login:site.login}:{})}));
-  fs.writeFileSync(path.join(run,'login-status.json'),JSON.stringify({checkedAt:new Date(now).toISOString(),results},null,2)+'\n');
+  fs.writeFileSync(require('./lanes.cjs').taskFile(run,'login-status.json'),JSON.stringify({checkedAt:new Date(now).toISOString(),results},null,2)+'\n');
   return results;
 }
 // Returns logins that just stopped working: logged out, or the check itself broke. Each name is reported once per
