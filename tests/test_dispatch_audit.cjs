@@ -282,7 +282,10 @@ test('runtime attach is observed by an already-running Claude watcher, malformed
 test('Codex watcher reissues the surviving member of a stale bundle without delivering obsolete executor advice',async()=>{
   const f=fixture('dispatch-codex-','codex');
   Object.assign(f.binding,{callerTurnId:'supervisor-turn'});save(path.join(f.run,'binding.json'),f.binding);
-  save(path.join(f.run,'daemon-state.json'),{phase:'starting',cursor:null,seen:[],messages:[],pending:null,inflight:null,reads:0,starts:0});
+  // The mainline was already told about B2 and B0 once and finished a turn (dispatch-route.cjs, v1.29.0), so the bundle
+  // reaches the supervisor.
+  save(path.join(f.run,'daemon-state.json'),{phase:'starting',cursor:null,seen:[],messages:[],pending:null,inflight:null,reads:0,starts:0,
+    dispatchRoute:{['ready_capacity\u0000B2']:{toldAt:Date.now()-60000},['returned_unintegrated\u0000B0']:{toldAt:Date.now()-60000}},executorTurnEndedAt:Date.now()});
   save(path.join(f.run,'dispatch.json'),snapshot(f.executorId,{activity:'waiting',packages:{
     ready:[{id:'B2',independent:true,safe:true,dependencies:[],exclusiveResources:[],evidence:['plan:B2']}],
     inFlight:[{id:'B1',handle:'agent-1',exclusiveResources:[{key:'worktree:/one',kind:'worktree'}],evidence:['agent:1']}],
@@ -304,8 +307,11 @@ test('Codex watcher reissues the surviving member of a stale bundle without deli
     save(draft,{eventId:state.pending.id,disposition:'reply',reply:'Add agents'});
     execFileSync(process.execPath,[path.join(codex,'supervise.cjs'),'decision',f.run,draft],{encoding:'utf8'});
     await until(()=>JSON.parse(fs.readFileSync(path.join(f.run,'daemon-state.json'))).resolved?.[state.pending.id]?.obsolete===true);
-    await until(()=>{const current=JSON.parse(fs.readFileSync(path.join(f.run,'daemon-state.json')));return current.pending?.id!==state.pending.id&&current.pending?.issues?.length===1&&current.pending.issues[0].kind==='returned_unintegrated';});
+    // The surviving member is a problem again after the supervisor's review, so the count starts over: the mainline is
+    // told first in the fixed message, and the stale advice never goes out.
     await until(()=>JSON.parse(fs.readFileSync(sent)).length===2);
+    const told=JSON.parse(fs.readFileSync(sent))[1];assert.match(told,/LONG_TASK_DISPATCH_CHECK/);assert.match(told,/B0/);assert.doesNotMatch(told,/B2/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.run,'daemon-state.json'))).pending,null);
     fs.writeFileSync(path.join(f.run,'STOP'),'stop\n');
     assert.equal(JSON.parse(fs.readFileSync(sent)).some(prompt=>prompt.includes('Add agents')),false);
   }finally{child.kill('SIGTERM');fs.rmSync(f.root,{recursive:true,force:true});}

@@ -11,6 +11,7 @@ const {PROGRESS_REVIEW_MS,REVIEW_INTERVAL_MS,OVERDUE_TIERS,OVERDUE_NEAR,REPEAT_F
 const automations=require('./automations.cjs');
 const login=require('./login-check.cjs');
 const parallelTest=require('./parallel-test.cjs');
+const segmentTests=require('./segment-tests.cjs');
 const now=()=>new Date().toISOString();
 // The executor's own rollout holds its tool calls and command results; the App tools only show messages.
 function executorLog(state,binding){
@@ -167,11 +168,18 @@ function trackTools(state,row,boundAt=0,sourceFile=null,sourceOffset=null){
     // The mainline's database writes, matched against the production hosts by the watcher (native-watch productionWriteNotice).
     const write=Date.parse(at)>=boundAt&&pace.writeCommand(payload,state.executorCwd);
     if(write){const writes=state.dbWrites||=[];writes.push({at,turnId:state.selfWork?.turnId||null,...write});if(writes.length>20)writes.splice(0,writes.length-20);}
+    // The mainline's deploys, by the commands registered in deploy.json, each command the shell runs judged on its own
+    // (segment-tests.cjs deployHit; native-watch deployNotice; the dashboard counts them per segment).
+    const deployed=Date.parse(at)>=boundAt&&state.deployCommands?.length?segmentTests.deployHit(commandsOf(payload).flatMap(shellCommands),state.deployCommands):null;
+    if(deployed){const list=state.deploys||=[];list.push({at,callId:payload.call_id,turnId:state.selfWork?.turnId||null,command:deployed});if(list.length>300)list.splice(0,list.length-300);}
     const items=state.callItems||={};items[payload.call_id]=workItem(payload);
     const keys=Object.keys(items);if(keys.length>50)for(const key of keys.slice(0,keys.length-50))delete items[key];
     const commands=commandsOf(payload).map(item=>item.replace(/\s+/g,' ').trim().slice(0,300)).filter(Boolean);
     if(commands.length)(state.openTools||={})[payload.call_id]={source:{path:sourceFile,offset:sourceOffset,callId:payload.call_id},at,poll:pollOnly(payload)};
-  }else if(row.type==='response_item'&&['custom_tool_call_output','function_call_output'].includes(payload.type))delete state.openTools?.[payload.call_id];
+  }else if(row.type==='response_item'&&['custom_tool_call_output','function_call_output'].includes(payload.type)){
+    delete state.openTools?.[payload.call_id];
+    const deploy=state.deploys?.find(item=>item.callId===payload.call_id&&!item.finishedAt);if(deploy)deploy.finishedAt=at;
+  }
   else if(row.type==='event_msg'&&['task_complete','turn_aborted'].includes(payload.type)){
     state.openTools={};
     // A turn the platform ended: task_complete carries error {message, codex_error_info}, and the App reports the thread
@@ -396,12 +404,13 @@ function check(run,binding,state,force=false){
     else if(!executorBusy(state)&&awakeSince(state,Math.max(state.allBlocked.since,idleSince))>=IDLE_WORK_MS&&once(key))
       allBlocked={...blockedSet,minutes:Math.round(awakeSince(state,state.allBlocked.since)/60000)};
   }else delete state.allBlocked;
-  // A supervisor instruction not acted on by its deadline: no real event and no snapshot update since it was sent.
+  // A supervisor instruction not acted on by its deadline: its done actions not all met (instructions.cjs), or without
+  // them no real event and no snapshot update since it was sent.
   // Action closes it even while Jay's approval is awaited; only the overdue notice waits (2026-10-11 A: an instruction
   // acted on at 23:17 stayed open behind an approval wait and would have fired as overdue the moment Jay switched).
   let instructionOverdue=null;const sent=state.instruction;
   if(sent){
-    const acted=(state.lastRealEventAt||0)>sent.sentAt||Date.parse(snapshot?.updatedAt)>sent.sentAt;
+    const acted=require('./instructions.cjs').acted(run,sent,state,snapshot);
     if(acted)state.instruction=null;
     else if(!waitingUser&&awakeSince(state,sent.sentAt)>=sent.deadlineMs*((sent.misses||0)+1)){
       sent.misses=(sent.misses||0)+1;

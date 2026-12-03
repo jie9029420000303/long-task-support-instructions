@@ -15,7 +15,8 @@ const MAIN='main',REGISTRY='lanes.json',ID=/^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 // The task's own records. The contract itself never changes after init and each lane keeps a copy for its hash check.
 const TASK_FILES=new Set([REGISTRY,'lane-handoffs.jsonl','contract-amendments.jsonl','amend-request.json','amend-results','contract-update.lock',
   'source-relocations.json','pending-decisions.json','pending-decisions.lock','segments.json','efficiency.json','production.json','intake.json',
-  'prior-art.json','acceptance-history.jsonl','formal-cases.json','formal-receipts','login-status.json','pause-history.jsonl']);
+  'prior-art.json','acceptance-history.jsonl','formal-cases.json','formal-receipts','login-status.json','pause-history.jsonl',
+  'deploy.json','smoke-runs.jsonl','deploy-checks.jsonl','live-tests.json']);
 // Switches that stop or pause the whole task are written into every lane, so each watcher reads them where it always did.
 const SWITCHES=['STOP','PAUSED.json'];
 const need=(ok,message)=>{if(!ok)throw Error(message);};
@@ -30,11 +31,11 @@ function taskFile(run,name){return path.join(TASK_FILES.has(name)?taskRun(run):r
 function contractState(run){return read(path.join(taskRun(run),'binding.json'),{})?.contractStateSha256||null;}
 function registry(task){return read(path.join(task,REGISTRY),null)||{limit:1,confirmations:[],lanes:[]};}
 // A segment has passed when every criterion of it is PASS or EXCLUDED in the task's acceptance, the integrating lane's
-// snapshot (where the dashboard counts it too).
-function passedSegments(run){
+// snapshot (where the dashboard counts it too). A table about to be written is checked against the same snapshot.
+function passedSegments(run,table=require('./segments.cjs').read(run)){
   const task=taskRun(run),main=read(path.join(task,'binding.json'),{}),segments=require('./segments.cjs');
   const items=read(path.join(task,main.dispatchAudit?.snapshot||'dispatch.json'),{})?.acceptance?.items||[];
-  return new Set((segments.progress(segments.read(run),items)||[]).filter(item=>item.passed.length===item.criteria.length).map(item=>item.id));
+  return new Set((segments.progress(table,items)||[]).filter(item=>item.passed.length===item.criteria.length).map(item=>item.id));
 }
 // A lane whose segment has passed ends: its watcher stops and its seat frees. The conversation stays, not archived, so the
 // supervisor can read it until the task ends (Jay 2026-12-03). A lane opened for several segments before that has no

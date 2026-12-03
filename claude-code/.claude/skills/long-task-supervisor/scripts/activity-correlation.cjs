@@ -1,6 +1,8 @@
 // Structural clues only. A tool call is not proof that a write succeeded or that a rule was broken.
 const path=require('node:path');
 const fs=require('node:fs');
+const os=require('node:os');
+const crypto=require('node:crypto');
 const {inputSource}=require('./guard.cjs');
 
 // The mainline splits, dispatches, judges deliveries and submits; Git merges and commits, deployments and the dispatch
@@ -170,18 +172,36 @@ function bound(file){
   try{const head=Buffer.alloc(Math.min(fs.statSync(file).size,1024*1024));fs.readSync(fd,head,0,head.length,0);return head.toString('utf8').includes('LONG_TASK_BIND:');}
   finally{fs.closeSync(fd);}
 }
+// Notes from the watcher to the supervised mainline (v1.29.0): Claude Code's watcher cannot write into the mainline's chat,
+// so it queues them in a file named after the mainline's transcript, and the hook below attaches them to the mainline's
+// next tool call (dispatch-route.cjs, the deploy note). The way Codex's watcher sends them to the chat directly.
+const NOTICE_DIR=()=>process.env.LONG_TASK_NOTICE_DIR||path.join(os.homedir(),'.claude','long-task-notices');
+const noticeFile=transcript=>path.join(NOTICE_DIR(),crypto.createHash('sha256').update(path.resolve(transcript)).digest('hex').slice(0,32)+'.json');
+function queueNotice(transcript,text){
+  const file=noticeFile(transcript);let value={notices:[]};
+  try{value=JSON.parse(fs.readFileSync(file,'utf8'));}catch{}
+  value.notices.push({text,at:new Date().toISOString()});
+  fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file+'.'+process.pid+'.tmp',JSON.stringify(value)+'\n');fs.renameSync(file+'.'+process.pid+'.tmp',file);
+}
+function takeNotices(transcript){
+  const file=noticeFile(transcript);let value;
+  try{value=JSON.parse(fs.readFileSync(file,'utf8'));fs.unlinkSync(file);}catch{return [];}
+  return (value.notices||[]).map(item=>item.text);
+}
 // PreToolUse hook for the supervised executor's own Bash and edit calls; a subagent's call carries agent_id. It never
-// blocks: the first hand-done work of a turn gets the note, a later one is left for the watcher to raise.
+// blocks: queued notes from the watcher go first; the first hand-done work of a turn gets its note, a later one is left
+// for the watcher to raise.
 function hook(input){
   if(input?.hook_event_name!=='PreToolUse'||input.agent_id||!input.transcript_path)return null;
+  const notes=takeNotices(input.transcript_path);
   const current=selfWorkOf({type:'tool_use',name:input.tool_name,input:input.tool_input,id:input.tool_use_id});
-  if(!current||!bound(input.transcript_path))return null;
-  const earlier=currentTurn(input.transcript_path).filter(row=>row.type==='assistant'&&!row.isSidechain&&Array.isArray(row.message?.content))
-    .flatMap(row=>row.message.content.filter(block=>block?.id!==input.tool_use_id).map(selfWorkOf)).filter(Boolean);
-  return earlier.length?null:{hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:selfWorkPrompt([current])}};
+  const earlier=current&&bound(input.transcript_path)?currentTurn(input.transcript_path).filter(row=>row.type==='assistant'&&!row.isSidechain&&Array.isArray(row.message?.content))
+    .flatMap(row=>row.message.content.filter(block=>block?.id!==input.tool_use_id).map(selfWorkOf)).filter(Boolean):null;
+  if(earlier&&!earlier.length)notes.push(selfWorkPrompt([current]));
+  return notes.length?{hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:notes.join('\n\n')}}:null;
 }
 
-module.exports={selfWorkOf,selfWorkPrompt,observeSelfWork,correlate,localRuns,hook};
+module.exports={selfWorkOf,selfWorkPrompt,observeSelfWork,correlate,localRuns,hook,shellCommands,queueNotice,takeNotices};
 if(require.main===module&&process.argv[2]==='hook'){
   let text='';process.stdin.setEncoding('utf8');
   process.stdin.on('data',part=>{text+=part;});

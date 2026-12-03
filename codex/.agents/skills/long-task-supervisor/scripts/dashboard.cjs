@@ -36,7 +36,7 @@ function modelLines(binding,state,now){
     '），等 Sol、Astra、Opus 或 Fable 回到監督後逐條複驗');
   return lines;
 }
-function render({binding,state,snapshot,paced,alive,paused,ledger={open:[]},pushProblem=null,segments=null,imageBuilds=null,lanes=null,now=Date.now()}){
+function render({binding,state,snapshot,paced,alive,paused,ledger={open:[]},pushProblem=null,segments=null,imageBuilds=null,deploys=null,lanes=null,now=Date.now()}){
   const items=snapshot?.acceptance?.items||[],passed=items.filter(item=>item.status==='PASS').length;
   const open=items.filter(item=>OPEN.includes(item.status)),settings=state.executorSettings;
   const autoReview=settings?.approvalPolicy&&settings.approvalPolicy!=='never';
@@ -80,7 +80,9 @@ function render({binding,state,snapshot,paced,alive,paused,ledger={open:[]},push
   if(lanes?.length>1)lines.push('','## 執行線（共 '+lanes.length+' 條）','','| 線 | 執行對話 | 自己的測試環境 | 背景監看 | 最後讀取 |','|---|---|---|---|---|',
     ...lanes.map(lane=>'| '+lane.id+(lane.id==='main'?'（整合線）':'')+' | '+lane.executorId+' | '+(lane.environment||'—')+' | '+(lane.phase||'—')+' | '+(lane.lastReadAt||'—')+' |'));
   if(segments?.length)lines.push('','## 區段進度（共 '+segments.length+' 段，已全部通過 '+segments.filter(item=>item.passed.length===item.criteria.length).length+' 段）','',
-    '| 區段 | 通過／條文 | 依賴 | 封裝映像 |','|---|---|---|---|',...segments.map(item=>'| '+item.id+(item.title?' '+cell(item.title):'')+(item.lane?'（線 '+item.lane+'）':'')+' | '+item.passed.length+'／'+item.criteria.length+' | '+(item.dependsOn.join('、')||'—')+' | '+(imageBuilds?.bySegment?.[item.id]||0)+' |'));
+    '| 區段 | 通過／條文 | 依賴 | 封裝映像 | 部署 |','|---|---|---|---|---|',...segments.map(item=>'| '+item.id+(item.title?' '+cell(item.title):'')+(item.lane?'（線 '+item.lane+'）':'')+' | '+item.passed.length+'／'+item.criteria.length+' | '+(item.dependsOn.join('、')||'—')+' | '+(imageBuilds?.bySegment?.[item.id]||0)+' | '+deployCell(deploys?.[item.id])+' |'));
+  // Deploys per segment, from the mainline's commands and the deploy-check before each (segment-tests.cjs deployStats).
+  if(deploys?.unmatched)lines.push('','另有 '+deployCell(deploys.unmatched)+' 的部署前一小時內沒有通過的 deploy-check，對不到區段。');
   // One build per segment candidate is the rule (Jay 2026-11-28 3A); builds count toward the next submission after them.
   if(imageBuilds?.total)lines.push('','封裝映像共 '+imageBuilds.total+' 次，算在之後第一次送驗的區段；還沒送驗的候選已封裝 '+imageBuilds.pending+' 次。一個區段整合完只封裝一次。');
   lines.push('','## 在途工作','');
@@ -99,10 +101,12 @@ function render({binding,state,snapshot,paced,alive,paused,ledger={open:[]},push
   else lines.push(open.length?'未估：還有 '+open.length+' 條未通過，派工快照沒有剩餘的工作包。':'所有條件都已通過，或尚未建立驗收表。');
   return lines.join('\n')+'\n';
 }
+const deployCell=entry=>entry?entry.count+' 次，'+entry.minutes+' 分鐘':'—';
 function write(run,args){
   // An outage notice from watch-health.cjs stays at the top until the watch works again.
   const file=path.join(run,FILE),body=require('./watch-health.cjs').withBanner(render({ledger:pending.view(run,args.state),pushProblem:pending.pushProblem(run),
-    segments:require('./segments.cjs').progress(require('./segments.cjs').read(run),args.snapshot?.acceptance?.items),lanes:require('./lanes.cjs').overview(run),...args}),run);
+    segments:require('./segments.cjs').progress(require('./segments.cjs').read(run),args.snapshot?.acceptance?.items),lanes:require('./lanes.cjs').overview(run),
+    deploys:require('./segment-tests.cjs').deployStats(run),...args}),run);
   fs.writeFileSync(file+'.tmp',body);fs.renameSync(file+'.tmp',file);
   return file;
 }

@@ -9,6 +9,7 @@ const pace = require('./pace.cjs');
 const pending = require('./pending-decisions.cjs');
 const login = require('./login-check.cjs');
 const segments = require('./segments.cjs');
+const segmentTests = require('./segment-tests.cjs');
 const efficiency = require('./efficiency.cjs');
 const lanes = require('./lanes.cjs');
 const [command, runArg, other] = process.argv.slice(2);
@@ -52,7 +53,7 @@ function init() {
   validateContract(contract, inherited ? { run: inherited.run, binding: inherited.binding } : {});
   // The supervisor's segment table may come with the contract (Jay 2026-11-25); it is checked before the run exists.
   const criterionIds = (inherited ? contractState.effective(inherited.run, inherited.binding) : contract).criteria.map(item => item.id);
-  if (input.segments !== undefined) segments.validate(input.segments, criterionIds);
+  const checkedSegments = input.segments === undefined ? null : segments.validate(input.segments, criterionIds, new Set(Object.keys(input.efficiency?.criteria || {})));
   // Efficiency expectations of the real-run criteria, written at opening like the segment table (Jay 2026-11-27).
   if (input.efficiency !== undefined) efficiency.validate(input.efficiency?.criteria, new Set(criterionIds));
   // Every login the task uses was checked before Jay was asked anything (start step 1); the same list goes into the
@@ -66,6 +67,11 @@ function init() {
   need(input.production !== undefined || carriedHosts, 'production is required: the production hosts of the environment table, as the aliases and addresses commands use, or [] when this task has no production environment');
   const hosts = input.production === undefined ? null : Array.isArray(input.production) ? [...new Set(input.production.map(host => String(host).trim()))] : [' '];
   need(!hosts || hosts.every(host => /^[\w.:@-]+$/.test(host)), 'production lists hosts, one alias or address each without spaces');
+  // How the task deploys (segment-tests.cjs, v1.29.0), from the environment table like the production hosts: null says it
+  // has no deploy to verify; a run continued from another keeps that run's entry unless a new one is given.
+  need(input.deploy !== undefined || Boolean(inherited?.files.includes('deploy.json')), 'deploy is required: {"commands":[the deploy commands the mainline types],"minutes":about how long one deploy takes,"repo":"the git repo of the deployed commits"}, or null when this task has no deploy to verify');
+  const deploy = input.deploy === undefined ? undefined : segmentTests.validateDeploy(input.deploy);
+  if (checkedSegments && deploy) segmentTests.requireSmoke(null, checkedSegments, deploy);
   // The supervisor's opening research of outside references and the environment (Jay 2026-11-28), from its own subagent.
   const priorArt = require('./rework.cjs').openingResearch(run, { executorId: input.supervisorId, platform: 'codex',
     createdAt: new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString() }, input.priorArt, { inherited: Boolean(inherited) });
@@ -80,6 +86,7 @@ function init() {
   else write(path.join(run, 'contract.json'), input.contract);
   login.write(run, input.loginSites);
   if (hosts) write(path.join(run, 'production.json'), {hosts, at:now()});
+  if (deploy !== undefined) write(path.join(run, 'deploy.json'), {deploy, at:now()});
   if (priorArt) write(path.join(run, 'prior-art.json'), priorArt);
   if (intake) write(path.join(run, 'intake.json'), intake);
   // The number of lanes Jay settled in the interview (Jay 2026-12-02 2A); a run without it has the single lane main.
@@ -322,6 +329,19 @@ function production() {
   write(lanes.taskFile(run, 'production.json'), {hosts, at:now()});
   return { run, production:hosts };
 }
+// How the task deploys (segment-tests.cjs, v1.29.0): registered at init, and again here when the environment table
+// changes or the supervisor defers a blocking defect. Each call replaces the whole entry.
+function deployTable() {
+  const {binding} = load();
+  contractState.supervisorOnly(binding);
+  return { run, deploy: segmentTests.writeDeploy(run, read(other)) };
+}
+// A slot for a live test Jay takes part in himself, with his words (segment-tests.cjs, Jay 2026-12-03 4A).
+function liveTest() {
+  const {binding} = load();
+  contractState.supervisorOnly(binding);
+  return { run, booked: segmentTests.scheduleLiveTest(run, read(other)) };
+}
 function pause() {
   const {binding} = load();
   freshQuote(binding, 'Pause');
@@ -496,10 +516,12 @@ try {
     : command === 'stop' ? stop()
     : command === 'pause' ? pause()
     : command === 'production' ? production()
+    : command === 'deploy' ? deployTable()
+    : command === 'live-test' ? liveTest()
     : command === 'resume' ? resume()
     : command === 'lanes' ? laneLimit()
     : command === 'lane' ? laneAdd()
-    : (() => { throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, production RUN HOST..., status RUN, brief RUN, context RUN EVENT_ID, authorization RUN, decision RUN FILE, pending RUN FILE, ask RUN, shown RUN KEY..., relocate-sources RUN FILE, attach-dispatch RUN, segments RUN FILE, efficiency RUN FILE, dispatch-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN'); })();
+    : (() => { throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, production RUN HOST..., deploy RUN FILE, live-test RUN FILE, status RUN, brief RUN, context RUN EVENT_ID, authorization RUN, decision RUN FILE, pending RUN FILE, ask RUN, shown RUN KEY..., relocate-sources RUN FILE, attach-dispatch RUN, segments RUN FILE, efficiency RUN FILE, dispatch-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN'); })();
   Promise.resolve(result).then(value => console.log(JSON.stringify(value)), error => { console.error(error.message); process.exitCode = 1; });
 } catch (error) {
   console.error(error.message);

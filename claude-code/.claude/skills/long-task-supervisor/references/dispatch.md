@@ -64,6 +64,15 @@ node "<skill>/scripts/dispatch.cjs" write "<RUN>" "<完整快照輸入 JSON 絕�
 
 `segment_ready` 只出現在整合線所在的 run：這些區段的依賴都通過、又有空位，可以各開一個新的執行對話，做法見 runtime「多條執行主線」。
 
+派工檢查另標出下面幾種（使用者 2026-12-03 選 3A、7A′）：
+
+- `submission_due`：還沒通過的條文，涵蓋它的工作包都已完成，最後一包收件超過 30 分鐘，之後沒有送驗（工作包沒有新的 submission，多條線時也沒有送 lane_ready）。收件時間由 collect 記在工作包的 `collectedAt`，v1.29.0 前收的包沒有這個時間就不判。
+- `deploy_due`：最新一場短測擋鏈的缺陷，修正包都已採用超過 30 分鐘，還沒有通過的部署前檢查。`smoke_ungated`：最新一場短測的版本沒有通過的部署前檢查。
+- `deploy_unchecked`：主線在同一回合收到部署門檻提醒（`LONG_TASK_DEPLOY_GATE`）後又部署，之前一小時內沒有通過的部署前檢查。
+- `live_test_unscheduled`：只出現在整合線所在的 run。區段開工了（有自己的對話，或派工快照已有這段的工作包），它的即時測試還沒約時段。
+
+主線自己能修的種類（`dependency_ready_review`、`returned_unintegrated`、`snapshot_missing`、`snapshot_mismatch`（Claude Code 為 `wp_mismatch`）、`snapshot_invalid`、`planning_review`、`ready_capacity`、`submission_due`、`deploy_due`、`smoke_ungated`）第一次先傳主線，主線之後完成一個回合還在、或處理掉又出現才叫醒監督，路由見 runtime「派工檢查事件」；其他種類照舊直接叫醒監督。
+
 有可獨立交付的工作才回覆：具體工作範圍、產出、依賴、隔離資源及能解鎖的驗收項；由執行對話先收回已完成成果，當輪補派，不等整批。若已有實際依賴或資源競爭，就處理依賴、隔離或調整順序，記下不能並行的證據，不為填席位硬拆小包。返工先查版本、變更範圍及原驗收要求，保留有效證據，只重驗受影響項和必要回歸；不減少原驗收。
 
 送出前依平台 runtime 重查問題是否仍存在；問題已消失不發催促。決策走原有事件、送達讀回與去重流程；監督不另派一支改成品的代理，不建立週期長 prompt 排程。

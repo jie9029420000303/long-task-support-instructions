@@ -159,6 +159,8 @@ function validateDecision(config, contract, event, decision) {
         'Instruction needs what and doneWhen');
       need(item.deadlineMinutes === undefined || (Number.isFinite(item.deadlineMinutes) && item.deadlineMinutes >= 1 && item.deadlineMinutes <= 240),
         'Instruction deadlineMinutes must be 1-240');
+      // Actions the program checks before it closes the instruction (instructions.cjs, v1.29.0).
+      if (item.done !== undefined) require('./instructions.cjs').validate(item.done);
     }
   } else if (decision.disposition === 'observe') {
     need(typeof decision.reason === 'string' && decision.reason.trim(), 'Missing observe reason');

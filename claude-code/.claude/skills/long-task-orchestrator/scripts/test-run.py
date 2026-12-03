@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run a test command, keep its full output in a log, print only the result, totals and failures.
 
-Usage: test-run.py --log LOG [--timeout MINUTES] [--max-lines N] [--slot short|long|none] -- COMMAND [ARG...]
+Usage: test-run.py --log LOG [--timeout MINUTES] [--max-lines N] [--slot short|long|none] [--kind contract --samples DIR...] -- COMMAND [ARG...]
 
 Jay 2026-11-09 asked where long tasks spend their time; checking took more of it than building, partly because
 agents pasted whole test outputs into their context and polled long runs every few seconds. Here the full output
@@ -18,6 +18,12 @@ is not part of --timeout and is recorded in the summary. A slot whose holder is 
 taken back. After heavyWaitMinutes (default 30) in the queue the run starts anyway and says so: a stuck queue must
 not stop the work. Without that file nothing queues. Each run also adds one line (duration, queue time) to
 samples/heavy-<month>.jsonl in the same local folder.
+
+Contract tests (v1.29.0, long-task-supervisor segment-tests.cjs): --kind contract runs a handoff's checker on samples saved
+from an earlier run, so a mismatch between two segments shows on this machine before a deploy (WebRPA: at least 14
+defects, such as D-18 and D-88, showed only after deploying). The summary also records the commit of the current folder,
+whether it had uncommitted changes, and the hash of the sample set (every file of every --samples folder, by path and
+content); deploy-check compares them with the commit to deploy and the samples saved now.
 """
 import argparse
 import datetime
@@ -191,11 +197,20 @@ def main(argv=None):
     parser.add_argument("--max-lines", type=int, default=40, help="failure lines shown on screen")
     parser.add_argument("--slot", choices=("short", "long", "none"), default="short",
                         help="heavy-work slot to take first when this machine sets heavySlots; long = full suites and builds")
+    parser.add_argument("--kind", choices=("contract",), help="contract: a handoff checker run on saved samples")
+    parser.add_argument("--samples", action="append", default=[], help="a sample folder of the contract test (repeatable)")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("give the test command after --")
+    if args.kind == "contract" and not (args.samples and all(os.path.isdir(folder) for folder in args.samples)):
+        parser.error("--kind contract needs --samples with existing sample folders")
+    if args.samples and args.kind != "contract":
+        parser.error("--samples belongs to --kind contract")
+    args.contract = contract_facts(args.samples) if args.kind == "contract" else None
+    if args.contract and not args.contract["commit"]:
+        parser.error("--kind contract runs inside the git repo of the commit it tests")
     log = os.path.abspath(args.log)
     os.makedirs(os.path.dirname(log), exist_ok=True)
     lease, queued, queue_expired = take_slot(args.slot, args.timeout * 60 + 120, os.path.basename(log))
@@ -207,6 +222,34 @@ def main(argv=None):
                 os.unlink(lease)
             except OSError:
                 pass
+
+
+def samples_hash(folders):
+    """The same value as segment-tests.cjs samplesHash: each file's folder, relative path and SHA-256, sorted by UTF-8 bytes."""
+    body = []
+    for root in sorted({os.path.realpath(folder) for folder in folders}, key=lambda value: value.encode()):
+        names = []
+        for base, _, files in os.walk(root):
+            for name in files:
+                full = os.path.join(base, name)
+                if os.path.isfile(full) and not os.path.islink(full):
+                    names.append(os.path.relpath(full, root).replace(os.sep, "/"))
+        for rel in sorted(names, key=lambda value: value.encode()):
+            with open(os.path.join(root, rel), "rb") as handle:
+                body.append(root + "\0" + rel + "\0" + hashlib.sha256(handle.read()).hexdigest() + "\n")
+    return "sha256:" + hashlib.sha256("".join(body).encode()).hexdigest()
+
+
+def contract_facts(folders):
+    """Taken before the run: the commit tested, whether the tree had changes not committed, and the sample set."""
+    def git(*arguments):
+        try:
+            return subprocess.run(["git", *arguments], capture_output=True, text=True, check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return None
+    status = git("status", "--porcelain")
+    return {"kind": "contract", "commit": git("rev-parse", "HEAD"), "dirty": bool(status), "samples": [os.path.realpath(folder) for folder in folders],
+            "samplesHash": samples_hash(folders)}
 
 
 def run(args, command, log, queued, queue_expired):
@@ -235,7 +278,7 @@ def run(args, command, log, queued, queue_expired):
     summary = {"command": command, "cwd": os.getcwd(), "exit": code, "timedOut": timed_out, "seconds": seconds,
                "log": log, "sha256": digest, "lines": len(lines), "totals": totals, "failures": failures,
                "queuedSeconds": round(queued, 1), "queueExpired": queue_expired,
-               "at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+               "at": datetime.datetime.now(datetime.timezone.utc).isoformat(), **(args.contract or {})}
     with open(log + ".summary.json", "w", encoding="utf-8") as handle:
         json.dump(summary, handle, ensure_ascii=False, indent=2)
         handle.write("\n")

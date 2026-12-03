@@ -60,8 +60,11 @@ function text(found,{title,supervisorId,platform='codex'}){
 }
 // sendToThread is the Codex watcher's send_message_to_thread; Claude Code has no way into a Codex chat and pushes
 // through Jay's bot, saying so. A notice Veda's thread did not take goes to the bot the same way.
-async function tell(run,state,found,{title,supervisorId,platform,sendToThread=null,now=Date.now()}){
-  const body=text(found,{title,supervisorId,platform}),veda=sendToThread?vedaThread(run):null;
+// The channel to Jay (global rule: notices for Veda go to her background thread): Codex sends there; when that fails, or
+// on Claude Code, which cannot reach a Codex chat, the 小秘書 push takes it. A stalled task and a live test about to start
+// (segment-tests.cjs, v1.29.0) use the same channel.
+async function toJay(run,body,{sendToThread=null,key}){
+  const veda=sendToThread?vedaThread(run):null;
   let outcome=null;
   if(veda){
     try{await sendToThread(veda,body);outcome={ok:true,channel:'veda'};}
@@ -69,10 +72,13 @@ async function tell(run,state,found,{title,supervisorId,platform,sendToThread=nu
   }
   if(!outcome?.ok){
     const why=sendToThread?(veda?'送不到 Veda 背景執行序（'+outcome.error+'）':'notify.json 沒有設定 Veda 背景執行序（stallNotifyThread）'):'Claude Code 沒有送 Codex 對話的通道';
-    const key='stall-'+found.since+'-'+found.open.length+'-'+(state.stallNotice?.attempts||0);
     const pushed=await notify.sendOnce(run,key,clip('（'+why+'，改用小秘書推播）\n'+body,3800));
     outcome={ok:pushed.ok===true,channel:'telegram',error:pushed.ok?null:(pushed.error||'push failed'),...(outcome?.error?{vedaError:outcome.error}:{})};
   }
+  return outcome;
+}
+async function tell(run,state,found,{title,supervisorId,platform,sendToThread=null,now=Date.now()}){
+  const outcome=await toJay(run,text(found,{title,supervisorId,platform}),{sendToThread,key:'stall-'+found.since+'-'+found.open.length+'-'+(state.stallNotice?.attempts||0)});
   const same=state.stallNotice?.since===found.since;
   state.stallNotice={since:found.since,at:now,ok:outcome.ok,channel:outcome.channel,error:outcome.error||null,
     told:outcome.ok?[...new Set([...(same?state.stallNotice.told||[]:[]),...found.open.map(item=>item.key)])]:(same?state.stallNotice.told||[]:[]),
@@ -81,4 +87,4 @@ async function tell(run,state,found,{title,supervisorId,platform,sendToThread=nu
     keys:found.open.map(item=>item.key),stuck:found.stuck.length,...outcome})+'\n');
   return outcome;
 }
-module.exports={LOG,check,due,text,tell,vedaThread,quietSince};
+module.exports={LOG,check,due,text,tell,toJay,vedaThread,quietSince};

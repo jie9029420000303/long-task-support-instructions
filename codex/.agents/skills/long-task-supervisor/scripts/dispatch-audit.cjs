@@ -5,7 +5,8 @@ const crypto=require('node:crypto');
 const acceptance=require('./acceptance-audit.cjs');
 const machine=require('./machine.cjs');
 
-const kinds=['ready_capacity','segment_ready','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn','snapshot_mismatch','untracked_agent','self_work','subagent_build','production_write','unrecorded_activity_review','planning_review','dependency_ready_review'];
+const kinds=['ready_capacity','segment_ready','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn','snapshot_mismatch','untracked_agent','self_work','subagent_build','production_write','unrecorded_activity_review','planning_review','dependency_ready_review',
+  'submission_due','deploy_due','smoke_ungated','deploy_unchecked','live_test_unscheduled'];
 // Document time budget (Jay 2026-10-15: document work takes at most 1.5x the development time).
 const DOC_BUDGET_RATIO=1.5;
 const nonEmpty=value=>typeof value==='string'&&value.trim();
@@ -202,6 +203,13 @@ function inspect(run,binding,state){
     // A database write on a production host again in the same turn after the watcher's note (native-watch productionWriteNotice).
     const wrote=state.productionWriteEscalated;
     if(wrote){const value=issue('production_write',[wrote.agent],{turnId:wrote.turnId,commands:wrote.commands,at:wrote.at});value.key=wrote.key;issues.push(value);}
+    // v1.29.0: criteria ready to submit and deploys due, ungated or run without a check, and live tests with no slot
+    // (acceptance-audit submissionDue, segment-tests.cjs; the watcher's deploy note escalates like production_write).
+    const due=acceptance.submissionDue(run,snapshot);
+    if(due.length)issues.push(issue('submission_due',due,{criteria:due}));
+    for(const item of require('./segment-tests.cjs').auditIssues(run,binding,snapshot))issues.push(issue(item.kind,item.affected,item.detail));
+    const deployed=state.deployUncheckedEscalated;
+    if(deployed){const value=issue('deploy_unchecked',['executor'],{turnId:deployed.turnId,deploys:deployed.deploys,at:deployed.at});value.key=deployed.key;issues.push(value);}
     for(const item of acceptance.issues(run,snapshot.acceptance)){const value=issue(item.kind,item.affected,item.detail);value.key=digest({kind:item.kind,affected:item.affected,cases:item.cases,episode:item.episode});issues.push(value);}validSnapshot=true;}catch(error){
     const kind=error.code==='ENOENT'?'snapshot_missing':'snapshot_invalid';
     let sha256=null;try{sha256=crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');}catch{}

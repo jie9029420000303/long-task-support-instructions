@@ -20,7 +20,7 @@ function delegatedLines(delegated=[],closing=false){
     '| 決定的事 | 監督的選擇 | 依據 | 怎麼改回 | 時間 |','|---|---|---|---|---|',
     ...shown.map(item=>'| '+cell(item.ask)+' | '+cell(item.choice)+' | '+cell(item.basis)+' | '+cell(item.revert)+' | '+clock(Date.parse(item.at))+' |')];
 }
-function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions={open:[]},pushProblem=null,queue=[],segments=null,lanes=null,now=Date.now()}){
+function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions={open:[]},pushProblem=null,queue=[],segments=null,deploys=null,lanes=null,now=Date.now()}){
   const items=snapshot?.acceptance?.items||[],passed=items.filter(item=>item.status==='PASS').length;
   const open=items.filter(item=>OPEN.includes(item.status)),settings=state.executorSettings;
   const pending=state.pending?state.pending.id+'（'+state.pending.kind+(state.pending.reasons?'：'+state.pending.reasons.join('、'):'')+'）':'無';
@@ -54,7 +54,9 @@ function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions
   if(lanes?.length>1)lines.push('','## 執行線（共 '+lanes.length+' 條）','','| 線 | 執行對話 | 自己的測試環境 | 背景監看 | 最後讀取 |','|---|---|---|---|---|',
     ...lanes.map(lane=>'| '+lane.id+(lane.id==='main'?'（整合線）':'')+' | '+lane.executorId+' | '+(lane.environment||'—')+' | '+(lane.phase||'—')+' | '+(lane.lastReadAt||'—')+' |'));
   if(segments?.length)lines.push('','## 區段進度（共 '+segments.length+' 段，已全部通過 '+segments.filter(item=>item.passed.length===item.criteria.length).length+' 段）','',
-    '| 區段 | 通過／條文 | 依賴 |','|---|---|---|',...segments.map(item=>'| '+item.id+(item.title?' '+cell(item.title):'')+(item.lane?'（線 '+item.lane+'）':'')+' | '+item.passed.length+'／'+item.criteria.length+' | '+(item.dependsOn.join('、')||'—')+' |'));
+    '| 區段 | 通過／條文 | 依賴 | 部署 |','|---|---|---|---|',...segments.map(item=>'| '+item.id+(item.title?' '+cell(item.title):'')+(item.lane?'（線 '+item.lane+'）':'')+' | '+item.passed.length+'／'+item.criteria.length+' | '+(item.dependsOn.join('、')||'—')+' | '+deployCell(deploys?.[item.id])+' |'));
+  // Deploys per segment, from the mainline's commands and the deploy-check before each (segment-tests.cjs deployStats).
+  if(deploys?.unmatched)lines.push('','另有 '+deployCell(deploys.unmatched)+' 的部署前一小時內沒有通過的 deploy-check，對不到區段。');
   lines.push('','## 在途工作','');
   if(paced.packages.length)lines.push('| 工作包 | 已跑（分） | 預估（分） | 比值 |','|---|---|---|---|',
     ...paced.packages.map(item=>'| '+item.id+' | '+(item.elapsedMinutes??'—')+' | '+(item.baselineMinutes??'未填')+' | '+(item.ratio??'—')+' |'));
@@ -75,10 +77,12 @@ function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions
   lines.push('','背景監看在每個事件後暫停、由監督處理完再重掛；暫停期間與驗收後本頁不更新，最新的「待你決定」以狀態面板或 run 目錄的 pending-decisions.json 為準。');
   return lines.join('\n')+'\n';
 }
+const deployCell=entry=>entry?entry.count+' 次，'+entry.minutes+' 分鐘':'—';
 function write(run,args){
   // An outage notice from watch-health.cjs stays at the top until the watch works again.
   const file=path.join(run,FILE),body=require('./watch-health.cjs').withBanner(render({pendingDecisions:ledger.view(run,args.state),pushProblem:ledger.pushProblem(run),queue:queued(run),
-    segments:require('./segments.cjs').progress(require('./segments.cjs').read(run),args.snapshot?.acceptance?.items),lanes:require('./lanes.cjs').overview(run),...args}),run);
+    segments:require('./segments.cjs').progress(require('./segments.cjs').read(run),args.snapshot?.acceptance?.items),lanes:require('./lanes.cjs').overview(run),
+    deploys:require('./segment-tests.cjs').deployStats(run),...args}),run);
   fs.writeFileSync(file+'.tmp',body);fs.renameSync(file+'.tmp',file);
   return file;
 }

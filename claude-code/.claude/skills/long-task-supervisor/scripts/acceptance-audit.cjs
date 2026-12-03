@@ -57,28 +57,56 @@ function checkCurrentPasses(rows,progress){
     need(valid.has(a.revision),'Invalidated attempt cannot establish current PASS: '+item.id+'/'+a.id);
   }
 }
-function record(run,progress,snapshotFile=path.join(run,'dispatch.json')){
+// A candidate change names its two commits (v1.29.0), and the program finds the criteria it touched: git diff gives the
+// changed files, and a criterion's packages in every lane give the files its work may change ([可修改範圍]). Every case
+// of a touched criterion that has run is listed in affectedCaseIds or requiredRegressionCaseIds; the mainline may list
+// more, for shared files no package names, never fewer. Before, the mapping was only checked for being written, and
+// whether B1's and B12's earlier evidence still held was never settled (WebRPA 2026-12-03).
+const covers=(pattern,file,repo)=>{
+  const target=path.isAbsolute(pattern)?path.join(repo,file):file;
+  if(pattern.endsWith('/**'))return target.startsWith(pattern.slice(0,-2));
+  if(pattern.endsWith('/*'))return path.dirname(target)===pattern.slice(0,-2);
+  return target===pattern||target.startsWith(pattern.replace(/\/+$/,'')+'/');
+};
+function changeImpact(run,change,rows,packages){
+  if(text(change.notGit))return;
+  need(path.isAbsolute(change.repo||'')&&text(change.fromCommit)&&text(change.toCommit),'change 要寫 repo（git repo 絕對路徑）、fromCommit、toCommit；不是 git 管理的專案寫 notGit 與原因');
+  let changed;
+  try{changed=require('node:child_process').execFileSync('git',['-C',change.repo,'diff','--name-only',change.fromCommit,change.toCommit],{encoding:'utf8',stdio:['ignore','pipe','ignore']}).split('\n').filter(Boolean);}
+  catch{throw Error('change 的 repo 裡比對不出 '+change.fromCommit+'..'+change.toCommit+'：寫兩個版本實際的提交');}
+  const lanes=require('./lanes.cjs'),others=lanes.all(run).filter(lane=>path.resolve(lane.run)!==path.resolve(run)).flatMap(lane=>{
+    try{const binding=JSON.parse(fs.readFileSync(path.join(lane.run,'binding.json'),'utf8'));return Object.values(JSON.parse(fs.readFileSync(path.join(lane.run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')).packages||{}).flat();}catch{return [];}});
+  const touched=new Set();
+  for(const item of [...Object.values(packages||{}).flat(),...others])
+    if(item?.editable?.some(pattern=>changed.some(file=>covers(pattern,file,change.repo))))for(const id of item.acceptanceIds||[])touched.add(id);
+  const listed=new Set([...change.affectedCaseIds,...change.requiredRegressionCaseIds]);
+  const missing=[...new Set(rows.filter(row=>row.kind==='attempt'&&touched.has(row.criterionId)).map(row=>row.caseId))].filter(caseId=>!listed.has(caseId));
+  need(!missing.length,'這次換版改到條文 '+[...touched].join('、')+' 的檔案，這些跑過的案例要列進 affectedCaseIds 或 requiredRegressionCaseIds：'+missing.join('、'));
+}
+function record(run,progress,snapshotFile=path.join(run,'dispatch.json'),packages=null){
   const previous=fs.existsSync(snapshotFile)?JSON.parse(fs.readFileSync(snapshotFile,'utf8')).acceptance:null;
   if(!progress){need(!previous,'Acceptance progress cannot be removed from the saved snapshot');return;}
-  const rows=history(run,!!previous),attempts=new Map(),states=new Map(),add=[],changes=new Map(rows.filter(r=>r.kind==='change').map(r=>[r.id,r]));
+  const rows=history(run,!!previous),attempts=new Map(),states=new Map(),latest=new Map(),add=[],changes=new Map(rows.filter(r=>r.kind==='change').map(r=>[r.id,r]));
   checkHistory(rows,previous);
   if(previous&&previous.revision!==progress.revision)need(progress.change?.fromRevision===previous.revision,'Candidate changed: provide the actual impact and required regression mapping');
-  if(progress.change){const row={kind:'change',...progress.change},prior=changes.get(row.id);need(!prior||JSON.stringify(prior)===JSON.stringify(row),'Recorded change is immutable: '+row.id);if(!prior)add.push(row);}
-  for(const row of rows){if(row.kind==='attempt')attempts.set(row.criterionId+'\0'+row.id,row);else if(row.kind==='status')states.set(row.criterionId,row);}
+  if(progress.change){const row={kind:'change',...progress.change},prior=changes.get(row.id);need(!prior||JSON.stringify(prior)===JSON.stringify(row),'Recorded change is immutable: '+row.id);
+    if(!prior){changeImpact(run,progress.change,rows,packages);add.push(row);}}
+  // Several execution conversations share one history but each saves its own candidate revision (v1.29.0): compare a
+  // status with the last one written for the same criterion and revision, so lanes taking turns do not rewrite every row.
+  for(const row of rows){if(row.kind==='attempt')attempts.set(row.criterionId+'\0'+row.id,row);else if(row.kind==='status'){states.set(row.criterionId+'\0'+row.revision,row);latest.set(row.criterionId,row);}}
   for(const item of progress.items){
     if(item.lastAttempt){
       const row=attemptRecord(item),key=item.id+'\0'+row.id,prior=attempts.get(key);
       need(!prior||JSON.stringify(prior)===JSON.stringify(row),'Recorded attempt is immutable: '+item.id+'/'+row.id);
       if(!prior)add.push(row);
     }
-    const state=states.get(item.id);
-    if(state?.status!==item.status||state?.revision!==progress.revision)add.push({kind:'status',criterionId:item.id,status:item.status,revision:progress.revision,evidence:item.evidence});
+    if(states.get(item.id+'\0'+progress.revision)?.status!==item.status)add.push({kind:'status',criterionId:item.id,status:item.status,revision:progress.revision,evidence:item.evidence});
   }
   // Efficiency expectations (efficiency.cjs, Jay 2026-11-27): a run over its limit counts as a failure of its criterion,
   // and a criterion with an expectation turns PASS only when every case has a run that passed within its limit.
   const efficiency=require('./efficiency.cjs'),criteria=efficiency.expectations(run);
   for(const row of add.filter(r=>r.kind==='attempt')){const verdict=efficiency.judge(criteria,row,[...rows,...add]);if(verdict)add.push(verdict);}
-  for(const row of add.filter(r=>r.kind==='status'&&r.status==='PASS'&&states.get(r.criterionId)?.status!=='PASS')){
+  for(const row of add.filter(r=>r.kind==='status'&&r.status==='PASS'&&latest.get(r.criterionId)?.status!=='PASS')){
     const problems=efficiency.blockers(criteria,[...rows,...add],row.criterionId);
     need(!problems.length,row.criterionId+' 還不能記 PASS：'+problems.join('；'));
   }
@@ -121,6 +149,23 @@ function summarize(run,progress,details=false){
   });
   return {revision:progress.revision,items};
 }
+// A criterion ready to submit and not submitted (v1.29.0): open in this snapshot, every package that covers it delivered,
+// the last one collected 30 minutes ago or more, and nothing submitted since (a package's submission, or from a lane a
+// lane_ready for its segment). WebRPA submitted 6 times in 2.5 days and S2A never. A package collected before v1.29.0 has
+// no collection time and is not judged.
+function submissionDue(run,snapshot,now=Date.now()){
+  if(!snapshot?.acceptance)return [];
+  const {DUE_MS}=require('./segment-tests.cjs'),packages=Object.entries(snapshot.packages||{}).flatMap(([list,items])=>(items||[]).map(item=>({list,item})));
+  const owner=new Map((require('./segments.cjs').read(run)||[]).flatMap(segment=>segment.criteria.map(id=>[id,segment.id])));
+  let handoffs=[];try{handoffs=fs.readFileSync(require('./lanes.cjs').taskFile(run,'lane-handoffs.jsonl'),'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line));}catch{}
+  return snapshot.acceptance.items.filter(criterion=>{
+    if(['PASS','EXCLUDED'].includes(criterion.status))return false;
+    const covering=packages.filter(({item})=>(item.acceptanceIds||[]).includes(criterion.id)),collected=covering.map(({item})=>Date.parse(item.collectedAt));
+    if(!covering.length||covering.some(({list})=>!['returned','completed'].includes(list))||!collected.every(Number.isFinite))return false;
+    const last=Math.max(...collected);
+    return now-last>=DUE_MS&&!covering.some(({item})=>Date.parse(item.submittedAt)>=last)&&!handoffs.some(row=>row.segment===owner.get(criterion.id)&&Date.parse(row.at)>=last);
+  }).map(criterion=>criterion.id);
+}
 function issues(run,progress){
   const summary=summarize(run,progress,true);if(!summary)return [];
   const result=[];
@@ -144,4 +189,4 @@ function issues(run,progress){
   }
   return result;
 }
-module.exports={validate,record,summarize,issues};
+module.exports={validate,record,summarize,issues,submissionDue};

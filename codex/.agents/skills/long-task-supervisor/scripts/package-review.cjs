@@ -78,7 +78,7 @@ function apply(run,binding,id,before,result){
   if(before.appliedRulings?.some(r=>r.eventId===eventId && r.revision===revision)){
     const snapshot=read(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'));
     const committed=entries(snapshot).find(entry=>entry.item.id===id)?.item;
-    result.state=before;
+    result.state=before;result.replayed=true;
     if(committed?.appliedRulings?.some(r=>r.eventId===eventId))result.updates=[];
     else need(committed?.submission?.revision===revision && !result.updates.some(u=>u.status==='PASS'&&!row.accepted.includes(u.id)),'Cannot replay updates on a different submission');
     return;
