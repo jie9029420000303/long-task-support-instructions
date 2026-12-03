@@ -67,7 +67,7 @@ function promoteNext(run,state){
       need(!state.handoffEvents?.[event.id]||state.handoffEvents[event.id]===eventHash,'Same handoff ID has different content');
     }catch(error){
       fs.renameSync(next.file,next.file+'.bad');
-      event={id:'handoff-error-'+next.id,kind:'protocol_error',revision:null,manifest:null,nextAction:null,waitMinutes:null,
+      event={id:'handoff-error-'+next.id,kind:'protocol_error',protocolReason:error.message,revision:null,manifest:null,nextAction:null,waitMinutes:null,
         text:'執行端交接的事件 '+next.id+' 無法送達（'+error.message+'），請求檔已改名為 '+path.basename(next.file)+'.bad；請查該事件檔與執行端最後回覆，必要時請執行端用新 ID 重送。',
         at:new Date().toISOString()};
       eventHash=digest(event);

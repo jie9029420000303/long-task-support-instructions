@@ -83,6 +83,9 @@ function nextStep(t){
   if(waitsForStudy(t))return '先派研究子代理（用執行主線當下的模型與推理）：定位問題、挑領域，照 tech-experts 的「開專家的方法」每個相關領域開一位專家（Claude Code 的子代理不能再開子代理，由主線開專家、研究子代理整合）；問題不屬五個領域才自己上網查。研究子代理整合後判信心：有信心就交主線派工，信心不足由主線判斷做不做，沒有信心就帶理由再問專家，最多再 '+INNER_ROUNDS+' 輪。只做唯讀查核，研究工作包不列這條。研究交回用 rework.cjs research 登記（qaRecords 寫問答紀錄路徑、confidence、innerRounds），researchAgent 寫研究子代理的代號';
   const decided=t.decisions.at(-1);
   if(decided&&decided.after===n&&n%2===1)return '監督已決定（'+decided.decision+'）：照監督的決定開新的子代理，用執行主線當下的模型與推理，附決定、問答紀錄與前幾次的錯誤摘要；第一步先做驗證小實驗';
+  // A failed smoke scenario has no delivery to hand back: its defect gets a fix package (segment-tests.cjs, v1.29.0).
+  const last=t.failures.at(-1);
+  if(last?.source==='smoke'&&n%2===1)return '短測情境 '+last.scenario+' 失敗：照缺陷 '+last.defect+' 派修正包，工作包寫 [缺陷] '+last.defect+'；採用時結果檔寫 commit，部署前跑 segment-tests.cjs deploy-check';
   return ['照常派工',
     '交回剛交件的子代理，同模型同推理重做，附這次的具體指正',
     '研究已登記：開新的子代理，推理升兩檔（開源模型改派下一款開源），附研究選定的方案與前兩次的錯誤摘要；第一步先做專家寫的驗證小實驗，沒過就帶失敗證據交回研究子代理再問專家',

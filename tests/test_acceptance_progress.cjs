@@ -60,7 +60,7 @@ for(const scripts of roots){
   test(label+': a candidate change resets affected continuous passes and retains unaffected counts with an impact record',()=>{
     const f=fixture(scripts),a=require(path.join(scripts,'acceptance-audit.cjs'));
     try{f.attempt('q9','PASS');f.attempt('q10','PASS','Q10');f.snapshot.acceptance.revision='r2';assert.throws(f.write,/Command failed/);
-      f.snapshot.acceptance.change={id:'change-1',fromRevision:'r1',toRevision:'r2',affectedCaseIds:['Q09'],requiredRegressionCaseIds:[],impactEvidence:['diff:r1..r2'],policyEvidence:['approved:test-policy']};f.write();
+      f.snapshot.acceptance.change={id:'change-1',fromRevision:'r1',toRevision:'r2',affectedCaseIds:['Q09'],requiredRegressionCaseIds:[],impactEvidence:['diff:r1..r2'],policyEvidence:['approved:test-policy'],notGit:'isolated fixture without a repo'};f.write();
       const cases=a.summarize(f.run,f.snapshot.acceptance).items[0].cases;assert.equal(cases.find(c=>c.caseId==='Q09').consecutivePasses,0);assert.equal(cases.find(c=>c.caseId==='Q10').consecutivePasses,1);
       f.snapshot.acceptance.change.affectedCaseIds=[];assert.throws(f.write,/Command failed/);
     }finally{f.close();}
@@ -73,7 +73,7 @@ for(const scripts of roots){
   });
   test(label+': delayed results from invalidated revisions cannot satisfy new passes or clear new failures',()=>{
     const f=fixture(scripts),a=require(path.join(scripts,'acceptance-audit.cjs'));
-    try{f.attempt('old-pass','PASS');f.snapshot.acceptance.revision='r2';f.snapshot.acceptance.change={id:'change-1',fromRevision:'r1',toRevision:'r2',affectedCaseIds:['Q09'],requiredRegressionCaseIds:['Q10'],impactEvidence:['diff:r1..r2'],policyEvidence:['contract']};f.write();
+    try{f.attempt('old-pass','PASS');f.snapshot.acceptance.revision='r2';f.snapshot.acceptance.change={id:'change-1',fromRevision:'r1',toRevision:'r2',affectedCaseIds:['Q09'],requiredRegressionCaseIds:['Q10'],impactEvidence:['diff:r1..r2'],policyEvidence:['contract'],notGit:'isolated fixture without a repo'};f.write();
       f.attempt('new-fail','FAIL');f.snapshot.acceptance.items[0].lastAttempt={...f.snapshot.acceptance.items[0].lastAttempt,id:'late-pass',revision:'r1',outcome:'PASS'};f.write();
       let cases=a.summarize(f.run,f.snapshot.acceptance).items[0].cases;assert.equal(cases[0].consecutivePasses,0);assert.equal(cases[0].unresolvedCount,1);assert.equal(cases[0].staleAttempts,1);
       f.snapshot.acceptance.items[0].status='PASS';assert.throws(f.write,/Command failed/);f.snapshot.acceptance.items[0].status='PENDING';

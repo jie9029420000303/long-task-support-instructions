@@ -24,12 +24,20 @@ const NEGATIVE=new Set(['','-','無','none','n/a','na','null','disabled','禁止
 const KINDS={worktree:'worktree','工作區':'worktree',browser:'browser','瀏覽器':'browser',account:'account','帳號':'account',database:'database',db:'database',
   '資料庫':'database','資料':'database',host:'test_environment','主機':'test_environment',test_environment:'test_environment',env:'test_environment',environment:'test_environment','測試環境':'test_environment'};
 const NOTE=/（[^（）]*）|\([^()]*\)/g,CLAIM=/^([A-Za-z_\u4e00-\u9fff]+)[:：](\S+)$/u;
-const claims=text=>{const section=(text.match(/^\[共用資源\]([\s\S]*?)(?=\n\[|\n## |$(?![\s\S]))/m)||[])[1]||'';
-  return section.split('\n').flatMap(line=>line.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/,'').replace(NOTE,'').split(/[、，,;；]/))
+const claims=text=>{
+  return section(text,'共用資源').split('\n').flatMap(line=>line.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/,'').replace(NOTE,'').split(/[、，,;；]/))
     .map(part=>part.trim().replace(/^[`\s]+|[`\s。]+$/g,'').match(CLAIM)).filter(Boolean)
     .flatMap(([,prefix,value])=>value.split('|').map(item=>item.trim()).filter(item=>!NEGATIVE.has(item.toLowerCase())&&!item.startsWith('不'))
       .map(item=>({key:prefix+':'+item,kind:KINDS[prefix]||KINDS[prefix.toLowerCase()]||'other'})));};
 const listOf=text=>{const value=(text||'').trim();return !value||/^(無|none|-)$/i.test(value)?[]:value.split(/[、,，\s]+/).map(item=>item.trim()).filter(Boolean);};
+const section=(text,tag)=>(text.match(new RegExp('^\\['+tag+'\\]([\\s\\S]*?)(?=\\n\\[|\\n## |$(?![\\s\\S]))','m'))||[])[1]||'';
+// [可修改範圍]: one path per line, notes in brackets ignored, as scope-overlap.py reads it; a path inside the package's
+// [工作區] path is kept relative to it, the way git diff names files (acceptance-audit changeImpact, v1.29.0).
+function editableOf(text){
+  const root=((section(text,'工作區').match(/^\s*path\s*[:：]\s*(\S.*)$/m)||[])[1]||'').replace(NOTE,'').trim().replace(/\/+$/,'');
+  return section(text,'可修改範圍').split('\n').map(line=>line.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/,'').replace(NOTE,'').trim().replace(/^`+|`+$/g,''))
+    .filter(line=>line&&!NEGATIVE.has(line.toLowerCase())).map(line=>root&&line.startsWith(root+'/')?line.slice(root.length+1):line);
+}
 const tagLine=(text,tag)=>{const match=text.match(new RegExp('^\\['+tag+'\\][ \\t]*(.*)$','m'));return match?match[1].trim():null;};
 const packageId=(text,file)=>((tagLine(text,'工作包')||'').match(/id\s*[=＝]\s*([^；;\s]+)/)||[])[1]||path.basename(file,'.md');
 function status(value,where){
@@ -49,7 +57,7 @@ function collected(file){
   const paths=[...(state.evidence||[]),...updates.flatMap(item=>item?.evidence||[])].filter(item=>typeof item==='string'&&item.startsWith('/'));
   const missing=paths.filter(item=>!fs.existsSync(item));
   if(missing.length)throw Error('RESULT_JSON evidence does not exist: '+missing.join(', '));
-  return {state,updates,ruling:input.ruling,verdict:input.verdict};
+  return {state,updates,ruling:input.ruling,verdict:input.verdict,commit:input.commit};
 }
 // A delivery from a subagent: the package leaves flight from a subagent handle, or is judged failed and stays in flight
 // to go back to the same subagent (the 1st, 3rd and 5th failure, decision 33), and no supervisor ruling is applied.
@@ -94,6 +102,9 @@ function packagesFrom(stateDir,overrides){
     const record={id:packageId(text,file),...extra,evidence:[file,...(extra.evidence||[])]};
     // [區段] names the segment the package works for (Jay 2026-11-25); the status JSON wins when it names one too.
     const segment=tagLine(text,'區段');if(segment&&record.segment===undefined)record.segment=segment;
+    // [缺陷] names the smoke-test defects a fix package fixes (segment-tests.cjs deployCheck, v1.29.0).
+    const defects=listOf(tagLine(text,'缺陷'));if(defects.length)record.defects=defects;
+    const editable=editableOf(text);if(editable.length)record.editable=editable;
     if(workerStart && list==='inFlight' && !record.baseline && !record.activeTurnId){
       const fromFile=workerStart.declared(tagLine(text,'baseline'));
       if(fromFile && (!record.startedAt || Date.parse(record.startedAt)===Date.parse(fromFile.startedAt)))record.baseline=fromFile;
@@ -199,7 +210,7 @@ function save(run,binding,value){
   formal.dispatchCheck(run,value,previous);
   rework.dispatchCheck(run,value,previous);
   require('./efficiency.cjs').dispatchCheck(run,value,previous);
-  acceptance.record(run,value.acceptance,output);
+  acceptance.record(run,value.acceptance,output,value.packages);
   fs.writeFileSync(temporary,JSON.stringify(value,null,2)+'\n',{flag:'wx'});
   fs.renameSync(temporary,output);
   // A short line per write, so a finished run shows when work waited while packages were ready or criteria open.
@@ -279,7 +290,7 @@ try{
         const text=fs.readFileSync(wpFile,'utf8'),before=JSON.parse(tagLine(text,'狀態')||'{}');
         if(submission){
           if(['completed','archived'].includes(before.list))throw Error('送審：'+id+' 已是 '+before.list+'，不能登記送審版本；改登記仍在進行的工作包，或先開新的工作包');
-          result.state={...before,submission};submittedSegments.push(before.segment||tagLine(text,'區段'));
+          result.state={...before,submission,submittedAt:new Date().toISOString()};submittedSegments.push(before.segment||tagLine(text,'區段'));
         }
         if(result.state.appliedRulings && JSON.stringify(result.state.appliedRulings)!==JSON.stringify(before.appliedRulings))throw Error('Use collect with the delivered ruling');
         if(before.appliedRulings)result.state.appliedRulings=before.appliedRulings;
@@ -290,6 +301,16 @@ try{
         if(result.ruling){
           if(!review)throw Error('A Codex ruling requires a bound Codex run');
           review.apply(run,binding,id,before,result);
+        }
+        // Every collect records when (submission_due waits 30 minutes from the last one, v1.29.0); a replayed delivery is no
+        // new collection. An adopted fix package records the commit it delivered, which deploy-check looks for inside the
+        // deployed commit.
+        if(command==='collect'&&!result.replayed){
+          result.state.collectedAt=new Date().toISOString();
+          const defects=listOf(tagLine(text,'缺陷')),commit=typeof result.commit==='string'&&result.commit.trim();
+          if(defects.length&&['returned','completed'].includes(result.state.list)&&!['fail','external'].includes(result.verdict?.kind)&&!commit)
+            throw Error('收件 '+id+'：修正包（[缺陷] '+defects.join('、')+'）採用時，結果檔要寫 "commit":"交件的提交"');
+          if(commit)result.state.commit=commit;
         }
         if(command==='collect'&&fromSubagent(before,result))
           counted.push(...rework.verdictRows(run,binding,{id,verdict:result.verdict,before,tagIds:listOf(tagLine(text,'驗收條目')),handle:before.handle}));

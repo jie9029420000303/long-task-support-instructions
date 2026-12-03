@@ -11,7 +11,10 @@ const FILE='segments.json';
 const ID=/^[A-Za-z0-9_-]+$/;
 const need=(ok,message)=>{if(!ok)throw Error(message);};
 // Every criterion in scope belongs to exactly one segment; a segment depends only on other segments, without a cycle.
-function validate(input,criterionIds){
+// A segment may carry its smoke graph and live tests (segment-tests.cjs, v1.29.0); efficient lists the criteria with an
+// efficiency expectation, which a smoke scenario has to cover.
+function validate(input,criterionIds,efficient=new Set()){
+  const tests=require('./segment-tests.cjs');
   const segments=Array.isArray(input)?input:input?.segments;
   need(Array.isArray(segments)&&segments.length,'segments 至少要有一個區段');
   const ids=new Set(),owner=new Map(),known=new Set(criterionIds);
@@ -27,11 +30,11 @@ function validate(input,criterionIds){
   const missing=[...known].filter(id=>!owner.has(id));
   need(!missing.length,'這些條文沒有分進任何區段：'+missing.join('、'));
   for(const segment of segments)for(const dep of segment.dependsOn||[])need(ids.has(dep)&&dep!==segment.id,'區段 '+segment.id+' 依賴不存在的區段：'+dep);
-  const deps=new Map(segments.map(segment=>[segment.id,segment.dependsOn||[]])),done=new Set(),visiting=new Set();
-  const visit=id=>{if(done.has(id))return;need(!visiting.has(id),'區段依賴形成循環：'+id);visiting.add(id);deps.get(id).forEach(visit);visiting.delete(id);done.add(id);};
-  segments.forEach(segment=>visit(segment.id));
-  return segments.map(segment=>({id:segment.id,...(segment.title?{title:String(segment.title)}:{}),criteria:[...segment.criteria],dependsOn:[...(segment.dependsOn||[])],
-    ...(segment.lane?{lane:String(segment.lane)}:{})}));
+  tests.acyclic(segments,'區段依賴形成循環：');
+  const out=segments.map(segment=>({id:segment.id,...(segment.title?{title:String(segment.title)}:{}),criteria:[...segment.criteria],dependsOn:[...(segment.dependsOn||[])],
+    ...(segment.lane?{lane:String(segment.lane)}:{}),...tests.validateSegment(segment,efficient)}));
+  tests.validateTable(out);
+  return out;
 }
 function read(run){
   const file=require('./lanes.cjs').taskFile(run,FILE);
@@ -39,8 +42,9 @@ function read(run){
 }
 function write(run,input,criterionIds){
   // A segment names the lane that works on it (Jay 2026-12-02 1A); without one it is main's.
-  const segments=validate(input,criterionIds),file=require('./lanes.cjs').taskFile(run,FILE),lanes=require('./lanes.cjs').all(run).map(lane=>lane.id);
+  const segments=validate(input,criterionIds,new Set(Object.keys(require('./efficiency.cjs').expectations(run)))),file=require('./lanes.cjs').taskFile(run,FILE),lanes=require('./lanes.cjs').all(run).map(lane=>lane.id);
   for(const segment of segments)need(!segment.lane||lanes.includes(segment.lane),'區段 '+segment.id+' 分給不存在的線：'+segment.lane+'（現有 '+lanes.join('、')+'）');
+  const tests=require('./segment-tests.cjs');tests.requireSmoke(run,segments,tests.readDeploy(run)?.deploy);
   fs.writeFileSync(file+'.tmp',JSON.stringify({schemaVersion:1,updatedAt:new Date().toISOString(),segments},null,2)+'\n');
   fs.renameSync(file+'.tmp',file);
   return segments;

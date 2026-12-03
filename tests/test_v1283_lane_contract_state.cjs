@@ -27,17 +27,18 @@ for(const [platform,dir] of [['codex','codex/.agents'],['claude-code','claude-co
     process.env.CODEX_THREAD_ID='sup';process.env.CLAUDE_SESSION_ID='sup';
     fs.mkdirSync(run);
     const source=path.join(root,'source.txt');fs.writeFileSync(source,'Continue authorized work.\n');
-    save(path.join(run,'contract.json'),{goal:'g',authorization:'QA only',criteria:['A1','B1'].map(id=>({id,requirement:id,verify:'read',source:'source.txt:1'})),sources:[{path:source,sha256:sha(source)}]});
+    save(path.join(run,'contract.json'),{goal:'g',authorization:'QA only',criteria:['A1','B1','C1'].map(id=>({id,requirement:id,verify:'read',source:'source.txt:1'})),sources:[{path:source,sha256:sha(source)}]});
     save(path.join(run,'binding.json'),{platform,supervisorId:'sup',executorId:'exec-main',allowedRoots:[root],contractSha256:sha(path.join(run,'contract.json'))});
     save(path.join(run,'daemon-state.json'),{phase:'watching'});
+    save(path.join(run,'segments.json'),{schemaVersion:1,segments:[{id:'a',criteria:['A1'],dependsOn:[],lane:'main'},{id:'b',criteria:['B1'],dependsOn:[]},{id:'c',criteria:['C1'],dependsOn:[]}]});
     const amend=(where,binding,n)=>contracts.append(where,binding,{id:'AMEND-'+n,contractSha256:binding.contractSha256,
       authority:{role:'user',quote:'Continue authorized work',locator:'message '+n,at:new Date(Date.now()-1000).toISOString(),source:{path:source,sha256:sha(source)}},
       changes:[{action:'authorization',id:'AUTH-'+n,scope:'QA',instruction:'Continue A and B'}]});
     const main=json(path.join(run,'binding.json'));
     amend(run,main,1);
     lanes.confirm(run,{limit:3,quote:'開三條',at:'2026-12-02T22:00:00+08:00'});
-    const b=lanes.add(run,{id:'b'},['A1','B1'],{executorId:'exec-b',binding:()=>({}),state:{phase:'watching'}});
-    const c=lanes.add(run,{id:'c'},['A1','B1'],{executorId:'exec-c',binding:()=>({}),state:{phase:'watching'}});
+    const b=lanes.add(run,{id:'b'},['A1','B1','C1'],{executorId:'exec-b',binding:()=>({}),state:{phase:'watching'}});
+    const c=lanes.add(run,{id:'c'},['A1','B1','C1'],{executorId:'exec-c',binding:()=>({}),state:{phase:'watching'}});
     const laneB=json(path.join(b.run,'binding.json')),laneC=json(path.join(c.run,'binding.json'));
     assert.equal('contractStateSha256' in laneB,false,'a lane keeps no copy of the task hash that could go stale');
     const before=audit.planningBasis(laneB,b.run);

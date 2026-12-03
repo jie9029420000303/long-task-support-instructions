@@ -16,6 +16,8 @@ const executionWake=require('./execution-wake.cjs');
 const executionWatch=require('./execution-watch.cjs');
 const questions=require('./pending-decisions.cjs');
 const stall=require('./stall.cjs');
+const segmentTests=require('./segment-tests.cjs');
+const dispatchRoute=require('./dispatch-route.cjs');
 const stateArchive=require('./state-archive.cjs');
 const activityCorrelation=require('./activity-correlation.cjs');
 const clockSafety=require('./clock-safety.cjs');
@@ -85,23 +87,32 @@ function readNew(){
   state.reads++;
   return rows;
 }
+// Every check that turns an event into protocol_error records which field broke which rule and what was written
+// (v1.29.0), so the supervisor sees the reason without rereading the executor's whole reply.
+function protocolError(field,rule,value){
+  const written=value===undefined?'（沒寫）':String(JSON.stringify(value)).slice(0,200);
+  return {kind:'protocol_error',protocolReason:field+'：規定'+rule+'，這次寫 '+written};
+}
 function eventOf(text,id){
   const line=text.split('\n').map(value=>value.trim()).filter(value=>value.startsWith('LONG_TASK_EVENT ')).pop();
   let value={kind:'unmarked_final'};
-  if(line){try{value=JSON.parse(line.slice('LONG_TASK_EVENT '.length));}catch{value={kind:'protocol_error'};}}
-  if(!value||!['progress','question','blocked','waiting','submission','lane_ready'].includes(value.kind))value={kind:line?'protocol_error':'unmarked_final'};
+  if(line){try{value=JSON.parse(line.slice('LONG_TASK_EVENT '.length));}catch{value=protocolError('LONG_TASK_EVENT','是同一行可解析的 JSON',line.slice('LONG_TASK_EVENT '.length));}}
+  const kinds=['progress','question','blocked','waiting','submission','lane_ready'];
+  if(line&&value?.kind!=='protocol_error'&&!kinds.includes(value?.kind))value=protocolError('kind','是 '+kinds.join('、')+' 其中之一',value?.kind);
   // A lane hands a finished segment to the integrating lane by its branch and commit (Jay 2026-12-02 2B).
-  if(value.kind==='lane_ready'&&!['segment','branch','commit'].every(key=>typeof value[key]==='string'&&value[key].trim()))value={kind:'protocol_error'};
-  if(['progress','waiting'].includes(value.kind)&&!(typeof value.nextAction==='string'&&value.nextAction.trim()))value={kind:'protocol_error'};
-  if(value.kind==='submission'&&(!/^sha256:[a-f0-9]{64}$/.test(value.revision||'')||typeof value.manifest!=='string'))value={kind:'protocol_error'};
+  if(value.kind==='lane_ready'&&!['segment','branch','commit'].every(key=>typeof value[key]==='string'&&value[key].trim()))value=protocolError('segment、branch、commit','三項都要有內容',{segment:value.segment,branch:value.branch,commit:value.commit});
+  if(['progress','waiting'].includes(value.kind)&&!(typeof value.nextAction==='string'&&value.nextAction.trim()))value=protocolError('nextAction','寫明下一步',value.nextAction);
+  if(value.kind==='submission'&&!/^sha256:[a-f0-9]{64}$/.test(value.revision||''))value=protocolError('revision','是 sha256: 加 64 位小寫十六進位',value.revision);
+  if(value.kind==='submission'&&typeof value.manifest!=='string')value=protocolError('manifest','是清單檔路徑',value.manifest);
   if(value.id!==undefined){
     // An explicit ID names a handoff: persisted, this final mirrors it; still queued, it arrives in its turn. Anything
     // else reaches the supervisor as a protocol error instead of stopping the watcher (2026-10-13 15:56Z IA).
     const known=typeof value.id==='string'&&/^[a-f0-9-]{36}$/.test(value.id);
     if(!known||!state.handoffEvents?.[value.id])
-      value=known&&fs.existsSync(path.join(run,'handoff-request-'+value.id+'.json'))?{...value,kind:'queued_mirror'}:{kind:'protocol_error'};
+      value=known&&fs.existsSync(path.join(run,'handoff-request-'+value.id+'.json'))?{...value,kind:'queued_mirror'}:protocolError('id','是已交接事件的 UUID',value.id);
   }
   return {id:value.id||id,kind:value.kind,revision:value.revision||null,manifest:value.manifest||null,
+    ...(value.protocolReason?{protocolReason:value.protocolReason}:{}),
     ...(value.kind==='submission'&&typeof value.segment==='string'?{segment:value.segment,criteria:Array.isArray(value.criteria)?value.criteria:[]}:{}),
     ...(value.kind==='lane_ready'?{segment:value.segment.trim(),branch:value.branch.trim(),commit:value.commit.trim()}:{}),
     nextAction:value.nextAction||null,waitMinutes:Number.isFinite(value.waitMinutes)?value.waitMinutes:null,
@@ -145,6 +156,13 @@ function trackTools(row,offset,agentObservations){
       const keys=Object.keys(items);if(keys.length>50)for(const key of keys.slice(0,keys.length-50))delete items[key];
     }
     if(row.type==='assistant'&&block?.type==='tool_use'&&typeof block.input?.command==='string')(state.openTools||={})[block.id]={commandHash:clockSafety.commandKey(block.input.command),source:{path:binding.executorLog,offset,callId:block.id},at:row.timestamp||now(),background:Boolean(block.input.run_in_background),poll:signals.pollOnly(block)};
+    // The mainline's deploys, by the commands registered in deploy.json, each command the shell runs judged on its own
+    // (segment-tests.cjs deployHit; deployNotice; the dashboard counts them per segment).
+    if(row.type==='assistant'&&block?.type==='tool_use'&&block.name==='Bash'&&typeof block.input?.command==='string'&&state.deployCommands?.length){
+      const hit=segmentTests.deployHit(activityCorrelation.shellCommands(block.input.command),state.deployCommands);
+      if(hit){const list=state.deploys||=[];list.push({at:row.timestamp||now(),callId:block.id,turnId:state.selfWork?.turn||null,command:hit});if(list.length>300)list.splice(0,list.length-300);}
+    }
+    if(row.type==='user'&&block?.type==='tool_result'){const deploy=state.deploys?.find(item=>item.callId===block.tool_use_id&&!item.finishedAt);if(deploy)deploy.finishedAt=row.timestamp||now();}
     if(row.type==='user'&&block?.type==='tool_result'){
       // The auto-mode classifier's refusal: forwarded authorization does not satisfy it; only Jay switching the chat does.
       const reason=signals.refusalOf(block);
@@ -356,11 +374,12 @@ function supervisorClock(){
     else if(!limited&&!executorBusy(state)&&awake(Math.max(state.allBlocked.since,idleSince))>=IDLE_WORK_MS&&once(key))
       allBlocked={...blockedSet,minutes:Math.round(awake(state.allBlocked.since)/60000)};
   }else delete state.allBlocked;
-  // A supervisor instruction not acted on by its deadline: no completed executor turn and no snapshot update since it
+  // A supervisor instruction not acted on by its deadline: its done actions not all met (instructions.cjs), or without
+  // them no completed executor turn and no snapshot update since it
   // was sent. Action closes it even while Jay's approval is awaited; only the overdue notice waits.
   let instructionOverdue=null;const sent=state.instruction;
   if(sent){
-    const acted=(state.lastRealEventAt||0)>sent.sentAt||Date.parse(snapshot?.updatedAt)>sent.sentAt;
+    const acted=require('./instructions.cjs').acted(run,sent,state,snapshot);
     if(acted)state.instruction=null;
     else if(!waitingUser&&!limited&&awake(sent.sentAt)>=sent.deadlineMs*((sent.misses||0)+1)){
       sent.misses=(sent.misses||0)+1;
@@ -441,6 +460,27 @@ async function pushQuestions(){
   try{require('./rework.cjs').raiseAlerts(run,binding,{title:'Claude 的監督對話'});}
   catch(error){state.cycleAlert={ok:false,error:error.message,at:now()};}
 }
+// A deploy with no passing deploy-check of this conversation in the hour before (segment-tests.cjs, Jay 2026-12-03 7A'):
+// the first in a turn is queued for the mainline's next tool call (activity-correlation queueNotice); another in that
+// same turn after the note wakes the supervisor through a dispatch review, as Codex's watcher does.
+function deployNotice(){
+  if(paused()||!state.deploys?.length)return;
+  const since=state.deploysSince??=Date.now(),hits=segmentTests.uncheckedDeploys(run,state.deploys.filter(item=>Date.parse(item.at)>=since));
+  if(!hits.length)return;
+  const last=hits.at(-1),record=state.deployNotice;
+  if(!record||record.turnId!==last.turnId){
+    state.deployNotice={turnId:last.turnId,noticeAt:Date.now()};
+    activityCorrelation.queueNotice(binding.executorLog,'LONG_TASK_DEPLOY_GATE：背景程式看到主線部署（'+last.command+'），之前一小時內沒有通過的 segment-tests.cjs deploy-check。\n'+
+      '每次部署前先跑 deploy-check：上一版的短測要已登記、契約測試要過、擋鏈缺陷的修正要在這次的提交裡。這一則不叫醒監督；同一回合再部署一次，背景程式會請監督處理。');
+    checkpoint();return;
+  }
+  const again=hits.filter(item=>item.turnId===record.turnId&&Date.parse(item.at)>record.noticeAt);
+  if(again.length&&!record.escalated){
+    record.escalated=true;
+    state.deployUncheckedEscalated={key:'deploy-unchecked-'+clockSafety.digest(binding.executorId+'/'+record.turnId).slice(0,32),turnId:record.turnId,deploys:again.slice(0,5),at:now()};
+    checkpoint();
+  }
+}
 // The whole task stalled on Jay (stall.cjs, Jay 2026-11-29). This watcher cannot reach a Codex chat, so the notice goes
 // to Jay's bot and says so.
 async function stallNotice(){
@@ -483,12 +523,16 @@ async function watch(){
   let lastGrowthAt=Date.now();
   state.lastExecutorActivityAt ||= Math.max(Date.parse(binding.createdAt)||0,fs.statSync(binding.executorLog).mtimeMs);
   state.lastExecutorWorkAt ||= state.lastExecutorActivityAt;
+  // A watcher starting fresh takes the mainline as idle until it shows new work (the dispatch route tells only a busy one).
+  state.executorTurnEndedAt ||= state.lastExecutorActivityAt;
   kernelSleep();
   // Whether the executor has been told this run: its transcript names the run path (the binding message).
   if(state.executorKnowsRun===undefined&&logMentions(binding.executorLog,run))state.executorKnowsRun=true;
   function finishFinal(){
     const final=state.message;
     state.message=null;
+    // When the mainline last finished a turn: a routed dispatch problem still there after it wakes the supervisor.
+    state.executorTurnEndedAt=Date.now();
     state.executorOffset=final.finalEnd;
     const event=eventOf(final.texts.join('\n'),final.finalId);
     state.lastRealEventAt=Date.now();
@@ -504,7 +548,7 @@ async function watch(){
       if(waitingHasBlocker(event.text))event.kind='blocked';
       else{
         const minutes=event.waitMinutes;
-        if(!(minutes>0&&minutes<=120))event.kind='protocol_error';
+        if(!(minutes>0&&minutes<=120))Object.assign(event,protocolError('waitMinutes','是大於 0、不超過 120 分鐘',minutes));
         // Every declared wait goes to the supervisor at once (Jay 2026-11-08: 主線寫明下一步就直接續做，其他所有停下一律
         // 立刻交監督). The wait stays registered: the executor's own watcher still resumes it when the result lands.
         else{state.progressWait={event,deadline:writtenAt+minutes*60000};
@@ -524,6 +568,9 @@ async function watch(){
     return true;
   }
   while(!stopped()){
+    // A segment's conversation ends when the segment has passed (lanes.finish); the conversation itself stays.
+    if(binding.lane&&require('./lanes.cjs').finish(run))continue;
+    state.deployCommands=segmentTests.deployCommands(run);
     tickSleep();
     if(handoffRequest()){wake(state.pending);return;}
     const rows=readNew();
@@ -584,7 +631,9 @@ async function watch(){
       state.lastRealEventAt=at;state.lastExecutorWorkAt=at;state.lastProgressReviewAt=at;state.unplanned={};}
     state.pausedSeen=isPaused;
     writeDashboard();
-    if(!isPaused&&!state.pending&&!state.message?.finalId){await pushQuestions();await stallNotice();}
+    if(!isPaused&&!state.pending&&!state.message?.finalId){await pushQuestions();await stallNotice();deployNotice();
+      // Jay hears of a live test 15 minutes before its slot, from the integrating lane only (segment-tests.cjs).
+      if(!binding.lane&&await segmentTests.liveTestNotices(run,state,{title:'Claude 的監督對話',supervisorId:binding.supervisorId,platform:'claude'}))checkpoint();}
     if(stateArchive.due(state)&&stateArchive.trim(run,state))checkpoint();
     // An unavailable source must not block other events. Recheck deferred reviews on the normal watcher cycle.
     if(!isPaused&&!state.pending&&!state.message?.finalId){
@@ -598,6 +647,13 @@ async function watch(){
       if(!state.executorKnowsRun&&Date.now()-(Date.parse(binding.createdAt)||0)<PROGRESS_REVIEW_MS)audit.newIssues=audit.newIssues.filter(item=>item.kind!=='snapshot_missing');
       // Unfilled seats, an unlisted agent and a package-file mismatch are re-checked for 3 minutes before they wake the model.
       audit.newIssues=holdDispatch(state,audit.newIssues);
+      // Kinds the mainline fixes itself go to it first (dispatch-route.cjs). This watcher cannot write into the mainline's
+      // chat: a mainline in the middle of a turn gets the note on its next tool call (activity-correlation queueNotice);
+      // an idle one cannot be told, so the supervisor is woken at once.
+      const busy=(state.lastExecutorActivityAt||0)>(state.executorTurnEndedAt||0);
+      const routed=dispatchRoute.split(state.dispatchRoute||={},audit.newIssues,audit.issues,state.executorTurnEndedAt,{canTell:busy});
+      if(routed.tell.length)activityCorrelation.queueNotice(binding.executorLog,dispatchRoute.message(routed.tell));
+      audit.newIssues=routed.wake;
       const auditEvent=dispatchEvent(audit);if(auditEvent){
       auditEvent.preflightArgv=[process.execPath,path.join(__dirname,'supervise.cjs'),'dispatch-preflight',run,auditEvent.id];
       markAnnounced(state,auditEvent);state.pendingSupervisorOffset=binding.supervisorLog?fs.statSync(binding.supervisorLog).size:null;state.pending=auditEvent;state.phase='awaiting_decision';checkpoint();

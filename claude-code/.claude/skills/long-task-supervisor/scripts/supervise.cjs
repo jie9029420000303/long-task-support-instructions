@@ -13,6 +13,7 @@ const pace = require('./pace.cjs');
 const pending = require('./pending-decisions.cjs');
 const login = require('./login-check.cjs');
 const segments = require('./segments.cjs');
+const segmentTests = require('./segment-tests.cjs');
 const efficiency = require('./efficiency.cjs');
 const lanes = require('./lanes.cjs');
 const { queued: handoffQueue } = require('./handoff-lib.cjs');
@@ -106,9 +107,14 @@ function init() {
   validateContract(contract, inherited ? {run:inherited.run, binding:inherited.binding} : {});
   // The supervisor's segment table may come with the contract (Jay 2026-11-25); it is checked before the run exists.
   const criterionIds = (inherited ? contractState.effective(inherited.run, inherited.binding) : contract).criteria.map(item => item.id);
-  if (input.segments !== undefined) segments.validate(input.segments, criterionIds);
+  const checkedSegments = input.segments === undefined ? null : segments.validate(input.segments, criterionIds, new Set(Object.keys(input.efficiency?.criteria || {})));
   // Efficiency expectations of the real-run criteria, written at opening like the segment table (Jay 2026-11-27).
   if (input.efficiency !== undefined) efficiency.validate(input.efficiency?.criteria, new Set(criterionIds));
+  // How the task deploys (segment-tests.cjs, v1.29.0), from the environment table like the production hosts: null says it
+  // has no deploy to verify; a run continued from another keeps that run's entry unless a new one is given.
+  need(input.deploy !== undefined || Boolean(inherited?.files.includes('deploy.json')), 'deploy is required: {"commands":[the deploy commands the mainline types],"minutes":about how long one deploy takes,"repo":"the git repo of the deployed commits"}, or null when this task has no deploy to verify');
+  const deploy = input.deploy === undefined ? undefined : segmentTests.validateDeploy(input.deploy);
+  if (checkedSegments && deploy) segmentTests.requireSmoke(null, checkedSegments, deploy);
   const visible = visibleSupervisor(input.supervisorId,input.projectRoot,input.executorId);
   const supervisorLog = visible.log;
   need(desktopLog(supervisorLog),'Supervisor is not a Claude Desktop conversation');
@@ -133,6 +139,7 @@ function init() {
   if (inherited) for (const name of inherited.files) fs.copyFileSync(path.join(inherited.run, name), path.join(run, name));
   else save(path.join(run, 'contract.json'), contract);
   login.write(run, input.loginSites);
+  if (deploy !== undefined) save(path.join(run, 'deploy.json'), {deploy, at:new Date().toISOString()});
   if (priorArt) save(path.join(run, 'prior-art.json'), priorArt);
   if (intake) save(path.join(run, 'intake.json'), intake);
   // The number of lanes Jay settled in the interview (Jay 2026-12-02 2A); a run without it has the single lane main.
@@ -220,6 +227,19 @@ function segmentTable() {
   need(!fs.existsSync(path.join(run, 'STOP')) && !['accepted', 'stopped'].includes(state.phase), 'Stopped or accepted run cannot be changed');
   const written = segments.write(run, read(inputArgument), contractState.effective(run, binding).criteria.map(item => item.id));
   return {recorded:true, file:path.join(run, segments.FILE), segments:written.map(item => ({id:item.id, criteria:item.criteria.length, dependsOn:item.dependsOn}))};
+}
+// How the task deploys (segment-tests.cjs, v1.29.0): registered at init, and again here when the environment table
+// changes or the supervisor defers a blocking defect. Each call replaces the whole entry.
+function deployTable() {
+  const {binding} = load();
+  contractState.supervisorOnly(binding);
+  return { run, deploy: segmentTests.writeDeploy(run, read(inputArgument)) };
+}
+// A slot for a live test Jay takes part in himself, with his words (segment-tests.cjs, Jay 2026-12-03 4A).
+function liveTest() {
+  const {binding} = load();
+  contractState.supervisorOnly(binding);
+  return { run, booked: segmentTests.scheduleLiveTest(run, read(inputArgument)) };
 }
 function brief() {
   const {binding} = load(), state = read(path.join(run, 'daemon-state.json')), snapshot = snapshotOf(binding);
@@ -389,12 +409,14 @@ function decision() {
   if (['reply','reject'].includes(value.disposition)) {
     const given = value.instruction;
     state.instruction = {eventId:event.id, what:given?.what || value.reply.replace(/\s+/g,' ').slice(0,200), doneWhen:given?.doneWhen || null,
-      sentAt:Date.now(), deadlineMs:(given?.deadlineMinutes || INSTRUCTION_DEADLINE_MS / 60000) * 60000, misses:0};
+      sentAt:Date.now(), deadlineMs:(given?.deadlineMinutes || INSTRUCTION_DEADLINE_MS / 60000) * 60000, misses:0, ...(given?.done?{done:given.done}:{})};
   }
   checkedWait.remember(state,value,binding);
   (state.resolved ||= {})[event.id]={event,decision:input,decisionSha256:hash(inputArgument)};
   state.seen.push(event.id);state.pending=null;
   if (event.kind==='progress_review') {state.progressReviewPreflight=null;state.lastProgressReviewAt=Date.now();state.failedCommands={};}
+  // A ruled review of a deploy run without a check ends it; another one needs another note and another repeat.
+  if (event.kind==='dispatch_review'&&state.deployUncheckedEscalated&&event.dispatchIssueKeys?.includes(state.deployUncheckedEscalated.key)) delete state.deployUncheckedEscalated;
   // An executor whose turn ended on an event waits for this ruling (Jay 2026-10-15): its silence, idle and quiet-hour
   // clocks restart when the ruling is applied, not at its submission (GDB 05:07 and 08:10: a 21- and a 27-minute review
   // each ended in a silence check of an executor that had been waiting for the verdict). Clock reviews do not stop it.
@@ -414,7 +436,7 @@ function decision() {
   if (state.phase==='accepted') for (const lane of lanes.all(run)) if (lane.run!==run) fs.writeFileSync(path.join(lane.run,'STOP'),now()+'\n');
   if (handedOver) fs.appendFileSync(lanes.taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff,messageId:input.laneDelivery.messageId})+'\n');
   // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
-  const laneRework = lanes.reworkTargets(run,binding,value).map(lane => ({...lane, executorDesktopId:lanes.all(run).find(item => item.id===lane.id)?.executorDesktopId,
+  const laneRework = lanes.reworkTargets(run,binding,value).map(lane => (lanes.reopen(lane.run), {...lane, executorDesktopId:lanes.all(run).find(item => item.id===lane.id)?.executorDesktopId,
     message:'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。照判定修正，證據齊了再送 lane_ready。判定全文：\n'+value.reply}));
   return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:true,
     ...(queue.length ? {closedWithAcceptance:queue.map(({id, kind}) => ({id, kind}))} : {}),
@@ -491,7 +513,7 @@ function laneAdd() {
     binding:dir => ({executorDesktopId:input.executorDesktopId, executorMarker:input.executorMarker, executorLog,
       promptSha256:hash(path.join(dir, 'executor-prompt.txt'))}),
     state:{phase:'idle', executorOffset:markerOffset, turnText:[], seen:[], pending:null, reads:0, lastExecutorActivityAt:Date.now()}});
-  return {...lane, next:'在本對話的 App 背景 Bash 用 claude-watch.cjs 啟動 ' + lane.run + ' 的背景監看，再用 segments 把區段分給線 ' + lane.id};
+  return {...lane, next:'在本對話的 App 背景 Bash 用 claude-watch.cjs 啟動 ' + lane.run + ' 的背景監看。這個對話只做區段 ' + lane.id + '（區段表已記下），區段通過後背景監看自己停，對話保留到任務結束'};
 }
 // Decisions waiting on Jay (runtime 待決帳): raise, reopen, withdraw or answer items in the run's ledger. An answer is
 // Jay's words received this turn (the pause rule), kept in a saved snapshot, or an amendment already recorded.
@@ -554,7 +576,8 @@ function progressPreflight(){const {binding}=load(),state=read(path.join(run,'da
       :command==='segments'?segmentTable():command==='efficiency'?efficiencyTable():command==='attach-dispatch'?attachDispatch():command==='dispatch-preflight'?dispatchPreflight()
       :command==='progress-preflight'?progressPreflight()
       :command==='lanes'?laneLimit():command==='lane'?laneAdd()
-      :(()=>{throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, status RUN [--wait-active SECONDS], brief RUN, context RUN EVENT_ID, authorization RUN, decision-preflight RUN FILE EVENT_HASH CONTRACT_HASH STATE_HASH_OR_DASH, decision RUN FILE, pending RUN CHANGE.json, ask RUN, shown RUN KEY..., amend RUN FILE, effective-contract RUN, attach-acceptance RUN FILE, relocate-sources RUN FILE, segments RUN FILE, efficiency RUN FILE, attach-dispatch RUN, dispatch-preflight RUN EVENT_ID, progress-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN QUOTE; start the desktop watcher in App background Bash');})();
+      :command==='deploy'?deployTable():command==='live-test'?liveTest()
+      :(()=>{throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, deploy RUN FILE, live-test RUN FILE, status RUN [--wait-active SECONDS], brief RUN, context RUN EVENT_ID, authorization RUN, decision-preflight RUN FILE EVENT_HASH CONTRACT_HASH STATE_HASH_OR_DASH, decision RUN FILE, pending RUN CHANGE.json, ask RUN, shown RUN KEY..., amend RUN FILE, effective-contract RUN, attach-acceptance RUN FILE, relocate-sources RUN FILE, segments RUN FILE, efficiency RUN FILE, attach-dispatch RUN, dispatch-preflight RUN EVENT_ID, progress-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN QUOTE; start the desktop watcher in App background Bash');})();
     console.log(JSON.stringify(value));
   } catch(error) {console.error(error.message);process.exitCode=1;}
 })();

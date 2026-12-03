@@ -6,8 +6,9 @@ const acceptance=require('./acceptance-audit.cjs');
 const machine=require('./machine.cjs');
 const activityCorrelation=require('./activity-correlation.cjs');
 
-const kinds=['ready_capacity','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn',
-  'self_work','agent_untracked','agent_finished_inflight','wp_mismatch','wp_source_unknown','planning_review','dependency_ready_review'];
+const kinds=['ready_capacity','segment_ready','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn',
+  'self_work','agent_untracked','agent_finished_inflight','wp_mismatch','wp_source_unknown','planning_review','dependency_ready_review',
+  'submission_due','deploy_due','smoke_ungated','deploy_unchecked','live_test_unscheduled'];
 // Document time budget (Jay 2026-10-15: document work takes at most 1.5x the development time).
 const DOC_BUDGET_RATIO=1.5;
 const nonEmpty=value=>typeof value==='string'&&value.trim();
@@ -112,6 +113,8 @@ function derive(snapshot,binding,run){
   for(const id of eligible)for(const claim of readyById.get(id).exclusiveResources){const ids=readyClaims.get(claim.key)||[];ids.push(id);readyClaims.set(claim.key,ids);}
   const exclusiveConflictGroups=[...readyClaims].filter(([,ids])=>ids.length>1).map(([resource,packages])=>({resource,packages:packages.sort()})).sort((a,b)=>a.resource.localeCompare(b.resource));
   if(['working','waiting','integrating'].includes(snapshot.activity)&&free>0&&eligible.length)issues.push(issue('ready_capacity',eligible,{freeCapacity:free,exclusiveConflictGroups}));
+  // Segments ready for a conversation of their own and a free seat (Jay 2026-12-03), told on main only.
+  if(run&&!binding?.lane){const ready=require('./lanes.cjs').readySegments(run);if(ready.free>0&&ready.segments.length)issues.push(issue('segment_ready',ready.segments,{freeConversations:ready.free}));}
   const returned=p.returned.filter(item=>!item.integrated).map(item=>item.id).sort();
   if(['working','waiting'].includes(snapshot.activity)&&returned.length)issues.push(issue('returned_unintegrated',returned,{}));
   if(binding?.contractSha256){const review=planReview(snapshot,binding,run);
@@ -201,6 +204,13 @@ function inspect(run,binding,state){
       }
     }
     if(!agentSource.available)issues.push(...(state.dispatchAudit?.agentIssues||[]));
+    // v1.29.0: criteria ready to submit and deploys due, ungated or run without a check, and live tests with no slot
+    // (acceptance-audit submissionDue, segment-tests.cjs; the watcher's deploy note escalates like production_write).
+    const due=acceptance.submissionDue(run,snapshot);
+    if(due.length)issues.push(issue('submission_due',due,{criteria:due}));
+    for(const item of require('./segment-tests.cjs').auditIssues(run,binding,snapshot))issues.push(issue(item.kind,item.affected,item.detail));
+    const deployed=state.deployUncheckedEscalated;
+    if(deployed){const value=issue('deploy_unchecked',['executor'],{turnId:deployed.turnId,deploys:deployed.deploys,at:deployed.at});value.key=deployed.key;issues.push(value);}
     for(const item of acceptance.issues(run,snapshot.acceptance)){const value=issue(item.kind,item.affected,item.detail);value.key=digest({kind:item.kind,affected:item.affected,cases:item.cases,episode:item.episode});issues.push(value);}}catch(error){
     const kind=error.code==='ENOENT'?'snapshot_missing':'snapshot_invalid';
     let sha256=null;try{sha256=crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');}catch{}

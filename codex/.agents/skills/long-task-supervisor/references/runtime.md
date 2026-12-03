@@ -17,6 +17,7 @@
     {"name": "uat2 GDB-AI MCP", "check": "唯讀檢查指令，見 login_expired", "login": "失效時怎麼恢復"}
   ],
   "production": ["ops-accounting", "157.230.33.83"],
+  "deploy": {"commands": ["ssh staging-host ./deploy.sh"], "minutes": 8, "repo": "/absolute/product-repo"},
   "contract": {
     "goal": "已定案的使用者目標原文",
     "authorization": "本次監督、代答及執行授權原文",
@@ -33,6 +34,8 @@
 `loginSites` 必填：SKILL 啟動第 1 步在準備目錄預檢過的同一份清單（格式見下方 `login_expired`），init 檢查格式後寫成 `RUN/login-sites.json`；本任務不用任何登入時填 `[]`。續接舊 run 也要重新預檢並填這一欄，登入清單不隨 `inheritFrom` 帶過來。
 
 `production` 必填（使用者 2026-12-01）：環境表裡正式環境的主機別名與位址，寫法照指令裡實際用的（ssh 別名、IP、資料庫主機名），init 寫成 `RUN/production.json`，背景程式據此判斷對正式機的資料寫入。本任務沒有正式環境填 `[]`。續接舊 run 沒填時沿用舊 run 的清單。之後環境表改了用 `supervise.cjs production RUN <別名或位址>...` 整份重登。
+
+`deploy` 必填（使用者 2026-12-03 選 7A′）：照環境表寫主線部署到測試環境時下的指令 `commands`（寫指令開頭即可，例如 `["ssh staging-host ./deploy.sh"]`）、一次部署大約幾分鐘 `minutes`、部署的提交所在的 git repo 絕對路徑 `repo`；沒有部署驗證的任務寫 `null`。init 寫成 `RUN/deploy.json`。登記了部署時，區段表每個還沒通過的區段都要有短測依賴圖 `smoke`（見 acceptance「候選版與定版」第 2 點），否則 init、segments 與 deploy 都拒收。續接舊 run 沒填時沿用舊 run 的登記，舊 run 沒有就要填；v1.29.0 前開的 run 沒有這個檔，部署相關的檢查都不啟動。進行中用 `supervise.cjs deploy RUN <檔>` 整份重登，同一格式另可加 `deferred:[{"defect":"缺陷代號","reason":"為什麼可以先部署"}]`，登記監督決定延後修的擋鏈缺陷。
 
 `priorArt` 新開的 run 必填（使用者 2026-11-28，開案研究見 SKILL「開案五項與環境」；續接舊 run 沿用第一個 run 的開案研究，可省略）：`{"documented":true|false,"researchAgent":"監督派出的研究子代理代號","environment":"環境評估結論：每條驗收條文在哪一層環境驗、需要的服務、硬體、資料與套件版本","references":[{"url":"…","license":"…","maintenance":"…","fit":"…"}]}`。`documented` 寫需求文件原本有沒有這些內容（true＝這次驗證，false＝這次補做）；真的沒有可沿用的參考時 `references` 留空並寫 `notFound`。研究問了專家時，`qaRecords` 寫各專家問答紀錄的絕對路徑，程式核對它們在問答紀錄資料夾、回答不是「作答中」、路徑出現在研究子代理的紀錄裡，參考的網址出現在問答紀錄裡就算讀過。init 讀研究子代理的紀錄，沒有網路搜尋或參考網址沒出現在搜尋之後就拒絕，通過後寫成 `RUN/prior-art.json`（含搜尋紀錄與每項參考的查閱時間）。
 
@@ -51,6 +54,8 @@ node <installed-skill>/scripts/supervise.cjs decision RUN DECISION.json
 node <installed-skill>/scripts/supervise.cjs pending RUN CHANGE.json
 node <installed-skill>/scripts/supervise.cjs ask RUN
 node <installed-skill>/scripts/supervise.cjs shown RUN KEY...
+node <installed-skill>/scripts/supervise.cjs deploy RUN DEPLOY.json
+node <installed-skill>/scripts/supervise.cjs live-test RUN LIVE_TEST.json
 node <installed-skill>/scripts/supervise.cjs stop RUN "<使用者原話>"
 ```
 
@@ -64,15 +69,18 @@ node <installed-skill>/scripts/supervise.cjs stop RUN "<使用者原話>"
 
 ## 多條執行主線
 
-使用者 2026-12-02 定案（1A、2A、2B、3A、4A）：區段能同時開工時，每條線開一個執行主線對話，各自只載入分給它的區段。起因是 WebRPA 學習模式所有區段擠在同一個執行主線，上下文一直變大，約 22 小時壓縮 23 次。
+使用者 2026-12-02 定案（1A、2A、2B、3A、4A），2026-12-03 改成一個區段一個對話（1A、2A、3A）：區段能同時開工時，每個區段開一個新的執行主線對話，只載入這一段。起因是 WebRPA 學習模式所有區段擠在同一個執行主線，約 22 小時壓縮 23 次；第一版讓一條線做好幾段，線 b 做三段，約 15 小時壓縮 16 次，跟改版前一樣。
 
-- **線數**：開案追問依區段依賴推薦線數（含整合線），Jay 確認後寫在 intake 的 `lanes`，init 記成 `RUN/lanes.json`。進行中的任務要加線時，監督把線數和區段分配寫成題目問 Jay，Jay 確認後跑 `supervise.cjs lanes RUN <檔>`（`{"limit":3,"quote":"Jay 原話","at":"<ISO 時間>"}`，原話要是本回合收到的）。線數不自動減。
-- **整合線與開線**：run 目錄本身是線 `main`，它的執行主線是整合線。其他線用 `supervise.cjs lane RUN <檔>` 開，檔案 `{"id":"b","executorId":"<這條線的執行對話 id>","environment":"ENV-B"}`，綁既有對話時另加 `executorCursor` 與 `executorBaselineTurnId`。執行對話的建立與授權照上方一次性啟動，給它的 prompt 裡 RUN 寫這條線的目錄 `RUN/lanes/<id>`，派工快照、事件與送驗都在那裡。程式建立 `RUN/lanes/<id>/`，照它印出的 `next` 在本對話用 `run-watch.cjs` 啟動這條線目錄的背景監看，再用 `segments` 把區段分給這條線（區段加 `"lane":"<id>"`，沒寫的屬 main）。
-- **共用與各自**：契約、修訂、待決帳、區段表、效率預期、驗收紀錄、不合格計數和正式機清單全任務只有一份，放在 run 目錄，各線讀寫同一份。每條線的背景監看狀態、送訊紀錄、派工快照和模型路線放在自己的目錄。
+- **線數**：開案追問依區段依賴推薦最多同時開幾個執行對話（含整合線），Jay 確認後寫在 intake 的 `lanes`，init 記成 `RUN/lanes.json`。進行中的任務要加時，監督把數字和理由寫成題目問 Jay，Jay 確認後跑 `supervise.cjs lanes RUN <檔>`（`{"limit":3,"quote":"Jay 原話","at":"<ISO 時間>"}`，原話要是本回合收到的）。數字不自動減，只算還在做的對話。
+- **整合線**：run 目錄本身是線 `main`，它的執行主線是整合線，只做合併、部署、送驗，不做區段（Jay 2026-12-03 2A）。
+- **一個區段一個對話**：區段的依賴都通過、又有空位時，背景程式送 `dispatch_review` 的 `segment_ready`（affected 是可以開的區段，detail 的 `freeConversations` 是空位數）。監督照上方一次性啟動為每個區段建一個新的執行對話，prompt 只給這個區段的簡報、共同規則與契約，RUN 寫 `RUN/lanes/<區段 ID>`，派工快照、事件與送驗都在那裡。再用 `supervise.cjs lane RUN <檔>` 綁定，檔案 `{"id":"<區段 ID>","executorId":"<執行對話 id>","environment":"ENV-B"}`，綁既有對話時另加 `executorCursor` 與 `executorBaselineTurnId`。id 必須是區段表裡還沒有對話的區段，程式會在區段表記下 `lane`，不用另跑 segments。照它印出的 `next` 在本對話用 `run-watch.cjs` 啟動這個目錄的背景監看。
+- **區段通過**：這個區段的條文在任務的驗收進度（整合線派工快照）全部 PASS 或 EXCLUDED 時，背景程式停掉這個對話的背景監看，空出位置。對話不封存，任務完成前都留著供監督翻閱（Jay 2026-12-03）。已通過區段的條文之後又被判不合格時，判定照樣送回這個對話，程式解除它的停止，監督對它的目錄重跑 `run-watch.cjs`。
+- **共用與各自**：契約、修訂、待決帳、區段表、效率預期、驗收紀錄、不合格計數、正式機清單、部署登記、短測與部署前檢查紀錄和即時測試約定全任務只有一份，放在 run 目錄，各線讀寫同一份。每條線的背景監看狀態、送訊紀錄、派工快照和模型路線放在自己的目錄。
 - **部署與送驗**：契約環境表有給這條線專用測試環境的 ENV- 條文時，開線寫在 `environment`，這條線自己部署、送驗。沒有的，區段證據齊了送 `lane_ready`（帶區段、分支、commit）。背景程式把它轉給整合線，由整合線合併、部署、跑該輪測試、送驗，不叫醒監督。沒有自己環境的線送 submission 時，背景程式提醒它改送 lane_ready。監督對整合線送驗的判定裡，逐包裁決 failed 的條文屬於其他線的區段時，背景程式把判定也送給那條線。轉交記在 `RUN/lane-handoffs.jsonl`。
 - **停止與暫停**：在 run 目錄跑 stop、pause、resume 會作用到每條線；在某條線的目錄跑 stop 只停那條線。整個任務通過時，其他線一起停。
 - **查看**：`status RUN` 列出每條線；要看某條線的背景監看，對那條線的目錄跑 status。儀表板列出各線與區段所屬的線。
 - **續接舊 run**：新 run 從單線開始，要多線照上面加線。
+- **v1.29.0 前開的線**：一條線分到好幾段的，照舊做完、不會因區段通過被停。整合線已經開工的區段，區段表寫 `"lane":"main"` 由整合線做完；還沒開工、也沒寫 lane 的區段改開新對話。
 
 ## 執行對話的事件
 
@@ -87,7 +95,7 @@ LONG_TASK_EVENT {"kind":"blocked"}
 LONG_TASK_EVENT {"kind":"submission","revision":"sha256:<候選清單檔的 SHA-256>","manifest":"<候選清單檔絕對路徑>","segment":"S2","criteria":["A3","A4"]}
 ```
 
-寫明下一步的 `progress` 只讓背景程式依 `nextAction` 立即發一則簡短續接訊息，不喚醒監督模型；附 `waitMinutes` 或 `waitFor` 也一樣立即續接，續接訊息另提醒主線真要等時改用 `waiting`（使用者 2026-11-08：「主線寫明下一步就直接續做，其他所有停下一律立刻交監督」；WEB 當天兩次 `progress + waitMinutes 10` 讓兩個對話同時停 8～9 分鐘）。相同下一步連報兩次則轉成停滯事件交監督。剩下的工作全部都要等背景結果時才用 `waiting`：`waitMinutes` 必須是 1～120 分鐘，表示原本的查核時間，不是最早可續接時間；事件附 `completion`，除了下段三種停頓都立刻交監督審查。依[執行層完成通知與定期補漏](execution-wake.md)登記工作包資源或 `waitFor`；檔案通知與定期讀狀態共用去重及收件，有結果就直接續接綁定執行主線，監督審查期間也一樣。可觀察的工作仍在跑時不單因到期叫 AI；沒有完成來源的等待，監督裁決後到期由執行主線核對現況並補來源。一般失敗先由執行主線處理，需要裁決、授權、獨立驗收或無法恢復才升級監督。等待不是 PASS，也不會關閉監督自己的進度時鐘。文字若包含權限審查、使用者核准、push、merge、發布等真正阻塞，即使標成 `waiting` 也改送監督。普通進度應在回合中通報；回合結束仍有工作才使用事件標記。執行回合結束卻沒有標記時依下段直接續接，標記格式有誤時作為異常事件送來，避免無聲停止。事件標記那一行本身是完整 JSON 即可，標記後面另起一行的文字會被忽略。新事件先持久保存完整原文，喚醒只傳事件識別、雜湊及 `supervise.cjs context RUN EVENT_ID`；不附整段處理規則或歷史。context 只接受目前待決事件，一次提供 brief 與授權來源；送驗才載完整有效契約。舊版未確認送達的 prompt 保留原文對帳，不在升級時改寫或重送。
+寫明下一步的 `progress` 只讓背景程式依 `nextAction` 立即發一則簡短續接訊息，不喚醒監督模型；附 `waitMinutes` 或 `waitFor` 也一樣立即續接，續接訊息另提醒主線真要等時改用 `waiting`（使用者 2026-11-08：「主線寫明下一步就直接續做，其他所有停下一律立刻交監督」；WEB 當天兩次 `progress + waitMinutes 10` 讓兩個對話同時停 8～9 分鐘）。相同下一步連報兩次則轉成停滯事件交監督。剩下的工作全部都要等背景結果時才用 `waiting`：`waitMinutes` 必須是 1～120 分鐘，表示原本的查核時間，不是最早可續接時間；事件附 `completion`，除了下段三種停頓都立刻交監督審查。依[執行層完成通知與定期補漏](execution-wake.md)登記工作包資源或 `waitFor`；檔案通知與定期讀狀態共用去重及收件，有結果就直接續接綁定執行主線，監督審查期間也一樣。可觀察的工作仍在跑時不單因到期叫 AI；沒有完成來源的等待，監督裁決後到期由執行主線核對現況並補來源。一般失敗先由執行主線處理，需要裁決、授權、獨立驗收或無法恢復才升級監督。等待不是 PASS，也不會關閉監督自己的進度時鐘。文字若包含權限審查、使用者核准、push、merge、發布等真正阻塞，即使標成 `waiting` 也改送監督。普通進度應在回合中通報；回合結束仍有工作才使用事件標記。執行回合結束卻沒有標記時依下段直接續接，標記格式有誤時作為異常事件送來，避免無聲停止。格式有誤時事件種類改成 `protocol_error`，帶 `protocolReason` 寫明哪個欄位、規定是什麼、這次寫了什麼（例如等待超過 120 分鐘），監督照原因請執行端改正。事件標記那一行本身是完整 JSON 即可，標記後面另起一行的文字會被忽略。新事件先持久保存完整原文，喚醒只傳事件識別、雜湊及 `supervise.cjs context RUN EVENT_ID`；不附整段處理規則或歷史。context 只接受目前待決事件，一次提供 brief 與授權來源；送驗才載完整有效契約。舊版未確認送達的 prompt 保留原文對帳，不在升級時改寫或重送。
 
 **背景程式直接續接的三種停頓**（使用者 2026-11-25 選甲；工區 D、E、清票、WebRPA v015 與續接五個 run 共 291 次：等的來源已完成 78 次、沒有可觀察來源 103 次、回合結束沒送事件 110 次，執行端等監督回覆合計約 596 分鐘）：`waiting` 的 `completion.running` 是空的而 `finished` 有東西（等的都已完成）、`running` 與 `finished` 都是空的（沒有可觀察來源），或回合結束沒有事件標記（`unmarked_final`），背景程式不叫監督，直接用固定訊息續接執行主線。已完成的列出來源，請它讀結果續做，這些來源同時記收件、之後不重送；沒有來源的請它用 resource-ledger 啟動背景程序並登記、結果檔寫進 `waitFor` 再送 `waiting`；沒送事件的請它照最後寫的下一步續做。每次寫一行進 `RUN/auto-continue.jsonl`（時間、事件、種類、送給誰）。同一種情況連續第 2 次（中間沒有其他事件）改交監督，事件帶 `autoContinueRepeat`。暫停中不自動續接；等待文字含權限審查、使用者核准等阻塞時照上段改送監督。Claude Code 的背景程式不能直接傳訊給執行對話，這三種停頓仍交監督。
 
@@ -152,6 +160,8 @@ LONG_TASK_EVENT {"kind":"submission","revision":"sha256:<候選清單檔的 SHA-
 ## 派工檢查事件
 
 啟用、快照格式與判斷見[派工狀態協定](dispatch.md)。`dispatch_review` 是背景程式產生的監督事件，不是執行者要貼的最終回覆事件。監督核對快照和真實來源後，照原流程寫具體 reply 決策；不要自行傳訊。resident watcher 在真正送出前重查，目前已解決的事件會記為 obsolete，不送舊指示；同一事件中仍有未處理問題則重新形成事件。有空席未派、未登記子代理與工作包檔不符三類線索先由程式複查 3 分鐘才形成事件（見 dispatch.md「監督處理」）。外部 `dispatch-preflight` 僅供唯讀查核，不改 daemon state。新 run 預設啟用；既有 run 使用 `attach-dispatch`，不改驗收契約，也不因掛載而清 STOP 或重新啟動。
+
+**先傳主線的種類**（使用者 2026-12-03 選 3A、7A′；WebRPA 三條線 173 次派工檢查喚醒裡 110 次監督只記錄，`dependency_ready_review` 69 次有 39 次）：`dependency_ready_review`、`returned_unintegrated`、`snapshot_missing`、`snapshot_mismatch`（Claude Code 為 `wp_mismatch`）、`snapshot_invalid`、`planning_review`、`ready_capacity`、`submission_due`、`deploy_due`、`smoke_ungated` 第一次出現時不叫醒監督，背景程式傳一則 `LONG_TASK_DISPATCH_CHECK` 固定訊息給主線，寫明要怎麼修（表在 `dispatch-route.cjs`）。同一個問題（種類加受影響項目）在主線之後完成一個回合時還在，或處理掉又出現，才叫醒監督，叫醒後重新計算；表外的種類照舊直接叫醒監督。Codex 的背景程式直接傳訊給主線。Claude Code 的背景程式不能直接傳訊，主線忙著時把訊息排進主線通知檔，由 PreToolUse 掛勾在主線下一次 Bash 或編輯工具呼叫時附上；主線閒著時直接叫醒監督。
 
 ## 主動進度查核
 
@@ -225,7 +235,8 @@ App 持有的 `run-watch.cjs` 遇 needs_reconcile 且有 saved inflight 時，�
 
 以下都由背景程式不呼叫模型地查核，有問題才產生 `progress_review`；處理方式見 event-review。
 
-- `instruction_overdue`：監督送出 reply／reject 後開始計時，期限是 decision 的 `instruction.deadlineMinutes`，沒填則 30 分鐘，扣掉電腦睡眠。期限內只要有執行端的真正事件，或派工快照的 `updatedAt` 晚於送出時間，就算有動靜。逾時發第一次（`misses=1`），再過一個期限發第二次（`misses=2`），之後不再追這則。只差使用者核准期間不發逾時通知，但有動靜照樣結案，核准等待解除後不會把已完成的指示誤報為逾時。
+- `instruction_overdue`：監督送出 reply／reject 後開始計時，期限是 decision 的 `instruction.deadlineMinutes`，沒填則 30 分鐘，扣掉電腦睡眠。instruction 有 `done`（格式見 formats）時，done 列的動作要在送出之後全部做到才結案；沒有 done 時，期限內只要有執行端的真正事件，或派工快照的 `updatedAt` 晚於送出時間，就算有動靜。逾時發第一次（`misses=1`），再過一個期限發第二次（`misses=2`），之後不再追這則。只差使用者核准期間不發逾時通知，但有動靜照樣結案，核准等待解除後不會把已完成的指示誤報為逾時。
+- 即時測試通知：區段表 `liveTests` 約好的時段（`supervise.cjs live-test RUN <檔>` 登記，檔案 `{"segment":"S1","id":"B7-login","at":"<含時區的 ISO 時間>","quote":"Jay 約時段的原話"}`），開始前 15 分鐘由整合線的背景程式通知 Jay，同一個約定只送一次，紀錄在 `RUN/live-test-notices.jsonl`。Codex 送 Veda 背景執行序，Claude Code 用小秘書推播，都和停住通知走同一個通道。
 - `permission_review`／`permission_changed`：從執行對話紀錄的 `turn_context` 與 `thread_settings_applied` 讀權限模式，從工具輸出掃描帶理由或拒絕通知的候選紀錄，文字本身可能只是引用，必須由監督查原始工具回應及上下文才可判定實際拒絕。僅有模式不產生 `permission_review`，候選紀錄依工具呼叫去重並保留原文來源；同一工作的新呼叫可能另觸發查證，但同一已列待決無新事實時不重問使用者。設定變更不證明平台已允許操作，依[授權承接](authorization.md#平台自動審查擋下操作時)核對。開工時讀 `brief.executorPermission`，`fullAccess` 為 false 時依 SKILL「開工三件事」請使用者切換一次。
 - `automation_found`：啟動時及每 30 分鐘讀 `CODEX_HOME/automations/*/automation.toml`，找出 ACTIVE 且 `target_thread_id` 或 prompt 指向監督／執行對話的排程；同一排程同一版本只通知一次。
 - `login_expired`：`RUN/login-sites.json`（init 依 `loginSites` 寫入）列出本任務會用到的每個登入，格式 `{"sites":[…]}`，每筆是下列其一。網站：`{"name":"網站名","url":"https://…","loggedOutPattern":"登出時網址或標題會出現的正規式"}`，用 chrome-relay 在使用者已登入的 Chrome 另開背景分頁，讀落點網址與標題後只關閉該分頁。非瀏覽器的登入或權限（CLI／API token、ssh、MCP 授權、測試身分、chrome-relay 連線等）：`{"name":"名稱","check":"唯讀檢查指令"}`，在系統暫存目錄以 `/bin/sh -c` 執行，60 秒逾時，輸出一律丟棄、不寫進 run 目錄；結束碼 0＝有效、1＝已失效，其他（126／127 找不到指令、當掉、名稱打錯被攔下）或逾時＝檢查本身出錯（`error`），不當成登出。指令只有在確定是認證失效時才 exit 1；連不到主機、網路逾時、服務沒回應等回其他非 0 碼（判 `error`），否則會把連線問題誤報成要使用者重登（2026-10-15 GDB 的 ssh 檢查以結束碼 255 一律判失效，直連主機被擋、網路逾時也是 255，被誤判 `logged_out`）。指令只讀狀態：不呼叫模型、不開登入視窗、不寫資料，也不把 token 寫在指令裡；用不會被管線吃掉錯誤的寫法，例如 `out=$(CLAUDE_CONFIG_DIR=$HOME/.gateway-uat-clients/uat2 claude mcp get gateway) || exit 3; case "$out" in *Connected*) exit 0;; *) exit 1;; esac`（2026-10-13 GDB 的 uat2／uat3 以 `claude mcp get` 判斷已驗證）；ssh 以輸出分辨，例如 `out=$(ssh -o BatchMode=yes -o ConnectTimeout=10 user@host true 2>&1) && exit 0; case "$out" in *"Permission denied"*) exit 1;; *) exit 3;; esac`（只有金鑰或帳號被拒才判失效，連不到主機、逾時等其他非 0 回 3）。Codex MCP 的 OAuth 是否仍有效目前沒有唯讀檢查指令（`codex mcp list` 只顯示 `Auth: OAuth`，代表權杖存在、不代表有效），是已知缺口，不寫成 check、也不宣稱有在看。兩種都可加 `login`（失效時怎麼恢復，給執行端或使用者看）。開工預檢與清單有變動後跑 `node <installed-skill>/scripts/login-check.cjs DIR`（init 前 DIR 是準備目錄，之後是 RUN）：不受每小時限制、立刻全部實測，印出 `needsAction`；目錄或清單不存在、格式不對時印原因並以 2 結束。它逐筆依序檢查（網站每筆最久約 2.5 分鐘，指令每筆最多 60 秒），登入多時加長指令逾時或放背景跑。背景程式每小時再全部實測一次，結果寫入 `RUN/login-status.json`；同一個登入每進入一種失效狀態（`logged_out` 或 `error`）通知一次，狀態換了再通知，恢復有效後重新計算。執行端以 `question` 交來新的登入時，監督補進這個檔並跑一次 `login-check.cjs RUN`。檢查只偵測、通知，不會自動續期登入。平台自己帳號的錯誤（例如執行對話回合的 401 OAuth 過期）屬 `platform_error`，不列在這裡。

@@ -348,13 +348,16 @@ test('a missing snapshot waits until the executor has seen the run path, then is
     await until(()=>fs.existsSync(path.join(quiet.run,'clock.jsonl')));
     await new Promise(resolve=>setTimeout(resolve,300));
     assert.equal(pending(quiet),null,'the binding message may still be queued');
+    assert.equal(sends(quiet).some(text=>text.includes('LONG_TASK_DISPATCH_CHECK')),false,'nor is the mainline told yet');
   }finally{await quiet.stop();}
+  // The mainline writes the snapshot itself, so it is told first in the fixed message (dispatch-route.cjs, v1.29.0);
+  // the supervisor hears of it only if the snapshot is still missing after the mainline's next turn.
   const f=fixture({dispatchAudit:true});
   save(f.mock,{supervisorId:'supervisor-qa',executorId:'executor-qa',noTurn:true,final:'Bound to '+f.run+'; writing the first snapshot'});
   f.start();
   try{
-    await until(()=>pending(f)?.kind==='dispatch_review');
-    assert.equal(pending(f).issues[0].kind,'snapshot_missing');
+    await until(()=>sends(f).some(text=>text.includes('LONG_TASK_DISPATCH_CHECK')&&text.includes('派工快照不存在')));
+    assert.equal(pending(f),null);
   }finally{await f.stop();}
 });
 

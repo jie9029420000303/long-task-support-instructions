@@ -101,7 +101,7 @@ test('codex: init writes the confirmed tree, and an unconfirmed one leaves no ru
   const f=fixture(t),run=path.join(f.root,'run'),input=path.join(f.root,'input.json');
   const contract={goal:'客戶交易查詢',authorization:'isolated QA',
     criteria:[{id:'A1',requirement:'查得到',source:'需求文件.md:3',verify:'查一位客戶'}],sources:[{path:f.source,sha256:sha(f.source)}]};
-  const value={loginSites:[],projectRoot:f.root,allowedRoots:[f.root],supervisorId:'supervisor-thread',executorId:'executor-thread',contract,production:[]};
+  const value={loginSites:[],deploy:null,projectRoot:f.root,allowedRoots:[f.root],supervisorId:'supervisor-thread',executorId:'executor-thread',contract,production:[]};
   const env={...process.env,CODEX_THREAD_ID:'supervisor-thread',CODEX_TURN_ID:'supervisor-turn',LONG_TASK_QA_ROOT:f.env.LONG_TASK_QA_ROOT};
   const script=path.join(CODEX,'supervise.cjs');
   const unconfirmed=f.tree();delete unconfirmed.confirmed;

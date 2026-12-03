@@ -28,6 +28,8 @@ function fixture(t,platform){
   save(path.join(run,'binding.json'),{platform:platform==='codex'?'codex':'claude-code',executorId:EXECUTOR[platform],supervisorId:'sup',
     ...(platform==='claude'?{executorDesktopId:'local_main'}:{}),allowedRoots:[root]});
   save(path.join(run,'daemon-state.json'),{phase:'watching'});
+  // One segment per lane (v1.29.0): lanes b and c are the conversations of segments b and c; segment a stays with main.
+  save(path.join(run,'segments.json'),{schemaVersion:1,segments:[{id:'a',criteria:['A1'],dependsOn:[],lane:'main'},{id:'b',criteria:['B1'],dependsOn:[]},{id:'c',criteria:['ENV-B'],dependsOn:[]}]});
   return {root,run};
 }
 const executorOf=platform=>({executorId:LANE_EXECUTOR[platform],binding:()=>platform==='claude'?{executorDesktopId:'local_b'}:{},state:{phase:'starting'}});
@@ -57,7 +59,8 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     assert.throws(()=>lanes.confirm(run,{limit:1,...quote}),/不能低於/);
     lanes.confirm(run,{limit:3,...quote});
     assert.throws(()=>lanes.add(run,{id:'c'},criteria,executorOf(platform)),/自己的執行對話/,'the same executor cannot be two lanes');
-    assert.throws(()=>lanes.add(run,{id:'main'},criteria,{...executorOf(platform),executorId:'other'}),/線代號要唯一/);
+    assert.throws(()=>lanes.add(run,{id:'main'},criteria,{...executorOf(platform),executorId:'other'}),/區段 ID/);
+    assert.throws(()=>lanes.add(run,{id:'z'},criteria,{...executorOf(platform),executorId:'other'}),/區段 ID/,'a lane is a segment of the table');
     assert.throws(()=>lanes.add(run,{id:'c',environment:'ENV-X'},criteria,{...executorOf(platform),executorId:'other'}),/ENV-/);
   });
 
@@ -118,8 +121,10 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     const {run}=fixture(t,platform);
     lanes.confirm(run,{limit:2,...quote});
     const lane=lanes.add(run,{id:'b'},criteria,executorOf(platform));
+    assert.equal(segments.read(run).find(item=>item.id==='b').lane,'b','opening the conversation names it in the segment table');
+    assert.throws(()=>lanes.add(run,{id:'b'},criteria,{...executorOf(platform),executorId:'other'}),/區段 ID/,'one conversation per segment');
     assert.throws(()=>segments.write(run,{segments:[{id:'S1',criteria:['A1']},{id:'S2',criteria:['B1','ENV-B'],lane:'z'}]},criteria),/不存在的線/);
-    segments.write(lane.run,{segments:[{id:'S1',criteria:['A1']},{id:'S2',criteria:['B1','ENV-B'],lane:'b'}]},criteria);
+    segments.write(lane.run,{segments:[{id:'a',criteria:['A1'],lane:'main'},{id:'b',criteria:['B1','ENV-B'],lane:'b'}]},criteria);
     assert.ok(fs.existsSync(path.join(run,'segments.json'))&&!fs.existsSync(path.join(lane.run,'segments.json')));
     const binding=json(path.join(run,'binding.json'));
     const back=lanes.reworkTargets(run,binding,{packageRulings:[{id:'P1',accepted:[],failed:['A1','B1'],remaining:[]}]});

@@ -18,6 +18,8 @@ const questions = require('./pending-decisions.cjs');
 const rework = require('./rework.cjs');
 const notify = require('./notify.cjs');
 const stall = require('./stall.cjs');
+const segmentTests = require('./segment-tests.cjs');
+const dispatchRoute = require('./dispatch-route.cjs');
 const stateArchive = require('./state-archive.cjs');
 const subagentArchive = require('./subagent-archive.cjs');
 const { inspect:inspectDispatch, eventFor:dispatchEvent, markAnnounced, releaseAnnounced, stillCurrent, hold:holdDispatch } = require('./dispatch-audit.cjs');
@@ -476,14 +478,17 @@ function extractEvent(turn, message) {
     // (2026-10-11 GDB: a valid progress event was rejected as malformed for text following it).
     const rest = text.slice(markerAt + marker.length);
     try { item = JSON.parse(rest.trim()); }
-    catch { try { item = JSON.parse(rest.split('\n')[0].trim()); } catch { item = {kind:'protocol_error'}; } }
+    catch { try { item = JSON.parse(rest.split('\n')[0].trim()); } catch { item = protocolError('LONG_TASK_EVENT','是同一行可解析的 JSON',rest.split('\n')[0].trim()); } }
   } else item = {kind:'unmarked_final'};
-  if (!item || !['submission','question','blocked','progress','waiting','unmarked_final','lane_ready'].includes(item.kind)) item = {kind:'protocol_error'};
+  const kinds = ['submission','question','blocked','progress','waiting','unmarked_final','lane_ready'];
+  if (item?.kind !== 'protocol_error' && !kinds.includes(item?.kind)) item = protocolError('kind','是 '+kinds.filter(kind => kind !== 'unmarked_final').join('、')+' 其中之一',item?.kind);
   // A lane hands a finished segment to the integrating lane by its branch and commit (Jay 2026-12-02 2B).
-  if (item.kind === 'lane_ready' && !['segment','branch','commit'].every(key => typeof item[key] === 'string' && item[key].trim())) item = {kind:'protocol_error'};
-  if (item.kind === 'submission' && (!/^sha256:[a-f0-9]{64}$/.test(item.revision) || typeof item.manifest !== 'string')) item = {kind:'protocol_error'};
-  if (['progress','waiting'].includes(item.kind) && !(typeof item.nextAction === 'string' && item.nextAction.trim())) item = {kind:'protocol_error'};
+  if (item.kind === 'lane_ready' && !['segment','branch','commit'].every(key => typeof item[key] === 'string' && item[key].trim())) item = protocolError('segment、branch、commit','三項都要有內容',{segment:item.segment,branch:item.branch,commit:item.commit});
+  if (item.kind === 'submission' && !/^sha256:[a-f0-9]{64}$/.test(item.revision)) item = protocolError('revision','是 sha256: 加 64 位小寫十六進位',item.revision);
+  if (item.kind === 'submission' && typeof item.manifest !== 'string') item = protocolError('manifest','是清單檔路徑',item.manifest);
+  if (['progress','waiting'].includes(item.kind) && !(typeof item.nextAction === 'string' && item.nextAction.trim())) item = protocolError('nextAction','寫明下一步',item.nextAction);
   return {id:turn.id,kind:item.kind,revision:item.revision || null,manifest:item.manifest || null,nextAction:item.nextAction || null,
+    ...(item.protocolReason?{protocolReason:item.protocolReason}:{}),
     // A submission of one segment names it and its criteria (Jay 2026-11-25), as candidate.cjs prints them.
     ...(item.kind==='submission'&&typeof item.segment==='string'?{segment:item.segment,criteria:Array.isArray(item.criteria)?item.criteria:[]}:{}),
     // A question says whether it asks for a technical choice and carries the experts' records (rework.cjs questionGate).
@@ -491,6 +496,12 @@ function extractEvent(turn, message) {
     ...(item.kind==='lane_ready'?{segment:item.segment.trim(),branch:item.branch.trim(),commit:item.commit.trim()}:{}),
     waitMinutes:Number.isFinite(item.waitMinutes)?item.waitMinutes:null,
     ...(Array.isArray(item.waitFor)?{waitFor:item.waitFor}:{}),text,at:now()};
+}
+// Every check that turns an event into protocol_error records which field broke which rule and what was written
+// (v1.29.0), so the supervisor sees the reason without rereading the executor's whole reply.
+function protocolError(field,rule,value){
+  const written=value===undefined?'（沒寫）':String(JSON.stringify(value)).slice(0,200);
+  return {kind:'protocol_error',protocolReason:field+'：規定'+rule+'，這次寫 '+written};
 }
 // Waiting on the supervisor's own ruling is a question for the supervisor, whatever kind the executor marked it
 // (2026-10-12 05:59 GDB: K1 sent as progress + waitMinutes 60 "Waiting for the supervisor's K1 ruling").
@@ -711,6 +722,7 @@ async function pendingDecision() {
     if(state.selfWorkEscalated&&event.dispatchIssueKeys?.includes(state.selfWorkEscalated.key))delete state.selfWorkEscalated;
     if(state.subagentBuildEscalated&&event.dispatchIssueKeys?.includes(state.subagentBuildEscalated.key))delete state.subagentBuildEscalated;
     if(state.productionWriteEscalated&&event.dispatchIssueKeys?.includes(state.productionWriteEscalated.key))delete state.productionWriteEscalated;
+    if(state.deployUncheckedEscalated&&event.dispatchIssueKeys?.includes(state.deployUncheckedEscalated.key))delete state.deployUncheckedEscalated;
   }
   if(event.kind==='progress_review'){
     const fresh=await waitExecutor();
@@ -784,14 +796,16 @@ async function pendingDecision() {
   }
   await sendAndRead(binding.executorId,decision.reply,'answer-' + event.id);
   // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
-  for (const lane of require('./lanes.cjs').reworkTargets(run,binding,decision))
+  for (const lane of require('./lanes.cjs').reworkTargets(run,binding,decision)){
+    require('./lanes.cjs').reopen(lane.run);
     await sendAndRead(lane.executorId,'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。'+
       '照判定修正，證據齊了再送 lane_ready。判定全文：\n'+decision.reply,'lane-rework-'+lane.id+'-'+event.id);
+  }
   ruled(event);
   // Every instruction is tracked against a deadline; the clock wakes the supervisor if nothing acts on it.
   const given = decision.instruction;
   state.instruction = {eventId:event.id,what:given?.what || decision.reply.replace(/\s+/g,' ').slice(0,200),doneWhen:given?.doneWhen || null,
-    sentAt:Date.now(),deadlineMs:(given?.deadlineMinutes || 30)*60000,misses:0};
+    sentAt:Date.now(),deadlineMs:(given?.deadlineMinutes || 30)*60000,misses:0,...(given?.done?{done:given.done}:{})};
   state.coveredOverdue=require('./review-followup.cjs').coverage(clock.snapshotOf(run,binding),event,given?.coveredOverdue,state.instruction.sentAt+state.instruction.deadlineMs);
   if(event.kind==='progress_review'){state.lastProgressReviewAt=Date.now();state.failedCommands={};}
   (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256};
@@ -944,6 +958,28 @@ async function productionWriteNotice(){
         commands:again.slice(0,5).map(item=>({at:item.at,command:pace.productionWrite(item.commands,hosts,item.files).command})),at:now()};
       checkpoint();return;
     }
+  }
+}
+// A deploy with no passing deploy-check of this conversation in the hour before (segment-tests.cjs, Jay 2026-12-03 7A'):
+// the first in a turn gets a note to the mainline; another in that same turn after the note wakes the supervisor through
+// a dispatch review, as production writes do. Deploys from before this watcher first looked are not reported.
+async function deployNotice(){
+  if(isPaused()||state.inflight||!state.deploys?.length)return;
+  const since=state.deploysSince??=Date.now(),hits=segmentTests.uncheckedDeploys(run,state.deploys.filter(item=>Date.parse(item.at)>=since));
+  if(!hits.length)return;
+  const last=hits.at(-1),record=state.deployNotice;
+  if(!record||record.turnId!==last.turnId){
+    state.deployNotice={turnId:last.turnId,noticeAt:Date.now()};checkpoint();
+    await sendAndRead(binding.executorId,'LONG_TASK_DEPLOY_GATE：背景程式看到主線部署（'+last.command+'），之前一小時內沒有通過的 segment-tests.cjs deploy-check。\n'+
+      '每次部署前先跑 deploy-check：上一版的短測要已登記、契約測試要過、擋鏈缺陷的修正要在這次的提交裡。這一則不叫醒監督；同一回合再部署一次，背景程式會請監督處理。',
+      'deploy-gate-'+fallback.hashId(binding.executorId+'/'+last.turnId+'/'+last.at).slice(0,16));
+    return;
+  }
+  const again=hits.filter(item=>item.turnId===record.turnId&&Date.parse(item.at)>record.noticeAt);
+  if(again.length&&!record.escalated){
+    record.escalated=true;
+    state.deployUncheckedEscalated={key:'deploy-unchecked-'+fallback.hashId(binding.executorId+'/'+record.turnId),turnId:record.turnId,deploys:again.slice(0,5),at:now()};
+    checkpoint();
   }
 }
 // The whole task stalled on Jay (stall.cjs): Veda's background thread hears it once, with every open question.
@@ -1340,6 +1376,9 @@ async function watch() {
   state.phase = state.pending ? 'awaiting_decision' : 'watching';
   checkpoint();
   while (!fs.existsSync(path.join(run,'STOP'))) {
+    // A segment's conversation ends when the segment has passed (lanes.finish); the conversation itself stays.
+    if (binding.lane && require('./lanes.cjs').finish(run)) continue;
+    state.deployCommands = segmentTests.deployCommands(run);
     await settleQueued();
     await handleRateLimits();
     if (await handleAmendRequest()) continue;
@@ -1349,7 +1388,11 @@ async function watch() {
     await selfWorkNotice();
     await subagentBuildNotice();
     await productionWriteNotice();
+    await deployNotice();
     await stallNotice();
+    // Jay hears of a live test 15 minutes before its slot, from the integrating lane only (segment-tests.cjs).
+    if (!binding.lane && !isPaused() && await segmentTests.liveTestNotices(run,state,{title:state.threadTitles?.supervisor,supervisorId:binding.supervisorId,platform:'codex',
+      sendToThread:(threadId,prompt)=>rpc('send_message_to_thread',{threadId,prompt})})) checkpoint();
     await archiveIdleSubagents();
     if(stateArchive.due(state)&&stateArchive.trim(run,state))checkpoint();
     // The supervisor saw an outage warning: one short note once reads work again, so it does not act on a stale alarm.
@@ -1432,6 +1475,18 @@ async function watch() {
     }
     // Unfilled seats, an unlisted agent and a package-file mismatch are re-checked for 3 minutes before they wake the model.
     audit.newIssues=holdDispatch(state,audit.newIssues);
+    // Kinds the mainline fixes itself go to it first (dispatch-route.cjs); the same problem after its next turn, or back
+    // after it cleared, wakes the supervisor.
+    if(!paused&&!state.inflight){
+      const routed=dispatchRoute.split(state.dispatchRoute||={},audit.newIssues,audit.issues,state.executorTurnEndedAt);
+      audit.newIssues=routed.wake;
+      if(routed.tell.length){
+        checkpoint();
+        await sendAndRead(binding.executorId,dispatchRoute.message(routed.tell),'dispatch-route-'+fallback.hashId(routed.tell.map(item=>item.key).join(',')).slice(0,16));
+        fs.appendFileSync(path.join(run,'auto-continue.jsonl'),JSON.stringify({at:now(),kind:'dispatch_route',sentTo:'executor',issues:routed.tell.map(item=>({kind:item.kind,affected:item.affected}))})+'\n');
+        continue;
+      }
+    }
     const auditEvent=paused?null:dispatchEvent(audit);checkpoint();
     if(auditEvent){markAnnounced(state,auditEvent);state.pendingSupervisorInputMarker=state.lastSupervisorInputMarker||null;state.pending=auditEvent;state.phase='awaiting_decision';checkpoint();continue;}
     const response = await waitExecutor();
@@ -1464,6 +1519,8 @@ async function watch() {
     }
     if (turn?.status === 'completed' && !state.seen.includes(turn.id) && !(state.eventQueue || []).some(item => item.id === turn.id)) {
       turnEndReads=0;
+      // When the mainline last finished a turn: a routed dispatch problem still there after it wakes the supervisor.
+      state.executorTurnEndedAt=Date.now();
       await queueSkipped(turn.id);
       state.lastRealEventAt=Date.now();
       if(state.progressWait)state.progressWait=null;
@@ -1471,7 +1528,7 @@ async function watch() {
       if(['waiting','progress'].includes(event.kind)&&asksSupervisor(event.text))event.kind='question';
       if(event.kind==='waiting'){
         if(waitingHasBlocker(event.text))event.kind='blocked';
-        else if(!(event.waitMinutes>=1&&event.waitMinutes<=120))event.kind='protocol_error';
+        else if(!(event.waitMinutes>=1&&event.waitMinutes<=120))Object.assign(event,protocolError('waitMinutes','是 1～120 分鐘',event.waitMinutes));
         else{
           // Every declared wait goes to the supervisor at once (Jay 2026-11-08): the executor's own claim no longer keeps
           // both chats idle. Its sources stay registered, so after the ruling a result still goes straight to the executor.
