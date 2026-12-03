@@ -25,6 +25,7 @@ for(const [platform,dir] of [['codex','codex/.agents'],['claude-code','claude-co
     save(path.join(run,'contract.json'),{goal:'g',criteria:criteria.map(id=>({id}))});
     save(path.join(run,'binding.json'),{platform,executorId:'exec-main',supervisorId:'sup',allowedRoots:[root]});
     save(path.join(run,'daemon-state.json'),{phase:'watching'});
+    save(path.join(run,'deploy.json'),{deploy:null,at:new Date().toISOString()});
     save(path.join(run,'segments.json'),{schemaVersion:1,segments:[{id:'S1',criteria:['A1'],dependsOn:[],lane:'main'},{id:'S2',criteria:['B1'],dependsOn:['S1']},
       {id:'S3',criteria:['C1'],dependsOn:['S1']},{id:'S4',criteria:['D1'],dependsOn:['S2']}]});
     lanes.confirm(run,{limit:2,quote:'同時兩個',at:'2026-12-03T10:00:00+08:00'});

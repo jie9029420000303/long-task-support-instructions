@@ -41,6 +41,7 @@ function isolated(t,scripts){
   write(path.join(run,'binding.json'),{platform:'codex',projectRoot:root,allowedRoots:[root],executorId:'executor',supervisorId:'supervisor',
     contractSha256:sha(path.join(run,'contract.json')),callerTurnId:'test-turn',dispatchAudit:{enabled:true}});
   write(path.join(run,'daemon-state.json'),{phase:'watching',pending:null,inflight:null,seen:[],messages:[]});
+  write(path.join(run,'deploy.json'),{deploy:null,at:new Date().toISOString()});
   const env={...process.env,CODEX_HOME:root,LONG_TASK_REGISTER:'0'};delete env.CODEX_THREAD_ID;delete env.CLAUDE_SESSION_ID;
   const call=(script,...args)=>spawnSync(process.execPath,[path.join(scripts,script),...args],{encoding:'utf8',timeout:10000,env});
   const base=path.join(root,'base.json');write(base,{capacity:{verified:2,evidence:['isolated fixture']}});
@@ -109,6 +110,7 @@ test('the Codex watcher hands the supervisor the segment and its criteria with a
   write(path.join(run,'contract.json'),{goal:'Read originals',authorization:'Isolated QA',criteria:[{id:'E1',requirement:'Read',source:'source.txt:1',verify:'Replay'},{id:'E2',requirement:'Read',source:'source.txt:1',verify:'Replay'}],sources:[{path:source,sha256:sha(source)}]});
   write(path.join(run,'binding.json'),{platform:'codex',projectRoot:root,allowedRoots:[root,run],supervisorId:'supervisor-qa',executorId:'executor-qa',callerTurnId:'supervisor-turn',contractSha256:sha(path.join(run,'contract.json')),createdAt:new Date().toISOString()});
   write(path.join(run,'daemon-state.json'),{phase:'starting',cursor:null,seen:[],messages:[],pending:null,inflight:null,reads:0,starts:0});
+  write(path.join(run,'deploy.json'),{deploy:null,at:new Date().toISOString()});
   const final='S1 ready.\nLONG_TASK_EVENT '+JSON.stringify({kind:'submission',revision:'sha256:'+sha(manifest),manifest,segment:'S1',criteria:['E1','E2']});
   write(path.join(root,'mock.json'),{supervisorId:'supervisor-qa',executorId:'executor-qa',final});
   const env={...process.env,CODEX_HOME:path.join(root,'codex-home'),CODEX_APP_TOOLS_SERVER_PATH:path.join(__dirname,'mock-codex-app-server.cjs'),MOCK_CODEX_FIXTURE:path.join(root,'mock.json'),MOCK_CODEX_SENT:path.join(root,'sent.json')};

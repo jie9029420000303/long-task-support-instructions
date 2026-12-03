@@ -17,9 +17,9 @@ const DEPLOY='deploy.json',RUNS='smoke-runs.jsonl',CHECKS='deploy-checks.jsonl',
 const ID=/^[A-Za-z0-9_-]+$/;
 // The only reasons a smoke run may stop as a whole; anything else goes on past a failure on samples or dependencies.
 const STOPS={production_data:'會動到正式資料',shared_environment:'會影響共用環境',safety_stop:'安全理由'};
-// A deploy needs a passing check in the hour before it; blocking fixes adopted 30 minutes ago with no check since are
-// flagged (Jay 2026-12-03); Jay hears of a live test 15 minutes before its slot.
-const CHECK_WINDOW_MS=60*60000,DUE_MS=30*60000,LIVE_NOTICE_MS=15*60000,SCAN_BYTES=5*1024*1024;
+// Blocking fixes adopted 30 minutes ago with no check since are flagged (Jay 2026-12-03); Jay hears of a live test 30
+// minutes before its slot (Jay 2026-12-04 2A).
+const DUE_MS=30*60000,LIVE_NOTICE_MS=30*60000;
 const need=(ok,message)=>{if(!ok)throw Error(message);};
 const text=value=>typeof value==='string'&&value.trim().length>0;
 const readJson=(file,fallback)=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return fallback;}};
@@ -88,10 +88,11 @@ function validateTable(segments){
   }
 }
 // How the task deploys, registered like its production hosts: the commands the mainline types (their start is enough),
-// about how long one takes and the repo its commits are in. null says the task has no deploy to verify.
+// one of them per deploy since one passing check lets one deploy through, about how long one takes and the repo its
+// commits are in. null says the task has no deploy to verify.
 function validateDeploy(input){
   if(input===null)return null;
-  need(input&&Array.isArray(input.commands)&&input.commands.length&&input.commands.every(text),'deploy.commands 列主線部署時下的指令（指令開頭即可，不含引號）；沒有部署驗證的任務 deploy 寫 null');
+  need(input&&Array.isArray(input.commands)&&input.commands.length&&input.commands.every(text),'deploy.commands 列主線部署時下的指令（指令開頭即可，不含引號）。每通過一次部署前檢查只放行一次部署，一次部署要打好幾個指令時，只登記真正啟動部署的那一個。沒有部署驗證的任務 deploy 寫 null');
   need(Number.isFinite(input.minutes)&&input.minutes>0,'deploy.minutes 寫一次部署大約幾分鐘');
   let repo=false;try{execFileSync('git',['-C',input.repo,'rev-parse','--git-dir'],{stdio:'ignore'});repo=path.isAbsolute(input.repo);}catch{}
   need(repo,'deploy.repo 寫部署的提交所在 git repo 的絕對路徑');
@@ -100,21 +101,40 @@ function validateDeploy(input){
   return {commands:[...new Set(input.commands.map(command=>command.replace(/\s+/g,' ').trim()))],minutes:input.minutes,repo:path.resolve(input.repo),
     deferred:(input.deferred||[]).map(item=>({defect:item.defect.trim(),reason:item.reason.trim()}))};
 }
-// {deploy, at}, or null for a run that never registered one (runs opened before v1.29.0 keep working as they were).
+// {deploy, at, inProgress}, or null for a run that never registered one: a run opened before v1.29.0 registers before
+// its next segment table (segments.cjs write, Jay 2026-12-04 3A).
 function readDeploy(run){return run?readJson(lanes.taskFile(run,DEPLOY),null):null;}
 // Once deploys are registered, every segment not yet passed has a smoke graph; without one a deploy has nothing to
-// record or check. A run that does not exist yet has passed nothing.
+// record or check. A run that does not exist yet has passed nothing. A segment in progress when its run, opened before
+// v1.29.0, first registered deploys goes on as it was (Jay 2026-12-04 3A).
+function missingSmoke(run,segments,deploy){
+  if(!deploy)return [];
+  const passed=run?lanes.passedSegments(run,segments):new Set(),asWas=new Set(readDeploy(run)?.inProgress||[]);
+  return segments.filter(segment=>!segment.smoke&&!passed.has(segment.id)&&!asWas.has(segment.id)).map(segment=>segment.id);
+}
 function requireSmoke(run,segments,deploy){
-  if(!deploy)return;
-  const passed=run?lanes.passedSegments(run,segments):new Set();
-  const missing=segments.filter(segment=>!segment.smoke&&!passed.has(segment.id)).map(segment=>segment.id);
+  const missing=missingSmoke(run,segments,deploy);
   need(!missing.length,'已登記部署，這些還沒通過的區段要寫 smoke（短測依賴圖）：'+missing.join('、'));
 }
+// The segments being worked on now: not passed, with a package in flight in any lane or a lane conversation of their own
+// still open.
+function inProgress(run,segments){
+  const passed=lanes.passedSegments(run,segments),open=new Set(lanes.open(lanes.taskRun(run)).map(lane=>lane.id));
+  const flying=new Set(lanes.all(run).flatMap(lane=>{
+    const binding=readJson(path.join(lane.run,'binding.json'),{});
+    return (readJson(path.join(lane.run,binding.dispatchAudit?.snapshot||'dispatch.json'),{})?.packages?.inFlight||[]).map(item=>item?.segment);
+  }));
+  return segments.filter(segment=>!passed.has(segment.id)&&(flying.has(segment.id)||open.has(segment.lane))).map(segment=>segment.id);
+}
+// A run opened before v1.29.0 registers here first: what is in progress now is kept and goes on without a smoke graph,
+// and the other segments not passed get theirs in the next segment table, which needs this entry (segments.cjs write).
+// Later registrations replace the entry and keep that list.
 function writeDeploy(run,input){
-  const deploy=validateDeploy(input);
-  requireSmoke(run,table(run),deploy);
-  save(lanes.taskFile(run,DEPLOY),{deploy,at:new Date().toISOString()});
-  return deploy;
+  const deploy=validateDeploy(input),prior=readDeploy(run),segments=table(run);
+  const asWas=prior?prior.inProgress||[]:inProgress(run,segments);
+  if(prior)requireSmoke(run,segments,deploy);
+  save(lanes.taskFile(run,DEPLOY),{deploy,at:new Date().toISOString(),...(asWas.length?{inProgress:asWas}:{})});
+  return {deploy,inProgress:asWas,smokeMissing:missingSmoke(run,segments,deploy)};
 }
 function files(dir){
   const out=[],walk=folder=>{for(const entry of fs.readdirSync(folder,{withFileTypes:true})){const full=path.join(folder,entry.name);
@@ -133,9 +153,8 @@ const SECRETS=[['私鑰',/-----BEGIN [A-Z ]*PRIVATE KEY-----/],['AWS 金鑰',/\b
 function secretHits(dir){
   const hits=[];
   for(const file of files(dir)){
-    const fd=fs.openSync(file,'r');let body;
-    try{const buffer=Buffer.alloc(Math.min(fs.fstatSync(fd).size,SCAN_BYTES));fs.readSync(fd,buffer,0,buffer.length,0);body=buffer.toString('utf8');}finally{fs.closeSync(fd);}
-    const found=SECRETS.find(([,pattern])=>pattern.test(body));
+    // The whole file (Jay 2026-12-04 4A): a browser recording or a log can carry a token anywhere in it.
+    const body=fs.readFileSync(file,'utf8'),found=SECRETS.find(([,pattern])=>pattern.test(body));
     if(found)hits.push({file:path.relative(dir,file),kind:found[0]});
   }
   return hits;
@@ -234,10 +253,17 @@ function deployCheck(run,input,now=Date.now()){
   require('./rework.cjs').mainlineOnly('登記部署前檢查');
   const deploy=readDeploy(run)?.deploy;
   need(deploy,'這個任務沒有登記部署指令（監督用 supervise.cjs deploy 登記）');
-  const segment=table(run).find(item=>item.id===input?.segment);
-  need(segment?.smoke,'segment 寫區段表裡有 smoke 的區段：'+JSON.stringify(input?.segment));
+  const segment=table(run).find(item=>item.id===input?.segment),asWas=(readDeploy(run)?.inProgress||[]).includes(segment?.id);
+  need(segment?.smoke||asWas,'segment 寫區段表裡有 smoke 的區段：'+JSON.stringify(input?.segment)+'（區段表裡這段還沒有 smoke 時，請監督用 supervise.cjs segments 補短測依賴圖）');
   need(text(input.commit),'commit 寫這次要部署的提交');
   const commit=input.commit.trim(),problems=[],runs=rows(run,RUNS).filter(row=>row.segment===segment.id);
+  // A segment in progress before its run registered deploys has no smoke graph to check against: the check only lets
+  // this one deploy through (Jay 2026-12-04 3A).
+  if(!segment.smoke){
+    const row={at:new Date(now).toISOString(),segment:segment.id,lane:laneId(run),commit,ok:true,problems:[],inProgress:true};
+    append(run,CHECKS,[row]);
+    return row;
+  }
   const last=rows(run,CHECKS).filter(row=>row.ok&&row.segment===segment.id&&!sameCommit(row.commit,commit)).at(-1);
   if(last&&!runs.some(row=>sameCommit(row.commit,last.commit)))problems.push('上一次部署的版本 '+last.commit+' 還沒登記短測：先用 segment-tests.cjs record 登記那一場的結果');
   const saved=segment.smoke.handoffs.map(item=>item.samples).filter(dir=>files(dir).length);
@@ -269,19 +295,34 @@ function deployHit(parts,commands){
   }
   return null;
 }
-// Deploys this conversation ran with no passing check of its own in the hour before.
+// One passing check lets one deploy through (Jay 2026-12-04 1A): each deploy uses up the latest passing check of its
+// conversation before it, and checks no deploy used up do not add up. The watcher sees the command, not the commit, so
+// a deploy of another commit than the one checked is caught when its smoke run is recorded (smoke_ungated).
+function pairDeploys(checks,deploys){
+  const events=[...checks.map(check=>({at:Date.parse(check.at),check})),...deploys.map(deploy=>({at:Date.parse(deploy.at),deploy}))]
+    .sort((a,b)=>a.at-b.at||Boolean(a.deploy)-Boolean(b.deploy));
+  const used=new Map();let permit=null;
+  for(const event of events){
+    if(event.check){permit=event.check;continue;}
+    used.set(event.deploy,permit);permit=null;
+  }
+  return used;
+}
+// Deploys this conversation ran without a passing check of its own left for them, out of its whole deploy history.
 function uncheckedDeploys(run,deploys){
-  const lane=laneId(run),checks=rows(run,CHECKS).filter(row=>row.ok&&row.lane===lane).map(row=>Date.parse(row.at));
-  return deploys.filter(item=>{const at=Date.parse(item.at);return !checks.some(time=>time<=at&&at-time<=CHECK_WINDOW_MS);});
+  const lane=laneId(run),used=pairDeploys(rows(run,CHECKS).filter(row=>row.ok&&row.lane===lane),deploys);
+  return deploys.filter(item=>!used.get(item));
 }
 // Deploys per segment for the dashboard, from every lane's watcher: a deploy belongs to the segment of the passing check
-// before it. Shown only, with no limit.
+// it used up. Shown only, with no limit.
 function deployStats(run){
   const checks=rows(run,CHECKS).filter(row=>row.ok),out={};
-  for(const lane of lanes.all(run))for(const item of readJson(path.join(lane.run,'daemon-state.json'),{})?.deploys||[]){
-    const at=Date.parse(item.at),check=checks.filter(row=>row.lane===lane.id&&Date.parse(row.at)<=at&&at-Date.parse(row.at)<=CHECK_WINDOW_MS).at(-1);
-    const entry=out[check?.segment||'unmatched']||={count:0,minutes:0};
-    entry.count++;if(item.finishedAt)entry.minutes+=Math.max(0,(Date.parse(item.finishedAt)-at)/60000);
+  for(const lane of lanes.all(run)){
+    const deploys=readJson(path.join(lane.run,'daemon-state.json'),{})?.deploys||[],used=pairDeploys(checks.filter(row=>row.lane===lane.id),deploys);
+    for(const item of deploys){
+      const entry=out[used.get(item)?.segment||'unmatched']||={count:0,minutes:0};
+      entry.count++;if(item.finishedAt)entry.minutes+=Math.max(0,(Date.parse(item.finishedAt)-Date.parse(item.at))/60000);
+    }
   }
   for(const entry of Object.values(out))entry.minutes=Math.round(entry.minutes);
   return out;
@@ -328,7 +369,7 @@ function scheduleLiveTest(run,input,now=Date.now()){
   return booked;
 }
 const liveKey=item=>item.segment+'/'+item.id+'@'+item.at;
-// Slots starting within 15 minutes that Jay has not heard of; told holds the keys already sent.
+// Slots starting within 30 minutes that Jay has not heard of; told holds the keys already sent.
 function liveTestsDue(run,told=[],now=Date.now()){
   return (readJson(lanes.taskFile(run,LIVE),{})?.tests||[]).filter(item=>{const at=Date.parse(item.at);return at>now&&at-now<=LIVE_NOTICE_MS&&!told.includes(liveKey(item));});
 }
@@ -345,7 +386,7 @@ async function liveTestNotices(run,state,{title,supervisorId,platform,sendToThre
   }
   return due.length;
 }
-module.exports={DEPLOY,RUNS,CHECKS,LIVE,STOPS,CHECK_WINDOW_MS,DUE_MS,LIVE_NOTICE_MS,acyclic,validateSegment,validateTable,validateDeploy,readDeploy,requireSmoke,writeDeploy,
+module.exports={DEPLOY,RUNS,CHECKS,LIVE,STOPS,DUE_MS,LIVE_NOTICE_MS,acyclic,validateSegment,validateTable,validateDeploy,readDeploy,requireSmoke,writeDeploy,
   secretHits,samplesHash,record,fixPackages,deployCheck,deployCommands,deployHit,uncheckedDeploys,deployStats,auditIssues,scheduleLiveTest,liveTestsDue,liveTestNotices};
 if(require.main===module){
   const [command,runArg,inputArg]=process.argv.slice(2);
