@@ -81,8 +81,8 @@ function render({binding,state,snapshot,paced,alive,paused,ledger={open:[]},push
     ...lanes.map(lane=>'| '+lane.id+(lane.id==='main'?'（整合線）':'')+' | '+lane.executorId+' | '+(lane.environment||'—')+' | '+(lane.phase||'—')+' | '+(lane.lastReadAt||'—')+' |'));
   if(segments?.length)lines.push('','## 區段進度（共 '+segments.length+' 段，已全部通過 '+segments.filter(item=>item.passed.length===item.criteria.length).length+' 段）','',
     '| 區段 | 通過／條文 | 依賴 | 封裝映像 | 部署 |','|---|---|---|---|---|',...segments.map(item=>'| '+item.id+(item.title?' '+cell(item.title):'')+(item.lane?'（線 '+item.lane+'）':'')+' | '+item.passed.length+'／'+item.criteria.length+' | '+(item.dependsOn.join('、')||'—')+' | '+(imageBuilds?.bySegment?.[item.id]||0)+' | '+deployCell(deploys?.[item.id])+' |'));
-  // Deploys per segment, from the mainline's commands and the deploy-check before each (segment-tests.cjs deployStats).
-  if(deploys?.unmatched)lines.push('','另有 '+deployCell(deploys.unmatched)+' 的部署前一小時內沒有通過的 deploy-check，對不到區段。');
+  // Deploys per segment, from the mainline's commands and the deploy-check each used up (segment-tests.cjs deployStats).
+  if(deploys?.unmatched)lines.push('','另有 '+deployCell(deploys.unmatched)+' 的部署之前沒有先過 deploy-check（通過一次只放行一次部署），對不到區段。');
   // One build per segment candidate is the rule (Jay 2026-11-28 3A); builds count toward the next submission after them.
   if(imageBuilds?.total)lines.push('','封裝映像共 '+imageBuilds.total+' 次，算在之後第一次送驗的區段；還沒送驗的候選已封裝 '+imageBuilds.pending+' 次。一個區段整合完只封裝一次。');
   lines.push('','## 在途工作','');

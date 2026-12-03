@@ -50,6 +50,7 @@ function fixture(t){
   const first=commit(repo,'src/app.js','v1\n','first');
   save(path.join(run,'contract.json'),{goal:'g',criteria:['A1','A2','B1'].map(id=>({id}))});
   save(path.join(run,'binding.json'),{platform:'codex',executorId:'exec',supervisorId:'sup',allowedRoots:[root],dispatchAudit:{enabled:true,snapshot:'dispatch.json'}});
+  save(path.join(run,'deploy.json'),{deploy:null,at:new Date().toISOString()});
   segments.write(run,{segments:[
     {id:'S1',criteria:['A1','A2'],smoke:{scenarios:[{id:'login',maxMinutes:2,criteria:['A1']},{id:'order',dependsOn:['login'],maxMinutes:3,criteria:['A2'],endToEnd:true}],
       handoffs:[{id:'orders',checker:'node check-orders.cjs',samples}]}},
@@ -179,16 +180,19 @@ test('a blocking defect fixed on another branch does not count, and one the supe
   assert.equal(tests.deployCheck(f.run,{segment:'S1',commit:main,contractTest:summary}).ok,true);
 });
 
-test('only a command the shell runs is a deploy, and a deploy needs its own passing check in the hour before',t=>{
+test('only a command the shell runs is a deploy, and one passing check lets one deploy through',t=>{
   const f=fixture(t);
   assert.equal(tests.deployHit(['echo "./deploy.sh staging"'],['./deploy.sh staging']),null,'text that only mentions it');
   assert.equal(tests.deployHit(['grep -n ./deploy.sh notes.md'],['./deploy.sh']),null,'another command\'s argument');
   assert.equal(tests.deployHit(['cd app','./deploy.sh  staging --fast'],['./deploy.sh staging']),'./deploy.sh staging');
   fs.appendFileSync(path.join(f.run,'deploy-checks.jsonl'),JSON.stringify({at:iso(70),segment:'S1',lane:'main',commit:f.first,ok:true,problems:[]})+'\n');
-  assert.equal(tests.uncheckedDeploys(f.run,[{at:new Date().toISOString(),command:'./deploy.sh'}]).length,1,'a check more than an hour old');
+  const first={at:iso(5),command:'./deploy.sh'},second={at:iso(2),command:'./deploy.sh'};
+  assert.deepEqual(tests.uncheckedDeploys(f.run,[first]),[],'a check no deploy used up lets the next one through, however old');
+  assert.deepEqual(tests.uncheckedDeploys(f.run,[first,second]),[second],'a second deploy on the same check, as WebRPA deployed after every fix');
   tests.writeDeploy(f.run,{commands:['./deploy.sh'],minutes:5,repo:f.repo});
   assert.equal(tests.deployCheck(f.run,{segment:'S1',commit:f.first}).ok,true);
-  assert.equal(tests.uncheckedDeploys(f.run,[{at:new Date(Date.now()+1000).toISOString(),command:'./deploy.sh'}]).length,0);
+  const third={at:new Date(Date.now()+1000).toISOString(),command:'./deploy.sh'};
+  assert.deepEqual(tests.uncheckedDeploys(f.run,[first,second,third]),[second]);
 });
 
 test('an unchecked smoke version, fixes left undeployed 30 minutes and a started segment\'s unbooked live test are raised; Jay hears of a slot once',async t=>{

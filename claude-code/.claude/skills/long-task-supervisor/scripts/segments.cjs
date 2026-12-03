@@ -44,7 +44,10 @@ function write(run,input,criterionIds){
   // A segment names the lane that works on it (Jay 2026-12-02 1A); without one it is main's.
   const segments=validate(input,criterionIds,new Set(Object.keys(require('./efficiency.cjs').expectations(run)))),file=require('./lanes.cjs').taskFile(run,FILE),lanes=require('./lanes.cjs').all(run).map(lane=>lane.id);
   for(const segment of segments)need(!segment.lane||lanes.includes(segment.lane),'區段 '+segment.id+' 分給不存在的線：'+segment.lane+'（現有 '+lanes.join('、')+'）');
-  const tests=require('./segment-tests.cjs');tests.requireSmoke(run,segments,tests.readDeploy(run)?.deploy);
+  // A run opened before v1.29.0 registers how it deploys before its next segment table (Jay 2026-12-04 3A).
+  const tests=require('./segment-tests.cjs'),registered=tests.readDeploy(run);
+  need(registered,'這個任務還沒登記部署方式：先用 supervise.cjs deploy RUN <檔> 登記（{"commands":["部署指令開頭"],"minutes":一次部署幾分鐘,"repo":"部署的提交所在 repo 絕對路徑"}，沒有部署要驗就寫 null），再寫區段表');
+  tests.requireSmoke(run,segments,registered.deploy);
   fs.writeFileSync(file+'.tmp',JSON.stringify({schemaVersion:1,updatedAt:new Date().toISOString(),segments},null,2)+'\n');
   fs.renameSync(file+'.tmp',file);
   return segments;

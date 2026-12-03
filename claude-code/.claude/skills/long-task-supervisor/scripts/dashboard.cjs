@@ -55,8 +55,8 @@ function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions
     ...lanes.map(lane=>'| '+lane.id+(lane.id==='main'?'（整合線）':'')+' | '+lane.executorId+' | '+(lane.environment||'—')+' | '+(lane.phase||'—')+' | '+(lane.lastReadAt||'—')+' |'));
   if(segments?.length)lines.push('','## 區段進度（共 '+segments.length+' 段，已全部通過 '+segments.filter(item=>item.passed.length===item.criteria.length).length+' 段）','',
     '| 區段 | 通過／條文 | 依賴 | 部署 |','|---|---|---|---|',...segments.map(item=>'| '+item.id+(item.title?' '+cell(item.title):'')+(item.lane?'（線 '+item.lane+'）':'')+' | '+item.passed.length+'／'+item.criteria.length+' | '+(item.dependsOn.join('、')||'—')+' | '+deployCell(deploys?.[item.id])+' |'));
-  // Deploys per segment, from the mainline's commands and the deploy-check before each (segment-tests.cjs deployStats).
-  if(deploys?.unmatched)lines.push('','另有 '+deployCell(deploys.unmatched)+' 的部署前一小時內沒有通過的 deploy-check，對不到區段。');
+  // Deploys per segment, from the mainline's commands and the deploy-check each used up (segment-tests.cjs deployStats).
+  if(deploys?.unmatched)lines.push('','另有 '+deployCell(deploys.unmatched)+' 的部署之前沒有先過 deploy-check（通過一次只放行一次部署），對不到區段。');
   lines.push('','## 在途工作','');
   if(paced.packages.length)lines.push('| 工作包 | 已跑（分） | 預估（分） | 比值 |','|---|---|---|---|',
     ...paced.packages.map(item=>'| '+item.id+' | '+(item.elapsedMinutes??'—')+' | '+(item.baselineMinutes??'未填')+' | '+(item.ratio??'—')+' |'));

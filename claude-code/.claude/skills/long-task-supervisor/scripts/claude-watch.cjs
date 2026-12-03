@@ -460,17 +460,18 @@ async function pushQuestions(){
   try{require('./rework.cjs').raiseAlerts(run,binding,{title:'Claude 的監督對話'});}
   catch(error){state.cycleAlert={ok:false,error:error.message,at:now()};}
 }
-// A deploy with no passing deploy-check of this conversation in the hour before (segment-tests.cjs, Jay 2026-12-03 7A'):
+// A deploy with no passing deploy-check of this conversation left for it (segment-tests.cjs, Jay 2026-12-03 7A'; one
+// passing check lets one deploy through, 2026-12-04 1A):
 // the first in a turn is queued for the mainline's next tool call (activity-correlation queueNotice); another in that
 // same turn after the note wakes the supervisor through a dispatch review, as Codex's watcher does.
 function deployNotice(){
   if(paused()||!state.deploys?.length)return;
-  const since=state.deploysSince??=Date.now(),hits=segmentTests.uncheckedDeploys(run,state.deploys.filter(item=>Date.parse(item.at)>=since));
+  const since=state.deploysSince??=Date.now(),hits=segmentTests.uncheckedDeploys(run,state.deploys).filter(item=>Date.parse(item.at)>=since);
   if(!hits.length)return;
   const last=hits.at(-1),record=state.deployNotice;
   if(!record||record.turnId!==last.turnId){
     state.deployNotice={turnId:last.turnId,noticeAt:Date.now()};
-    activityCorrelation.queueNotice(binding.executorLog,'LONG_TASK_DEPLOY_GATE：背景程式看到主線部署（'+last.command+'），之前一小時內沒有通過的 segment-tests.cjs deploy-check。\n'+
+    activityCorrelation.queueNotice(binding.executorLog,'LONG_TASK_DEPLOY_GATE：背景程式看到主線部署（'+last.command+'），這次部署之前沒有一筆還沒用掉的 segment-tests.cjs deploy-check 通過紀錄。每通過一次只放行一次部署，部署失敗要重跑也先重跑 deploy-check（同一個提交會直接通過）。\n'+
       '每次部署前先跑 deploy-check：上一版的短測要已登記、契約測試要過、擋鏈缺陷的修正要在這次的提交裡。這一則不叫醒監督；同一回合再部署一次，背景程式會請監督處理。');
     checkpoint();return;
   }

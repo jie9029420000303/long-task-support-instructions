@@ -30,6 +30,7 @@ for(const [platform,dir] of [['codex','codex/.agents'],['claude-code','claude-co
     save(path.join(run,'contract.json'),{goal:'g',authorization:'QA only',criteria:['A1','B1','C1'].map(id=>({id,requirement:id,verify:'read',source:'source.txt:1'})),sources:[{path:source,sha256:sha(source)}]});
     save(path.join(run,'binding.json'),{platform,supervisorId:'sup',executorId:'exec-main',allowedRoots:[root],contractSha256:sha(path.join(run,'contract.json'))});
     save(path.join(run,'daemon-state.json'),{phase:'watching'});
+    save(path.join(run,'deploy.json'),{deploy:null,at:new Date().toISOString()});
     save(path.join(run,'segments.json'),{schemaVersion:1,segments:[{id:'a',criteria:['A1'],dependsOn:[],lane:'main'},{id:'b',criteria:['B1'],dependsOn:[]},{id:'c',criteria:['C1'],dependsOn:[]}]});
     const amend=(where,binding,n)=>contracts.append(where,binding,{id:'AMEND-'+n,contractSha256:binding.contractSha256,
       authority:{role:'user',quote:'Continue authorized work',locator:'message '+n,at:new Date(Date.now()-1000).toISOString(),source:{path:source,sha256:sha(source)}},

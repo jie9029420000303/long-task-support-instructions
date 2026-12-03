@@ -28,6 +28,7 @@ function fixture(t,platform){
   save(path.join(run,'binding.json'),{platform:platform==='codex'?'codex':'claude-code',executorId:EXECUTOR[platform],supervisorId:'sup',
     ...(platform==='claude'?{executorDesktopId:'local_main'}:{}),allowedRoots:[root]});
   save(path.join(run,'daemon-state.json'),{phase:'watching'});
+  save(path.join(run,'deploy.json'),{deploy:null,at:new Date().toISOString()});
   // One segment per lane (v1.29.0): lanes b and c are the conversations of segments b and c; segment a stays with main.
   save(path.join(run,'segments.json'),{schemaVersion:1,segments:[{id:'a',criteria:['A1'],dependsOn:[],lane:'main'},{id:'b',criteria:['B1'],dependsOn:[]},{id:'c',criteria:['ENV-B'],dependsOn:[]}]});
   return {root,run};

@@ -334,7 +334,7 @@ function production() {
 function deployTable() {
   const {binding} = load();
   contractState.supervisorOnly(binding);
-  return { run, deploy: segmentTests.writeDeploy(run, read(other)) };
+  return { run, ...segmentTests.writeDeploy(run, read(other)) };
 }
 // A slot for a live test Jay takes part in himself, with his words (segment-tests.cjs, Jay 2026-12-03 4A).
 function liveTest() {
