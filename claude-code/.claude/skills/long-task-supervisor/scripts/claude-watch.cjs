@@ -524,6 +524,8 @@ async function watch(){
     return true;
   }
   while(!stopped()){
+    // A segment's conversation ends when the segment has passed (lanes.finish); the conversation itself stays.
+    if(binding.lane&&require('./lanes.cjs').finish(run))continue;
     tickSleep();
     if(handoffRequest()){wake(state.pending);return;}
     const rows=readNew();

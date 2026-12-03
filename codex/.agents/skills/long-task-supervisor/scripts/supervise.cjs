@@ -354,7 +354,7 @@ function laneAdd() {
   const lane = lanes.add(run, input, contractState.effective(run, binding).criteria.map(item => item.id), {executorId:input.executorId, binding:() => ({}),
     state:{phase:'starting', cursor:input.executorCursor || null, seen:input.executorBaselineTurnId ? [input.executorBaselineTurnId] : [], messages:[], pending:null,
       inflight:null, reads:0, starts:0}});
-  return {...lane, next:'在本對話用 run-watch.cjs 啟動 ' + lane.run + ' 的背景監看，再用 segments 把區段分給線 ' + lane.id};
+  return {...lane, next:'在本對話用 run-watch.cjs 啟動 ' + lane.run + ' 的背景監看。這個對話只做區段 ' + lane.id + '（區段表已記下），區段通過後背景監看自己停，對話保留到任務結束'};
 }
 // The dashboard's 待你決定 follows the ledger at once, also after acceptance when no watcher rewrites the page.
 function refreshDashboard(binding) {

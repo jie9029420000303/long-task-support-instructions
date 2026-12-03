@@ -1,9 +1,12 @@
 'use strict';
 // Lanes (Jay 2026-12-02 1A, 2B, 3A, 4A;「長任務監督如果要多段同時開工 應該要每一段開一個執行主線對話」). One supervised
-// task can run several executor mainlines at once, each on the segments the supervisor gives it. Before, a run bound one
-// executor, so every segment open at the same time went into one context: WebRPA's mainline compacted 23 times in about
-// 22 hours. The run folder is the integrating lane (id main) and its executor the integrating mainline; every other lane
-// is a folder RUN/lanes/<id> that the watcher, the dispatch audit and the supervisor's commands treat as a run of its own,
+// task can run several executor mainlines at once. Before, a run bound one executor, so every segment open at the same
+// time went into one context: WebRPA's mainline compacted 23 times in about 22 hours. The run folder is the integrating
+// lane (id main), whose mainline merges, deploys and submits. Every other lane is one segment in a conversation of its own
+// (Jay 2026-12-03 1A, 2A: the first version gave a lane several segments, and WebRPA's lane b with three of them compacted
+// 16 times in 15 hours, as often as the single mainline before). Its id is the segment's, it ends when the segment has
+// passed, and the next segment gets a new conversation. A lane is a folder RUN/lanes/<id> that the watcher, the dispatch
+// audit and the supervisor's commands treat as a run of its own,
 // with its own watcher state, deliveries, dispatch snapshot and model routes. What belongs to the task stays one copy in
 // the run folder and every lane reads and writes it there (taskFile). A run without lanes is the single lane main.
 const fs=require('node:fs');
@@ -26,6 +29,36 @@ function taskFile(run,name){return path.join(TASK_FILES.has(name)?taskRun(run):r
 // stopped every other lane (WebRPA 2026-12-02); a watcher's binding held in memory goes stale the same way.
 function contractState(run){return read(path.join(taskRun(run),'binding.json'),{})?.contractStateSha256||null;}
 function registry(task){return read(path.join(task,REGISTRY),null)||{limit:1,confirmations:[],lanes:[]};}
+// A segment has passed when every criterion of it is PASS or EXCLUDED in the task's acceptance, the integrating lane's
+// snapshot (where the dashboard counts it too).
+function passedSegments(run){
+  const task=taskRun(run),main=read(path.join(task,'binding.json'),{}),segments=require('./segments.cjs');
+  const items=read(path.join(task,main.dispatchAudit?.snapshot||'dispatch.json'),{})?.acceptance?.items||[];
+  return new Set((segments.progress(segments.read(run),items)||[]).filter(item=>item.passed.length===item.criteria.length).map(item=>item.id));
+}
+// A lane whose segment has passed ends: its watcher stops and its seat frees. The conversation stays, not archived, so the
+// supervisor can read it until the task ends (Jay 2026-12-03). A lane opened for several segments before that has no
+// segment of its id and goes on as it was.
+const FINISHED='segment passed';
+function finish(run){
+  const lane=laneOf(run);
+  if(!lane||!passedSegments(run).has(lane.id))return false;
+  fs.writeFileSync(path.join(run,'STOP'),new Date().toISOString()+' '+FINISHED+': '+lane.id+'\n');
+  return true;
+}
+// A criterion of a passed segment failed again: its conversation takes the ruling, so its watcher may run again.
+function reopen(laneRun){
+  try{if(fs.readFileSync(path.join(laneRun,'STOP'),'utf8').includes(FINISHED))fs.unlinkSync(path.join(laneRun,'STOP'));}catch{}
+}
+// Lanes still working: the seats Jay confirmed count only these.
+function open(task){return registry(task).lanes.filter(lane=>!fs.existsSync(path.join(lane.run,'STOP')));}
+// Segments to open now: no conversation yet, every segment they depend on has passed, and a seat is free (limit counts
+// the integrating lane). The dispatch audit of main tells the supervisor, who opens one conversation for each.
+function readySegments(run){
+  const task=taskRun(run),value=registry(task),passed=passedSegments(run),free=Math.max(0,value.limit-1-open(task).length);
+  const ready=(require('./segments.cjs').read(run)||[]).filter(segment=>!segment.lane&&!passed.has(segment.id)&&segment.dependsOn.every(id=>passed.has(id))).map(segment=>segment.id);
+  return {segments:ready,free};
+}
 // Every lane of the task with its folder and executor, main first.
 function all(run){
   const task=taskRun(run),main=read(path.join(task,'binding.json'),{});
@@ -54,22 +87,24 @@ function confirm(run,input){
   const task=taskRun(run),value=registry(task);
   need(Number.isInteger(input?.limit)&&input.limit>=1,'limit 寫 Jay 確認的並行線數（含整合線，至少 1）');
   need(typeof input.quote==='string'&&input.quote.trim()&&!Number.isNaN(Date.parse(input.at||'')),'寫 Jay 確認線數的原話（quote）與時間（at）');
-  need(input.limit>=value.lanes.length+1,'已經有 '+(value.lanes.length+1)+' 條線，線數不能低於它');
+  need(input.limit>=open(task).length+1,'已經有 '+(open(task).length+1)+' 條線在做，線數不能低於它');
   value.limit=input.limit;value.confirmations.push({limit:input.limit,quote:input.quote.trim(),at:input.at});
   save(path.join(task,REGISTRY),value);
   return value;
 }
-// A new lane: its own folder that looks like a run bound to the new executor. The platform's supervise.cjs checks the
-// executor conversation and passes what its watcher needs: the executor's binding fields (given the lane folder), the
-// watcher's first state and the files it checks there. environment names the ENV- criterion of the test environment this
-// lane has to itself (Jay 2026-12-02 2B); without one the lane hands its work to main.
+// A new lane: one segment in a new conversation, its folder looking like a run bound to the new executor. The segment
+// table names it as the segment's lane. The platform's supervise.cjs checks the executor conversation and passes what its
+// watcher needs: the executor's binding fields (given the lane folder), the watcher's first state and the files it checks
+// there. environment names the ENV- criterion of the test environment this lane has to itself (Jay 2026-12-02 2B);
+// without one the lane hands its work to main.
 function add(run,input,criterionIds,executor){
-  const task=taskRun(run),value=registry(task),main=read(path.join(task,'binding.json'),null);
+  const task=taskRun(run),value=registry(task),main=read(path.join(task,'binding.json'),null),segments=require('./segments.cjs'),table=segments.read(run)||[];
   need(main&&!main.lane,'Add lanes from the task run');
-  need(ID.test(input?.id||'')&&input.id!==MAIN&&!value.lanes.some(lane=>lane.id===input.id),'線代號要唯一，只用英數字、底線或連字號，不能是 main：'+JSON.stringify(input?.id));
+  const segment=table.find(item=>item.id===input?.id);
+  need(segment&&!segment.lane&&!value.lanes.some(lane=>lane.id===input.id),'id 寫區段表裡還沒有對話的區段 ID（一個區段一個對話）：'+JSON.stringify(input?.id));
   const others=[main.executorId,main.supervisorId,...value.lanes.map(lane=>lane.executorId)];
   need(typeof executor.executorId==='string'&&executor.executorId&&!others.includes(executor.executorId),'executorId 要是這條線自己的執行對話，不能跟其他線或監督相同');
-  need(value.lanes.length+2<=value.limit,'Jay 確認的線數是 '+value.limit+'，已經有 '+(value.lanes.length+1)+' 條；要多開先用 supervise.cjs lanes 記下 Jay 確認的新線數');
+  need(open(task).length+2<=value.limit,'Jay 確認的線數是 '+value.limit+'，已經有 '+(open(task).length+1)+' 條在做；等區段通過空出位置，或先用 supervise.cjs lanes 記下 Jay 確認的新線數');
   need(input.environment===undefined||input.environment===null||(/^ENV-/.test(input.environment)&&criterionIds.includes(input.environment)),'environment 寫契約環境表裡這條線專用測試環境的條文 ID（ENV- 開頭）');
   const dir=path.join(task,'lanes',input.id);
   need(!fs.existsSync(dir),'Lane folder exists: '+dir);
@@ -83,6 +118,7 @@ function add(run,input,criterionIds,executor){
   save(path.join(dir,'daemon-state.json'),executor.state);
   const lane={id:input.id,run:dir,executorId:executor.executorId,...(fields.executorDesktopId?{executorDesktopId:fields.executorDesktopId}:{}),environment,addedAt:new Date().toISOString()};
   value.lanes.push(lane);save(path.join(task,REGISTRY),value);
+  segments.write(run,table.map(item=>item.id===input.id?{...item,lane:input.id}:item),criterionIds);
   return lane;
 }
 // Stop, pause and resume reach every lane.
@@ -117,8 +153,9 @@ function reworkTargets(run,binding,decision){
   for(const segment of segments)for(const id of segment.criteria||[])owner.set(id,segment.lane||MAIN);
   const failed=(decision?.packageRulings||[]).flatMap(ruling=>ruling.failed||[]),byLane=new Map();
   for(const id of failed){const laneId=owner.get(id);if(laneId&&laneId!==MAIN)byLane.set(laneId,[...(byLane.get(laneId)||[]),id]);}
-  return [...byLane].map(([id,criteria])=>({id,criteria,executorId:lanes.find(lane=>lane.id===id)?.executorId})).filter(lane=>lane.executorId);
+  return [...byLane].map(([id,criteria])=>({id,criteria,...(({executorId,run:dir})=>({executorId,run:dir}))(lanes.find(lane=>lane.id===id)||{})})).filter(lane=>lane.executorId);
 }
 // Each lane with its watcher's phase and last read, for the dashboard of main.
 function overview(run){return all(run).map(lane=>{const state=read(path.join(lane.run,'daemon-state.json'),{});return {...lane,phase:state.phase||null,lastReadAt:state.lastReadAt||null};});}
-module.exports={MAIN,TASK_FILES,overview,SWITCHES,laneOf,taskRun,taskFile,contractState,registry,all,withTaskLock,confirm,add,setSwitch,clearSwitch,targets,route,reworkTargets};
+module.exports={MAIN,TASK_FILES,overview,SWITCHES,laneOf,taskRun,taskFile,contractState,registry,all,withTaskLock,confirm,add,setSwitch,clearSwitch,targets,route,reworkTargets,
+  passedSegments,finish,reopen,open,readySegments};

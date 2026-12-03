@@ -414,7 +414,7 @@ function decision() {
   if (state.phase==='accepted') for (const lane of lanes.all(run)) if (lane.run!==run) fs.writeFileSync(path.join(lane.run,'STOP'),now()+'\n');
   if (handedOver) fs.appendFileSync(lanes.taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff,messageId:input.laneDelivery.messageId})+'\n');
   // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
-  const laneRework = lanes.reworkTargets(run,binding,value).map(lane => ({...lane, executorDesktopId:lanes.all(run).find(item => item.id===lane.id)?.executorDesktopId,
+  const laneRework = lanes.reworkTargets(run,binding,value).map(lane => (lanes.reopen(lane.run), {...lane, executorDesktopId:lanes.all(run).find(item => item.id===lane.id)?.executorDesktopId,
     message:'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。照判定修正，證據齊了再送 lane_ready。判定全文：\n'+value.reply}));
   return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:true,
     ...(queue.length ? {closedWithAcceptance:queue.map(({id, kind}) => ({id, kind}))} : {}),
@@ -491,7 +491,7 @@ function laneAdd() {
     binding:dir => ({executorDesktopId:input.executorDesktopId, executorMarker:input.executorMarker, executorLog,
       promptSha256:hash(path.join(dir, 'executor-prompt.txt'))}),
     state:{phase:'idle', executorOffset:markerOffset, turnText:[], seen:[], pending:null, reads:0, lastExecutorActivityAt:Date.now()}});
-  return {...lane, next:'在本對話的 App 背景 Bash 用 claude-watch.cjs 啟動 ' + lane.run + ' 的背景監看，再用 segments 把區段分給線 ' + lane.id};
+  return {...lane, next:'在本對話的 App 背景 Bash 用 claude-watch.cjs 啟動 ' + lane.run + ' 的背景監看。這個對話只做區段 ' + lane.id + '（區段表已記下），區段通過後背景監看自己停，對話保留到任務結束'};
 }
 // Decisions waiting on Jay (runtime 待決帳): raise, reopen, withdraw or answer items in the run's ledger. An answer is
 // Jay's words received this turn (the pause rule), kept in a saved snapshot, or an amendment already recorded.

@@ -41,7 +41,7 @@
 - 樹根 `business` 與 `need` 都要有，而且只能用 `source` 或 `jay` 定。
 - 每個分支都要有 `settledBy`：`source` 要附來源文件與原文（文字檔會核對原文在檔案裡）；`jay` 要附原話與時間；`expert` 要附問答紀錄；`supervisor` 要附依據、改回方法與 `technical`，在技術做法之間選擇時另附問答紀錄。
 - `dependsOn` 只能指向樹上的分支，不能形成循環。
-- `lanes` 寫 Jay 確認的線數（含整合線，至少 1），分支 `lanes` 只能用 `source` 或 `jay` 定。init 把它記成 `RUN/lanes.json`，開線不能超過它。
+- `lanes` 寫 Jay 確認的最多同時執行對話數（含整合線，至少 1；一個區段一個對話），分支 `lanes` 只能用 `source` 或 `jay` 定。init 把它記成 `RUN/lanes.json`，同時在做的對話不能超過它。
 - `confirmed` 要有 Jay 確認理解一致的原話與時間。
 
 通過後寫成 `RUN/intake.json`，續接的 run 會一起帶過去。

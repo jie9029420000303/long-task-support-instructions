@@ -11,7 +11,7 @@
   - `LONG_TASK_EVENT {"kind":"waiting","nextAction":"結果出來後要做的事","waitMinutes":15}`（1～120 分鐘；剩下的工作全部都要等背景結果時才用，會立刻交監督審查）
   - `LONG_TASK_EVENT {"kind":"question"}`、`LONG_TASK_EVENT {"kind":"blocked"}`
   - 送驗：`node <skill>/candidate.cjs <新版清單絕對路徑> <候選檔>...`，把它印出的 submission 行原樣貼上；有區段表時一次只送一個區段，事件自動帶 `segment` 與 `criteria`。
-- 區段（`RUN/segments.json`，監督劃分，`lane` 寫分給哪條線，沒寫的屬整合線 main）：每條線一次只載入一個區段，有條文的工作包採用、證據齊了就送驗，其餘條文由監督列 remaining、做完再送，送完寫進度檔、壓縮上下文再進下一段，不等判定；切法不合適用提問提出。
+- 區段（`RUN/segments.json`，監督劃分；多個對話時區段 ID 就是做這一段的對話的線代號，`lane` 由開對話時寫入，`main` 只用在 v1.29.0 前整合線已開工的區段）：區段對話只載入自己這一段，有條文的工作包採用、證據齊了就送驗，其餘條文由監督列 remaining、做完再送；整段通過後背景監看自己停，對話保留到任務結束。只有一個執行對話（`lanes` 為 1）時，整合線照舊一次載入一個區段，送完寫進度檔、壓縮上下文再進下一段，不等判定。切法不合適用提問提出。
 - 多條線時，不是整合線、也沒有自己測試環境的線，區段證據齊了，在回覆最後一行送 `LONG_TASK_EVENT {"kind":"lane_ready","segment":"<區段>","branch":"<分支>","commit":"<提交編號>"}`，交件說明寫在前面；由整合線合併、部署、送驗（見 runtime「多條執行主線」）。
 - `progress` 一律立即續接，附 `waitMinutes` 也不等待。一般結果與可自行處理的失敗先回執行主線，完成通知＋定期讀狀態補漏並存，倒數不是最早續接時間；依[執行層完成通知](execution-wake.md)用工作包資源或 `waitFor:[{"ledger":"/允許根目錄/resources.json","id":"r1"}]` 登記。
 

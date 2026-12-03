@@ -784,9 +784,11 @@ async function pendingDecision() {
   }
   await sendAndRead(binding.executorId,decision.reply,'answer-' + event.id);
   // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
-  for (const lane of require('./lanes.cjs').reworkTargets(run,binding,decision))
+  for (const lane of require('./lanes.cjs').reworkTargets(run,binding,decision)){
+    require('./lanes.cjs').reopen(lane.run);
     await sendAndRead(lane.executorId,'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。'+
       '照判定修正，證據齊了再送 lane_ready。判定全文：\n'+decision.reply,'lane-rework-'+lane.id+'-'+event.id);
+  }
   ruled(event);
   // Every instruction is tracked against a deadline; the clock wakes the supervisor if nothing acts on it.
   const given = decision.instruction;
@@ -1340,6 +1342,8 @@ async function watch() {
   state.phase = state.pending ? 'awaiting_decision' : 'watching';
   checkpoint();
   while (!fs.existsSync(path.join(run,'STOP'))) {
+    // A segment's conversation ends when the segment has passed (lanes.finish); the conversation itself stays.
+    if (binding.lane && require('./lanes.cjs').finish(run)) continue;
     await settleQueued();
     await handleRateLimits();
     if (await handleAmendRequest()) continue;
