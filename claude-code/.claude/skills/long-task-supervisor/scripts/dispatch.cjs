@@ -68,8 +68,8 @@ const fromSubagent=(before,result)=>before.list==='inFlight'&&typeof before.hand
 const glm=model=>['openrouter/z-ai-glm-5.3-flash','z-ai/glm-5.3-flash','openrouter/z-ai/glm-5.3-flash'].includes(model);
 const hasGlm=item=>glm(item?.model)||glm(item?.baseline?.model);
 const handleRef=handle=>String(handle||'').replace(/^agent:/,'');
-const observedAgent=(binding,handle)=>require('./pace.cjs').agentRuns(binding).find(agent=>agent.id===handle||agent.path===handle||
-  (agent.workflow&&'workflow:'+agent.workflow+':'+agent.label===handle));
+const matchesAgent=(agent,handle)=>agent.id===handle||agent.path===handle||
+  (agent.workflow&&'workflow:'+agent.workflow+':'+agent.label===handle);
 function checkGlmAcceptance(item,previous,prior,binding){
   const checked=prior?.glmAcceptance;
   if(checked&&checked.revision===item.commit&&checked.reviewerPackage===item.independentAcceptancePackage)return checked;
@@ -84,8 +84,8 @@ function checkGlmAcceptance(item,previous,prior,binding){
     !Array.isArray(report.criteria)||!ids.every(id=>report.criteria.includes(id))||!path.isAbsolute(evidence||'')||
     ![...(reviewer.resultEvidence||[]),...(reviewer.evidence||[])].includes(evidence)||!fs.existsSync(evidence)||!fs.statSync(evidence).isFile())
     throw Error('收件 '+item.id+'：GLM 交件須有另一位驗收者對同一版本與全部條文的 PASS 證據，再登記 independentAcceptancePackage 與 commit');
-  const aliases=observedAgent(binding,reader);
-  if(aliases&&(aliases.id===owner||aliases.path===owner))throw Error('收件 '+item.id+'：GLM 交件與獨立驗收不能使用同一位子代理');
+  if(require('./pace.cjs').agentRuns(binding).some(agent=>matchesAgent(agent,reader)&&matchesAgent(agent,owner)))
+    throw Error('收件 '+item.id+'：GLM 交件與獨立驗收不能使用同一位子代理');
   return {revision,reviewerPackage:reviewer.id,evidence};
 }
 // Protect direct mark/write as well as collect. Finalising a returned package must keep its verified receipt.
@@ -336,7 +336,7 @@ try{
         if(result.state.list!=='inFlight'){
           const observed=review&&command==='collect'&&result.verdict?.kind==='adopt'&&
             before.handle&&!before.model&&!before.baseline?.model&&!tracked?.model&&!tracked?.baseline?.model&&
-            observedAgent(binding,handleRef(before.handle));
+            require('./pace.cjs').agentRuns(binding).find(agent=>matchesAgent(agent,handleRef(before.handle)));
           if(hasGlm(before)||hasGlm(tracked)||hasGlm(observed))result.state.model='openrouter/z-ai-glm-5.3-flash';
           if(hasGlm(result.state)||result.state.independentReview)result.state.handle=before.handle||tracked?.handle;
         }
