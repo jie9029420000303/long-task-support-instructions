@@ -1248,9 +1248,8 @@ async function handleRateLimits({fresh=false}={}) {
     const current=hit?.model||(switched?record.current:observed);
     chain.push(...fallback.openRoutes(role,binding.fourthExecutorModel).map(r=>r.model));
     // A model whose probe failed in the last minute, in any run on this Mac, is left out like a limited one.
-    const candidates=[...new Set(chain)].filter(model=>model && !fallback.limited(state,model,time,role) && !probes.failedRecently(model,run) &&
-      !(switched && model===original && record.until>time && !state.rateLimits?.[fallback.limitKey(role,original)]));
-    const target=candidates[0];
+    const target=fallback.preferredRoute(chain,role,state,time,model=>probes.failedRecently(model,run) ||
+      Boolean(switched && model===original && record.until>time && !state.rateLimits?.[fallback.limitKey(role,original)]));
     // Without its own refusal the supervisor goes down to an open-source route only at the ladder's bottom step.
     const ladder=!hit && fallback.held(state,current,role);
     const noWorker=!hit && !ladder && fallback.cannotDispatch(state,current,role,time);

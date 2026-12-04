@@ -2,7 +2,7 @@
 // This resolver never switches a chat. Only explicit requests and observed tool inventories
 // determine the role, model and supported reasoning level.
 const fs=require('node:fs');
-const {keyOf,billingAccount,subscriptionOpenAI,stopIndex,MAINLINE_STOPS,SUBAGENT_STOPS}=require('./model-fallback.cjs');
+const {keyOf,billingAccount,subscriptionOpenAI,stopIndex,MAINLINE_STOPS,SUBAGENT_STOPS,apiBeforeOpenSource}=require('./model-fallback.cjs');
 const {efforts,identity,available,latest,installed,workerBaseline}=require('./model-catalog.cjs');
 const openrouter=()=>require('./openrouter-route.cjs');
 // The executor plans, dispatches and judges the work: it runs at xhigh (Jay 2026-11-26 decision 1). Workers start at
@@ -92,7 +92,12 @@ function resolve(input) {
       selected=order.slice(at+1).find(item=>isOpen(item.id)&&serving(item.id))||order.find(item=>item.id===input.previousModel);basis='open-source-next';
     }else if(worker&&step===RAISE_AT&&!research&&input.previousModel&&allowed.some(item=>item.id===input.previousModel)){
       selected=allowed.find(item=>item.id===input.previousModel);
-    }else selected=allowed[0];
+    }else {
+      const first=allowed[0]?.id;
+      const model=apiBeforeOpenSource(usable.map(item=>item.id),first);
+      selected=usable.find(item=>item.id===model);
+      if(model&&model!==first&&basis==='role-policy')basis='api-before-open-source';
+    }
     if(!selected&&subscriptionMainline){unavailable('主線在 ChatGPT 訂閱上只能派 Terra 訂閱子代理，Terra 訂閱目前不能用或不在派工清單：背景程式會把主線換到下一站，換站後再派這包');continue;}
     if(!selected){unavailable('The requested enabled role/model is unavailable in this tool inventory');continue;}
     if(!override.model&&order[0]&&selected.id!==order[0].id&&refused(order[0].id))restoreAfter=limits[keyOf(order[0].id)]?.until;
