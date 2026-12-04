@@ -18,7 +18,15 @@
 
 候選版：git 專案用 `git rev-parse --short HEAD`（工作樹有未提交修改時加註 `+dirty` 與 `git diff --stat` 摘要）；非 git 專案用交付檔的 `shasum -a 256`。
 
+## GLM 交件的採用條件
+
+主線保留原工作包的實際模型與子代理 handle。收到 GLM 的成果後，用既有派工流程另派一位子代理依契約驗收固定版本，交給驗收者條文、成果和必要環境，請它自行執行受影響案例及必要回歸。驗收包如實回報 PASS 或 FAIL、涵蓋的條文、版本及可讀證據。這項查核在原包採用前完成，同一成果後續照原區段送驗流程。
+
+先收驗收包，在收件狀態登記 `independentReview:{package,revision,status,criteria,evidence}`，其中 `package` 為原包 ID，`revision` 為完整 Git commit 或交付版 SHA-256，`criteria` 為實際驗過的條文 ID，`evidence` 為同一驗收包證據中的絕對路徑。原包採用時，結果檔的 `commit` 填同一版本，`status.independentAcceptancePackage` 填驗收包 ID，程式才會放行。驗收不過就依原收件判定記錄具體缺項。
+
 ## 不合格交付與研究
+
+明確點名「腦殘專家」時，依 `tech-experts` 的「開專家的方法」另開一位跨領域協答，計入原專家名額。先獨立核對原始紀錄，查實一個前提就接著查下一個。呼叫方決定何時收工。由執行主線以 Agent 工具開專家並登記專家諮詢工作包，研究子代理整合獨立核對結果。
 
 同一條文第二次正式不合格會由程式列管。整合線接到知識回收提醒時，依[多次不合格後的知識回收](../../long-task-supervisor/references/acceptance.md#多次不合格後的知識回收)讀取待辦，辦理專案記憶、GitHub 與專家知識庫成果。結案流程檢討由監督留存。
 

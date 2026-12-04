@@ -65,6 +65,39 @@ function collected(file){
 // 20:15 on 2026-11-27, the count stayed at 2, and the redo went to a new subagent instead of the same one.
 const fromSubagent=(before,result)=>before.list==='inFlight'&&typeof before.handle==='string'&&before.handle!=='main'&&
   !before.handle.startsWith('resource:')&&(result.state.list!=='inFlight'||result.verdict?.kind==='fail')&&!result.ruling;
+const glm=model=>['openrouter/z-ai-glm-5.3-flash','z-ai/glm-5.3-flash','openrouter/z-ai/glm-5.3-flash'].includes(model);
+const hasGlm=item=>glm(item?.model)||glm(item?.baseline?.model);
+const handleRef=handle=>String(handle||'').replace(/^agent:/,'');
+const matchesAgent=(agent,handle)=>agent.id===handle||agent.path===handle||
+  (agent.workflow&&'workflow:'+agent.workflow+':'+agent.label===handle);
+function checkGlmAcceptance(item,previous,prior,binding){
+  const checked=prior?.glmAcceptance;
+  if(checked&&checked.revision===item.commit&&checked.reviewerPackage===item.independentAcceptancePackage)return checked;
+  const reviewer=[...(previous?.packages?.completed||[]),...(previous?.packages?.returned||[]).filter(row=>row.integrated)]
+    .find(row=>row.id===item.independentAcceptancePackage&&row.id!==item.id);
+  const report=reviewer?.independentReview;
+  const owner=handleRef(prior?.handle||item.handle),reader=handleRef(reviewer?.handle);
+  const revision=item.commit, ids=item.acceptanceIds||prior?.acceptanceIds||[];
+  const evidence=report?.evidence;
+  if(!owner||!reader||reader==='main'||reader.startsWith('resource:')||owner===reader||!report||report.package!==item.id||
+    !/^(?:[a-f0-9]{40}|(?:sha256:)?[a-f0-9]{64})$/i.test(revision||'')||report.revision!==revision||report.status!=='PASS'||
+    !Array.isArray(report.criteria)||!ids.every(id=>report.criteria.includes(id))||!path.isAbsolute(evidence||'')||
+    ![...(reviewer.resultEvidence||[]),...(reviewer.evidence||[])].includes(evidence)||!fs.existsSync(evidence)||!fs.statSync(evidence).isFile())
+    throw Error('收件 '+item.id+'：GLM 交件須有另一位驗收者對同一版本與全部條文的 PASS 證據，再登記 independentAcceptancePackage 與 commit');
+  if(require('./pace.cjs').agentRuns(binding).some(agent=>matchesAgent(agent,reader)&&matchesAgent(agent,owner)))
+    throw Error('收件 '+item.id+'：GLM 交件與獨立驗收不能使用同一位子代理');
+  return {revision,reviewerPackage:reviewer.id,evidence};
+}
+// Protect direct mark/write as well as collect. Finalising a returned package must keep its verified receipt.
+function validateGlmAdoptions(value,previous,binding){
+  const old=new Map(Object.values(previous?.packages||{}).flat().map(item=>[item.id,item]));
+  const adopted=[...(value.packages.completed||[]),...(value.packages.returned||[]).filter(item=>item.integrated)];
+  for(const item of adopted){
+    const prior=old.get(item.id);
+    if(!hasGlm(item)&&!hasGlm(prior))continue;
+    checkGlmAcceptance(item,previous,prior,binding);
+  }
+}
 // Fewer bookkeeping calls (Jay 2026-11-12; A WebRPA's main line made 516 collect and 150 estimate calls in five days,
 // 160 collects within 3 minutes of another and 81 estimates next to a mark, each call carrying its whole context):
 // collect takes several packages in one validated write, and mark --estimate fills the in-flight baseline with the
@@ -206,6 +239,7 @@ function save(run,binding,value){
   acquire(run);
   const previous=fs.existsSync(output)?JSON.parse(fs.readFileSync(output,'utf8')):null;
   if(workerStart){workerStart.fill(value,previous,binding,run);parse(value,binding);}
+  validateGlmAdoptions(value,previous,binding);
   review?.validateSnapshot(value,previous,run,binding);
   formal.dispatchCheck(run,value,previous);
   rework.dispatchCheck(run,value,previous);
@@ -255,6 +289,8 @@ try{
     if(starting){staggeredMs=machine.staggerWait(run);if(staggeredMs>0)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,staggeredMs);}
     acquire(run);
     const overrides=[],updates=[],counted=[],submittedSegments=[];
+    const priorSnapshot=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
+    const previous=fs.existsSync(priorSnapshot)?JSON.parse(fs.readFileSync(priorSnapshot,'utf8')):null;
     if(command==='resume-observed'){
       const snapshot=JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8'));
       const [threadId,turnId]=positional.slice(3);
@@ -288,6 +324,7 @@ try{
         if(!wpFile)throw Error('No work-package file for '+id+' under '+dir);
         if(overrides.some(item=>item.file===wpFile))throw Error('Work package '+id+' is named twice in one collect');
         const text=fs.readFileSync(wpFile,'utf8'),before=JSON.parse(tagLine(text,'狀態')||'{}');
+        const tracked=Object.values(previous?.packages||{}).flat().find(item=>item.id===id);
         if(submission){
           if(['completed','archived'].includes(before.list))throw Error('送審：'+id+' 已是 '+before.list+'，不能登記送審版本；改登記仍在進行的工作包，或先開新的工作包');
           result.state={...before,submission,submittedAt:new Date().toISOString()};submittedSegments.push(before.segment||tagLine(text,'區段'));
@@ -296,6 +333,13 @@ try{
         if(before.appliedRulings)result.state.appliedRulings=before.appliedRulings;
         if(before.submission && !result.state.submission)result.state.submission=before.submission;
         if(before.questions&&!result.state.questions)result.state.questions=before.questions;
+        if(result.state.list!=='inFlight'){
+          const observed=review&&command==='collect'&&result.verdict?.kind==='adopt'&&
+            before.handle&&!before.model&&!before.baseline?.model&&!tracked?.model&&!tracked?.baseline?.model&&
+            require('./pace.cjs').agentRuns(binding).find(agent=>matchesAgent(agent,handleRef(before.handle)));
+          if(hasGlm(before)||hasGlm(tracked)||hasGlm(observed))result.state.model='openrouter/z-ai-glm-5.3-flash';
+          if(hasGlm(result.state)||result.state.independentReview)result.state.handle=before.handle||tracked?.handle;
+        }
         if(result.state.list==='archived' && (before.submission || before.answers?.some(row=>row.gap)))throw Error('Resolve open evidence or submission before archiving '+id);
         if(result.state.answers?.some(row=>row?.gap) && result.updates.some(u=>u.status==='PASS' && (before.acceptanceIds||listOf(tagLine(text,'驗收條目'))).includes(u.id)))throw Error('An unresolved answer cannot pass acceptance');
         if(result.ruling){
@@ -311,6 +355,16 @@ try{
           if(defects.length&&['returned','completed'].includes(result.state.list)&&!['fail','external'].includes(result.verdict?.kind)&&!commit)
             throw Error('收件 '+id+'：修正包（[缺陷] '+defects.join('、')+'）採用時，結果檔要寫 "commit":"交件的提交"');
           if(commit)result.state.commit=commit;
+        }
+        if(hasGlm(result.state)&&result.verdict?.kind==='adopt'){
+          const delivery={...result.state,id,acceptanceIds:listOf(tagLine(text,'驗收條目'))};
+          result.state.glmAcceptance=checkGlmAcceptance(delivery,previous,tracked||before,binding);
+        }
+        if(hasGlm(result.state)&&before.glmAcceptance&&command!=='submit'&&result.state.list!=='inFlight'&&
+          !['fail','external'].includes(result.verdict?.kind)){
+          result.state.commit??=before.commit;
+          result.state.independentAcceptancePackage??=before.independentAcceptancePackage;
+          result.state.glmAcceptance=before.glmAcceptance;
         }
         if(command==='collect'&&fromSubagent(before,result))
           counted.push(...rework.verdictRows(run,binding,{id,verdict:result.verdict,before,tagIds:listOf(tagLine(text,'驗收條目')),handle:before.handle}));
@@ -332,10 +386,9 @@ try{
     const draft=build(run,binding,stateDir,options,overrides,packageDir);applyAcceptance(draft,updates);reviewed(run,draft,binding,flag('reviewed'));
     const notes=review && command==='collect'?require('./review-followup.cjs').collectionNotes(run).filter(n=>!draft.readCollectionNotes?.includes(n.eventId)):[];
     if(notes.length)draft.readCollectionNotes=[...(draft.readCollectionNotes||[]),...notes.map(n=>n.eventId)];
-    const prior=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
-    const previous=fs.existsSync(prior)?JSON.parse(fs.readFileSync(prior,'utf8')):null;
     workerStart?.fill(draft,previous,binding,run);
     const value=checked(run,binding,draft);
+    validateGlmAdoptions(value,previous,binding);
     review?.validateSnapshot(value,previous,run,binding);
     formal.dispatchCheck(run,value,previous);
     for(const override of overrides){

@@ -10,7 +10,9 @@ const scripts = process.env.CODEX_SUPERVISOR_SCRIPTS ||
 const fallback = require(path.join(scripts, 'model-fallback.cjs'));
 const route = require(path.join(scripts, 'model-route.cjs'));
 const catalog = require(path.join(scripts, 'model-catalog.cjs'));
-const [deepSeek, muse] = require(path.join(scripts, 'openrouter-route.cjs')).choices;
+const openrouter = require(path.join(scripts, 'openrouter-route.cjs'));
+const [deepSeek, muse] = openrouter.choices;
+const [, glm] = openrouter.choicesFor('subagent');
 const opus = 'anthropic/claude-opus-5-5';
 const sonnet = 'anthropic/claude-sonnet-5-5';
 const apiOpus = 'anthropic-apikey/claude-opus-5-5';
@@ -35,13 +37,13 @@ function fixture(t) {
     fs.rmSync(run, {recursive: true, force: true});
   });
 
-  const models = [opus, sonnet, apiOpus, apiSonnet, sol, terra, apiSol, apiTerra, deepSeek.model, muse.model];
+  const models = [opus, sonnet, apiOpus, apiSonnet, sol, terra, apiSol, apiTerra, deepSeek.model, muse.model, glm.model];
   fs.writeFileSync(catalogPath, JSON.stringify({models: models.map(id => ({id, efforts: ['low', 'medium', 'high', 'xhigh', 'max']}))}));
   const configure = (providers = {}) => fs.writeFileSync(configPath, JSON.stringify({
     providers: {
       openrouter: {
-        modelOpenRouterRouting: Object.fromEntries([deepSeek, muse].map(({raw, provider}) => [raw, {only: [provider], allowFallbacks: false}])),
-        modelPinnedReasoningEfforts: Object.fromEntries([deepSeek, muse].map(({raw}) => [raw, 'max'])),
+        modelOpenRouterRouting: Object.fromEntries([deepSeek, muse, glm].map(({raw, provider}) => [raw, {only: [provider], allowFallbacks: false}])),
+        modelPinnedReasoningEfforts: Object.fromEntries([deepSeek, muse, glm].map(({raw}) => [raw, 'max'])),
       },
       ...providers,
     }
@@ -68,8 +70,8 @@ test('V5 agrees across the published ladder and dispatch at all nine tiers', t =
     [sonnet, opus, opus],
     [terra, opus, opus],
     [terra, opus, opus],
-    [deepSeek.model, apiOpus, opus],
-    [deepSeek.model, sol, opus],
+    [muse.model, apiOpus, opus],
+    [muse.model, sol, opus],
     [muse.model, apiSol, apiOpus],
     [muse.model, terra, apiOpus],
     [muse.model, apiTerra, apiOpus],
@@ -139,6 +141,32 @@ test('worker compatibility and the explicitly ordered open-source rework remain 
   const {state, dispatch} = fixture(t);
   const retry = dispatch({failures: 2, previousModel: deepSeek.model, previousEffort: 'max'}).general;
   assert.deepEqual([retry.model, retry.basis], [muse.model, 'open-source-next']);
+  assert.equal(dispatch({failures: 2, previousModel: muse.model, previousEffort: 'max'}).general.model, glm.model);
+  for (const failures of [1, 3]) {
+    const next = dispatch({failures, previousModel: deepSeek.model, previousEffort: 'max'}).general;
+    assert.notEqual(next.model, deepSeek.model);
+    assert.equal(next.reuse, undefined);
+  }
+  for (const failures of [4, 5]) {
+    assert.equal(dispatch({failures, executorModel: deepSeek.model}).general.status, 'unavailable');
+  }
+  assert.equal(dispatch({overrides: {general: {model: deepSeek.model}}}).general.status, 'unavailable');
   state.claudeQuota.plaintext.enabled = false;
   assert.equal(dispatch({executorModel: sol}).general.model, terra);
+});
+
+test('GLM backs up Muse only when its OpenRouter route is eligible', t => {
+  const {state, first, dispatch, now, configure} = fixture(t);
+  state.claudeQuota.step = 8;
+  assert.equal(dispatch().general.model, muse.model);
+  state.rateLimits['executor|'+muse.model] = {until: now + 60000};
+  assert.equal(first('subagent'), glm.model);
+  assert.equal(dispatch().general.model, glm.model);
+  configure({openrouter: {
+    modelOpenRouterRouting: {[glm.raw]: {only: ['unapproved'], allowFallbacks: false}},
+    modelPinnedReasoningEfforts: {[glm.raw]: 'max'},
+  }});
+  state.claudeQuota.openai.held = true;
+  state.rateLimits['executor|anthropic/'] = {until: now + 60000};
+  assert.equal(dispatch().general.status, 'unavailable');
 });
