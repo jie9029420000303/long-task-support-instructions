@@ -80,7 +80,7 @@ function nextStep(t){
   const n=t.failures.length,jay=jayTrigger(t),supervisor=supervisorTrigger(t);
   if(jay)return TRIGGERS[jay]+'，等 Jay 裁決（監督在待決帳問他）；裁決後用 rework.cjs resume 登記他的原話';
   if(supervisor)return TRIGGERS[supervisor]+'，等監督：背景程式叫醒監督，監督從最初需求的角度問專家後用 rework.cjs decide 登記決定，這條才放行；其他工作照常';
-  if(waitsForStudy(t))return '先派研究子代理（用執行主線當下的模型與推理）：定位問題、挑領域，照 tech-experts 的「開專家的方法」每個相關領域開一位專家（Claude Code 的子代理不能再開子代理，由主線開專家、研究子代理整合）；問題不屬五個領域才自己上網查。研究子代理整合後判信心：有信心就交主線派工，信心不足由主線判斷做不做，沒有信心就帶理由再問專家，最多再 '+INNER_ROUNDS+' 輪。只做唯讀查核，研究工作包不列這條。研究交回用 rework.cjs research 登記（qaRecords 寫問答紀錄路徑、confidence、innerRounds），researchAgent 寫研究子代理的代號';
+  if(waitsForStudy(t))return '先派研究子代理（用執行主線當下的模型與推理）：開工就照 tech-experts 派一位腦殘專家協答，計入既有名額；並行定位問題、挑領域，照 tech-experts 的「開專家的方法」每個相關領域開一位專家（Claude Code 的子代理不能再開子代理，由主線開專家、研究子代理整合）；五領域均不適用時，另自行查證。研究子代理附反方問答紀錄、已查實的基本前提及下一個待拆前提，整合後判信心：有信心就交主線派工，信心不足由主線判斷做不做，沒有信心就帶理由再問專家，最多再 '+INNER_ROUNDS+' 輪。只做唯讀查核，研究工作包不列這條。研究交回用 rework.cjs research 登記（qaRecords 寫問答紀錄路徑、confidence、innerRounds），researchAgent 寫研究子代理的代號';
   const decided=t.decisions.at(-1);
   if(decided&&decided.after===n&&n%2===1)return '監督已決定（'+decided.decision+'）：照監督的決定開新的子代理，用執行主線當下的模型與推理，附決定、問答紀錄與前幾次的錯誤摘要；第一步先做驗證小實驗';
   // A failed smoke scenario has no delivery to hand back: its defect gets a fix package (segment-tests.cjs, v1.29.0).
@@ -284,6 +284,15 @@ function questionGate(event,now=Date.now()){
   return records.length?null:'技術提問要先問專家：照 tech-experts 的「開專家的方法」問相關領域，請專家回答根因三題（問題最早在哪一步產生、既有機制為什麼給出錯的答案、推薦做法在哪一層修，有沒有繞過或取代既有機制），提問包附現象、錯誤證據、已試過的做法和打算採用的做法，整合回答後把問答紀錄的絕對路徑寫進 LONG_TASK_EVENT 的 "qaRecords" 再送 question。其他不受影響的工作照做。';
 }
 const named=(records,url)=>{const bare=url.replace(/#.*$/,'').replace(/\/+$/,'');return records.find(record=>record.body.includes(bare));};
+function researchCountercheck(input,records){
+  const report=input?.countercheck;
+  const record=typeof report?.record==='string'&&path.isAbsolute(report.record)&&records.find(row=>realPath(row.path)===realPath(report.record)&&
+    /_腦殘專家_/.test(path.basename(row.path))&&
+    /^[ \t]*(?:[-*][ \t]+)?領域\s*[:：]\s*腦殘專家\s*[,，]\s*協答\s*$/m.test(row.body));
+  need(record&&Array.isArray(report.verifiedPremises)&&report.verifiedPremises.every(text)&&text(report.nextPremise),
+    '研究回交要在 qaRecords 附本次腦殘專家協答的紀錄，並填 countercheck:{record,verifiedPremises,nextPremise}。沒有已查實的前提時 verifiedPremises 填 []');
+  return {record:record.path,verifiedPremises:report.verifiedPremises.map(value=>value.trim()),nextPremise:report.nextPremise.trim()};
+}
 // 關卡二 (Jay 2026-11-23): research lists the direct cause of each failure and their common upstream cause, the excluded
 // causes, and (Jay 2026-11-27 decision 50) the development and test/acceptance environment conditions and the packages
 // and software involved. Skipping research needs the supervisor (decision 49): on workspace E the mainline itself waived
@@ -313,7 +322,7 @@ function reset(run,binding,mode,input,at=new Date().toISOString()){
     need(!none||rounds===INNER_ROUNDS,'沒有信心而且只再問了 '+rounds+' 輪：研究子代理帶著沒有信心的理由再問專家（附上一輪問答紀錄與失敗證據），最多再問 '+INNER_ROUNDS+' 輪；再問滿 '+INNER_ROUNDS+' 輪仍沒有信心才登記，這條改等監督');
     need(['excluded','environment','software','researchAgent'].every(k=>text(input[k]))&&(none||text(input.workPackage))&&
       Array.isArray(input.sources)&&input.sources.length&&input.sources.every(x=>/^https?:\/\//.test(x?.url)),
-      '研究登記要有：excluded（已排除原因）、environment（開發與測試驗收環境的條件：主機、規格、容器、資料、權限與限制）、software（用到的套件與軟體：名稱、版本與已知限制）、researchAgent（研究子代理的代號）、sources（專家或研究子代理查到的外部網址）、qaRecords（專家問答紀錄的路徑；問題不屬五個領域、研究子代理自己上網查時寫 []）、candidates（候選方案）、workPackage（照研究重做的工作包，沒有信心時免）');
+      '研究登記要有：excluded（已排除原因）、environment（開發與測試驗收環境的條件）、software（套件、版本與限制）、researchAgent（研究子代理代號）、sources（外部網址）、qaRecords（含腦殘專家問答紀錄路徑）、countercheck（反方查證摘要）、candidates（候選方案）、workPackage（重做工作包，沒有信心時免）');
     const sinceAt=revising?Date.parse(last.at):Date.parse(covered.at(-1)?.at)||0;
     const trail=researchTrail(binding,input.researchAgent.trim(),sinceAt);
     const records=qaRecords(input.qaRecords??[],sinceAt,{mentioned:trail.mentioned,agent:trail.agent});
@@ -329,7 +338,8 @@ function reset(run,binding,mode,input,at=new Date().toISOString()){
     need(none||chosen&&text(input.selectionReason),'selected 照抄選定候選方案的 approach，selectionReason 寫為什麼選它');
     need(!none||text(input.noConfidenceReason),'noConfidenceReason 寫再問 '+INNER_ROUNDS+' 輪後仍沒有信心的理由，監督會從這裡接手');
     need(none||registered(run,binding,input.workPackage),'workPackage '+input.workPackage+' 還沒登記在派工表');
-    Object.assign(row,{commonCause:input.commonCause.trim(),excluded:input.excluded,environment:input.environment.trim(),software:input.software.trim(),
+    const countercheck=researchCountercheck(input,records);
+    Object.assign(row,{commonCause:input.commonCause.trim(),excluded:input.excluded,environment:input.environment.trim(),software:input.software.trim(),countercheck,
       researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),sources,candidates,
       confidence:input.confidence,innerRounds:rounds,...(revising?{experimentFailure:input.experimentFailure.trim()}:{}),
       ...(chosen?{selected:chosen.approach,selectionReason:input.selectionReason.trim(),solution:chosen.approach}:{}),
@@ -443,7 +453,8 @@ function openingResearch(run,conversation,input,{inherited=false}={}){
   const seen=references.map(item=>{const record=named(records,item.url);return {...item,seenAt:record?record.createdAt:trail.seen(item.url),...(record?{qaRecord:record.path}:{})};});
   const unseen=seen.filter(item=>!item.seenAt).map(item=>item.url);
   need(!unseen.length,'這些參考沒有出現在問答紀錄裡，也不在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、'));
-  return {documented:input.documented,researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),references:seen,environment:input.environment.trim(),
+  const countercheck=researchCountercheck(input,records);
+  return {documented:input.documented,researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),references:seen,environment:input.environment.trim(),countercheck,
     ...(text(input.notFound)?{notFound:input.notFound.trim()}:{}),at:new Date().toISOString()};
 }
 // The opening interview (Jay 2026-12-02 9A, 11A; the decision tree and its rounds adapted from Matt Pocock's grilling,

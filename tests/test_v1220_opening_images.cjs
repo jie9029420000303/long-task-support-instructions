@@ -10,7 +10,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
-const {researchTranscript}=require('./fixtures/research-transcript.cjs');
+const {researchTranscript,countercheckFixture}=require('./fixtures/research-transcript.cjs');
 const ROOT=path.resolve(__dirname,'..');
 const CODEX=path.join(ROOT,'codex/.agents/skills/long-task-supervisor/scripts');
 const CLAUDE=path.join(ROOT,'claude-code/.claude/skills/long-task-supervisor/scripts');
@@ -72,13 +72,13 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     assert.throws(()=>f.notTemp(()=>rework.openingResearch(f.run,f.bound(),{...f.input(early),references:[{url:'https://github.com/example/ocr'}]})),/license/);
   });
   test(platform+': checked opening research keeps the searches and when each reference was seen',t=>{
-    const f=opening(t),start=Date.now()+1000;
+    const f=opening(t),start=Date.now()+1000,counter=countercheckFixture(t,f.root);
     const agent=researchTranscript({t,root:f.root,scripts,agent:'open_research',startAt:start,
-      steps:[{search:'ocr tile batch github'},{text:'Found https://github.com/example/ocr MIT'}]});
-    const record=f.notTemp(()=>rework.openingResearch(f.run,f.bound(),f.input(agent)));
+      steps:[{search:'ocr tile batch github'},{text:'Found https://github.com/example/ocr MIT'},{text:counter.countercheck.record}]});
+    const record=f.notTemp(()=>rework.openingResearch(f.run,f.bound(),{...f.input(agent),...counter}));
     assert.equal(record.researchAgent,agent);assert.equal(record.documented,true);assert.equal(record.searches.length,1);
     assert.equal(record.references[0].seenAt,new Date(start+1000).toISOString());
-    const none=f.notTemp(()=>rework.openingResearch(f.run,f.bound(),{...f.input(agent),references:[],notFound:'searched GitHub and the vendor docs, nothing reusable'}));
+    const none=f.notTemp(()=>rework.openingResearch(f.run,f.bound(),{...f.input(agent),...counter,references:[],notFound:'searched GitHub and the vendor docs, nothing reusable'}));
     assert.match(none.notFound,/nothing reusable/);
   });
 }

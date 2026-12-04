@@ -11,7 +11,7 @@ const os=require('node:os');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {spawnSync}=require('node:child_process');
-const {researchTranscript}=require('./fixtures/research-transcript.cjs');
+const {researchTranscript,countercheckFixture}=require('./fixtures/research-transcript.cjs');
 const ROOT=path.resolve(__dirname,'..');
 const CODEX=path.join(ROOT,'codex/.agents/skills/long-task-supervisor/scripts');
 const CLAUDE=path.join(ROOT,'claude-code/.claude/skills/long-task-supervisor/scripts');
@@ -75,9 +75,11 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   });
   test(platform+': registered research keeps the searches, when each source was seen and the chosen candidate',t=>{
     const f=fixture(t,platform,scripts);
+    const counter=countercheckFixture(t,f.root);
     const start=Date.now()+1000;
-    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:platform==='codex'?[{terra:'ocr tiles slow batch'},...searched.slice(1)]:searched,startAt:start});
-    const r=f.register({...f.base,researchAgent});
+    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...(platform==='codex'?[{terra:'ocr tiles slow batch'},...searched.slice(1)]:searched),{text:counter.countercheck.record}],startAt:start});
+    assert.match(f.register({...f.base,researchAgent}).stderr,/countercheck/);
+    const r=f.register({...f.base,...counter,researchAgent});
     assert.equal(r.status,0,r.stderr);
     assert.match(JSON.parse(r.stdout).next,/驗證小實驗/,'the redo starts with the confirming experiment');
     const row=f.history().find(item=>item.kind==='reset');
@@ -91,12 +93,13 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   // registered, and the criterion waits for the supervisor.
   test(platform+': research without confidence registers only after two more rounds and then waits for the supervisor',t=>{
     const f=fixture(t,platform,scripts);
-    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:searched});
+    const counter=countercheckFixture(t,f.root);
+    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...searched,{text:counter.countercheck.record}]});
     const {candidates,selected,selectionReason,workPackage,...rest}=f.base;
     const reason='issue 42 and the docs only cover ocr 4, we run 3.1';
-    let r=f.register({...rest,researchAgent,confidence:'none',innerRounds:1,noConfidenceReason:reason});
+    let r=f.register({...rest,...counter,researchAgent,confidence:'none',innerRounds:1,noConfidenceReason:reason});
     assert.equal(r.status,1);assert.match(r.stderr,/最多再問 2 輪/);
-    r=f.register({...rest,researchAgent,confidence:'none',innerRounds:2,noConfidenceReason:reason});
+    r=f.register({...rest,...counter,researchAgent,confidence:'none',innerRounds:2,noConfidenceReason:reason});
     assert.equal(r.status,0,r.stderr);
     assert.match(JSON.parse(r.stdout).next,/等監督/);
     const row=f.history().find(item=>item.kind==='reset');
