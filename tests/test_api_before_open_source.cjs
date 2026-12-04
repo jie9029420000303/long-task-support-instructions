@@ -11,8 +11,8 @@ const fallback = require(path.join(scripts, 'model-fallback.cjs'));
 const route = require(path.join(scripts, 'model-route.cjs'));
 const catalog = require(path.join(scripts, 'model-catalog.cjs'));
 const openrouter = require(path.join(scripts, 'openrouter-route.cjs'));
-const [deepSeek, muse] = openrouter.choices;
-const [, glm] = openrouter.choicesFor('subagent');
+const [glm, muse] = openrouter.choices;
+const retired = 'openrouter/deepseek-deepseek-v4.1-flash-1017';
 const opus = 'anthropic/claude-opus-5-5';
 const sonnet = 'anthropic/claude-sonnet-5-5';
 const apiOpus = 'anthropic-apikey/claude-opus-5-5';
@@ -37,13 +37,13 @@ function fixture(t) {
     fs.rmSync(run, {recursive: true, force: true});
   });
 
-  const models = [opus, sonnet, apiOpus, apiSonnet, sol, terra, apiSol, apiTerra, deepSeek.model, muse.model, glm.model];
+  const models = [opus, sonnet, apiOpus, apiSonnet, sol, terra, apiSol, apiTerra, retired, muse.model, glm.model];
   fs.writeFileSync(catalogPath, JSON.stringify({models: models.map(id => ({id, efforts: ['low', 'medium', 'high', 'xhigh', 'max']}))}));
   const configure = (providers = {}) => fs.writeFileSync(configPath, JSON.stringify({
     providers: {
       openrouter: {
-        modelOpenRouterRouting: Object.fromEntries([deepSeek, muse, glm].map(({raw, provider}) => [raw, {only: [provider], allowFallbacks: false}])),
-        modelPinnedReasoningEfforts: Object.fromEntries([deepSeek, muse, glm].map(({raw}) => [raw, 'max'])),
+        modelOpenRouterRouting: Object.fromEntries([glm, muse].map(({raw, provider}) => [raw, {only: [provider], allowFallbacks: false}])),
+        modelPinnedReasoningEfforts: Object.fromEntries([glm, muse].map(({raw}) => [raw, 'max'])),
       },
       ...providers,
     }
@@ -101,18 +101,18 @@ test('monthly and balance refusals narrow the API choices without changing ordin
 
   state.rateLimits['executor|openai-apikey/'] = {until: now + 10000};
   state.rateLimits['supervisor|openai-apikey/'] = {until: now + 10000};
-  assert.deepEqual(['subagent', 'supervisor', 'executor'].map(first), [muse.model, deepSeek.model, deepSeek.model]);
-  assert.equal(dispatch({roles: ['executor']}).executor.model, deepSeek.model);
+  assert.deepEqual(['subagent', 'supervisor', 'executor'].map(first), [muse.model, glm.model, glm.model]);
+  assert.equal(dispatch({roles: ['executor']}).executor.model, glm.model);
   assert.equal(fallback.ladderOf(state, now + 10001).roles.executor.first, apiOpus);
 });
 
 test('mainline priority observes the probe exclusions and workers wait without eligible routes', t => {
   const {state, now, configure, dispatch} = fixture(t);
-  const order = [...fallback.chainFor('executor'), deepSeek.model, muse.model];
+  const order = [...fallback.chainFor('executor'), glm.model, muse.model];
   state.claudeQuota.step = 6;
   assert.equal(fallback.preferredRoute(order, 'executor', state, now, model => model === apiOpus), sol);
   state.claudeQuota.step = 8;
-  const blocked = new Set([terra, apiTerra, deepSeek.model, muse.model, apiOpus]);
+  const blocked = new Set([terra, apiTerra, glm.model, muse.model, apiOpus]);
   assert.equal(fallback.preferredRoute(order, 'executor', state, now, model => blocked.has(model)), apiSol);
 
   configure({openrouter: {disabled: true}});
@@ -129,8 +129,8 @@ test('research keeps the executor model and thinking, including API, and waits w
   assert.deepEqual([research.model, research.effort, research.basis], [apiOpus, 'high', 'executor-equivalent']);
   assert.equal(dispatch({...input, executorModel: undefined}).general.status, 'unavailable');
   assert.equal(dispatch({...input, executorEffort: undefined}).general.status, 'unavailable');
-  const open = dispatch({...input, executorModel: deepSeek.model, executorEffort: undefined}).general;
-  assert.deepEqual([open.model, open.effort], [deepSeek.model, 'max']);
+  const open = dispatch({...input, executorModel: glm.model, executorEffort: undefined}).general;
+  assert.deepEqual([open.model, open.effort], [glm.model, 'max']);
   state.apiMonth = {until: now + 10000, basis: 'monthly quota'};
   assert.equal(dispatch(input).general.status, 'unavailable');
   const restored = dispatch({...input, executorModel: sol}).general;
@@ -139,18 +139,22 @@ test('research keeps the executor model and thinking, including API, and waits w
 
 test('worker compatibility and the explicitly ordered open-source rework remain enforced', t => {
   const {state, dispatch} = fixture(t);
-  const retry = dispatch({failures: 2, previousModel: deepSeek.model, previousEffort: 'max'}).general;
+  const retry = dispatch({failures: 2, previousModel: retired, previousEffort: 'max'}).general;
   assert.deepEqual([retry.model, retry.basis], [muse.model, 'open-source-next']);
   assert.equal(dispatch({failures: 2, previousModel: muse.model, previousEffort: 'max'}).general.model, glm.model);
   for (const failures of [1, 3]) {
-    const next = dispatch({failures, previousModel: deepSeek.model, previousEffort: 'max'}).general;
-    assert.notEqual(next.model, deepSeek.model);
+    const next = dispatch({failures, previousModel: retired, previousEffort: 'max'}).general;
+    assert.notEqual(next.model, retired);
     assert.equal(next.reuse, undefined);
   }
   for (const failures of [4, 5]) {
-    assert.equal(dispatch({failures, executorModel: deepSeek.model}).general.status, 'unavailable');
+    assert.equal(dispatch({failures, executorModel: retired}).general.status, 'unavailable');
   }
-  assert.equal(dispatch({overrides: {general: {model: deepSeek.model}}}).general.status, 'unavailable');
+  assert.equal(dispatch({overrides: {general: {model: retired}}}).general.status, 'unavailable');
+  assert.equal(dispatch({roles: ['executor'], overrides: {executor: {model: retired}}}).executor.status, 'unavailable');
+  assert.equal(dispatch({research: true, failures: 2, executorModel: retired, executorEffort: 'max'}).general.status, 'unavailable');
+  assert.deepEqual(fallback.openRoutes('executor', {model: retired}).map(route => route.model), [glm.model, muse.model]);
+
   state.claudeQuota.plaintext.enabled = false;
   assert.equal(dispatch({executorModel: sol}).general.model, terra);
 });

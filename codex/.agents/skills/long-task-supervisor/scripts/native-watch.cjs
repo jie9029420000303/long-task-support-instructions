@@ -1146,6 +1146,10 @@ async function handleRateLimits({fresh=false}={}) {
   // 清票's executor was judged silent the moment a turn it had started on Opus before the 14:56 switch ended, and was
   // moved on to Terra although Opus had answered all along).
   for (const [id,record] of Object.entries(state.modelSwitch||{})) {
+    if(record.current?.startsWith('openrouter/')&&!require('./openrouter-route.cjs').isOpen(record.current)){
+      if(record.delivery){delete record.delivery;dirty=true;}
+      continue;
+    }
     if (record.restored || record.takenAt || record.delivery) continue;
     const turn=fallback.settingsOf(id);
     if (!turn?.turnId || !(Date.parse(turn.at)>=record.since)) continue;
@@ -1280,7 +1284,7 @@ async function handleRateLimits({fresh=false}={}) {
     }
     if(!hit && target===current)continue;
     // A chat waiting for a free route that is already set to that route and still working needs no notice (2026-11-23
-    // WebRPA -22: set to DeepSeek since 16:24, its turn running, told at 16:36 to use DeepSeek). A real refusal always
+    // WebRPA -22: set to an OpenRouter model since 16:24 and told to use the same model while its turn was running). A real refusal always
     // gets its continuation: the turn it stopped does not resume by itself.
     if(hit?.waitingOnly && target===observed && await targetBusy(id)){delete waiting[id];checkpoint();continue;}
     const floor=ladder && fallback.subscriptionOpenAI(current) && require('./claude-quota.cjs').openaiHeld(state);

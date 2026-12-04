@@ -1,6 +1,6 @@
 // Model orders (Jay 2026-10-11, revised 2026-11-21, 2026-11-25 and 2026-11-26 decisions 19-21): the supervisor and the
 // executor share one order, Claude subscription Opus -> Claude API Opus (monthly; skipped once known used up) ->
-// subscription Sol -> OpenAI API Sol -> subscription Terra -> OpenAI API Terra -> DeepSeek -> Muse. Subagents go
+// subscription Sol -> OpenAI API Sol -> subscription Terra -> OpenAI API Terra -> GLM -> Muse. Subagents go
 // subscription Sonnet -> subscription Terra -> Muse, with GLM as its backup. Ordinary workers skip the direct API slots without
 // renumbering the ladder. A role moves down when refused or when the quota ladder (claude-quota.cjs) keeps it from
 // the front stops, and comes back when the limit resets or the ladder rises. opencodex records every request in usage.jsonl with conversationId =
@@ -519,7 +519,7 @@ function settingsOf(threadId){
           if(row.type==='turn_context')return {turnId:p.turn_id,model:p.model||null,effort:p.effort||null,approvalPolicy:p.approval_policy||null,
             reviewer:p.approvals_reviewer||null,sandbox:p.sandbox_policy?.type||null,at:row.timestamp,...(applied?{applied}:{})};
           // What the chat is set to run from its next turn on. The turn in progress keeps the model it started with,
-          // so this can differ from the turn's own model (2026-11-23 工區 E: set to Opus at 13:17, the turn stayed on DeepSeek until 13:37).
+          // so this can differ from the turn's own model (2026-11-23 工區 E: set to Opus at 13:17, the turn stayed on an OpenRouter model until 13:37).
           if(!applied&&row.type==='event_msg'&&p?.type==='thread_settings_applied'&&p.thread_settings?.model)applied={model:p.thread_settings.model,at:row.timestamp};
         }catch{}
       }

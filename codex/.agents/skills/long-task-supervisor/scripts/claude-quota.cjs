@@ -218,7 +218,7 @@ function list(provider){
 }
 // OpenCodex's experimental plaintextV2AgentMessages carries the messages between chats as plain text, so a mainline on
 // the ChatGPT subscription and a worker of any other provider read each other (2026-11-28 00:16: Opus to the
-// subscription Terra and the subscription Sol to DeepSeek both passed). Without it the platform encrypts the task for
+// subscription Terra and the subscription Sol to OpenRouter both passed). Without it the platform encrypts the task for
 // the ChatGPT backend, any other provider refuses it, and a mainline on the subscription again hands work only to the
 // subscription Terra (decision 37). The running proxy's answer counts: the setting takes effect only once it restarts.
 // Jay 2026-11-28「A，放寬子代理跟主線同家的限制…背景程式加檢查 plaintext 設定還開著」.
@@ -306,7 +306,7 @@ async function refresh(state,now=Date.now(),run=null,{force=false}={}){
   for(const provider of [data,reading.openai])if(provider&&!provider.error)actions.push(...await applyStops(provider,ledger,now));
   if(actions.some(action=>!action.error))saveStops(file,ledger);
   // A failed read says nothing about quota (Jay 2026-11-28 1A: at 09:28 one failed ocx call put workspace E's supervisor
-  // on DeepSeek for five minutes). The last good reading stays, nobody is moved, and it reads again in two minutes; after
+  // on an OpenRouter model for five minutes). The last good reading stays, nobody is moved, and it reads again in two minutes; after
   // 30 minutes of failures the supervisor hears once (native-watch). Without any good reading yet, nobody is moved either.
   const failure=data?.error||reading.openai?.error;
   if(failure){

@@ -11,15 +11,15 @@ const watcher = path.join(scripts,'native-watch.cjs');
 const subscription = 'anthropic/claude-opus-5-5';
 const paid = 'anthropic-apikey/claude-opus-5-5';
 const sol = 'gpt-6.2-sol';
-// Jay 2026-11-26 decision 21 (replacing 2026-11-22's Muse first): the open-source stops go DeepSeek first, Muse second,
-// for every role. The order below is only OpenCodex's selection list; the watcher sets its own.
+// OpenCodex's selection list is separate from the watcher and worker priorities.
 const cheap = new Map([
   ['meta/muse-ember',['google-vertex/global','meta']],
-  ['deepseek/deepseek-v4.1-flash-1017',['ambient/fp4','pearl-research/fp8']]
+  ['z-ai/glm-5.3-flash',['pareto-inference/nvfp4']]
 ]);
 const slug = raw => 'openrouter/'+raw.replace('/','-');
 const fourths = [...cheap.keys()].map(slug);
-const muse = slug('meta/muse-ember'), deepseek = slug('deepseek/deepseek-v4.1-flash-1017');
+const muse = slug('meta/muse-ember'), glm = slug('z-ai/glm-5.3-flash');
+const retired=slug('deepseek/deepseek-v4.1-flash-1017');
 const executor = 'executor-qa', supervisor = 'supervisor-qa';
 const sha = text => crypto.createHash('sha256').update(text).digest('hex');
 const read = file => JSON.parse(fs.readFileSync(file,'utf8'));
@@ -53,7 +53,7 @@ function sandbox(t,{state={},preferred,policy}={}) {
   const catalog = path.join(home,'opencodex-catalog.json'), usage = path.join(proxyHome,'usage.jsonl');
   write(catalog,{models:[subscription,paid,sol,...fourths].map(id=>({slug:id,visibility:'list',supported_reasoning_levels:[{effort:'high'},{effort:'max'}]}))});
   write(path.join(proxyHome,'config.json'),{providers:{openrouter:{disabled:false,enforceSelectedModels:true,selectedModels:[...cheap.keys()],
-    modelOpenRouterRouting:Object.fromEntries([...cheap].map(([id,endpoints])=>[id,{order:endpoints,only:endpoints,allowFallbacks:true}])),
+    modelOpenRouterRouting:Object.fromEntries([...cheap].map(([id,endpoints])=>[id,{order:endpoints,only:endpoints,allowFallbacks:endpoints.length>1}])),
     modelPinnedReasoningEfforts:Object.fromEntries([...cheap.keys()].map(id=>[id,'max']))}}});
   fs.writeFileSync(usage,'');
   const rollout = id => path.join(logs,'rollout-test-'+id+'.jsonl');
@@ -142,7 +142,7 @@ test('the approved explicit choice is used at max when the third model refuses a
   assert.equal(f.calls().find(call=>call.model===preferred).thinking,'max');
 });
 
-test('an empty Muse price list sends the executor directly to eligible DeepSeek at max',async t=>{
+test('an empty Muse price list sends the executor directly to eligible GLM at max',async t=>{
   const f=sandbox(t,{state:initialState()});
   const config=read(f.config);
   config.providers.openrouter.modelOpenRouterRouting['meta/muse-ember']={
@@ -151,15 +151,15 @@ test('an empty Muse price list sends the executor directly to eligible DeepSeek 
   write(f.config,config);
   f.refuse(executor,sol);
   await f.start();
-  await waitFor(()=>f.calls().some(call=>call.model===deepseek),'no continuation on DeepSeek');
+  await waitFor(()=>f.calls().some(call=>call.model===glm),'no continuation on GLM');
   const calls=f.calls().filter(call=>fourths.includes(call.model));
-  assert.deepEqual(calls.map(c=>[c.threadId,c.model,c.thinking]),[[executor,deepseek,'max']]);
+  assert.deepEqual(calls.map(c=>[c.threadId,c.model,c.thinking]),[[executor,glm,'max']]);
 });
 
 test('unrestricted supplier fallback or changed effort cannot silently consume a fourth route',async t=>{
   const f=sandbox(t,{state:initialState()});
   const config=read(f.config),provider=config.providers.openrouter;
-  delete provider.modelOpenRouterRouting['deepseek/deepseek-v4.1-flash-1017'].only;
+  delete provider.modelOpenRouterRouting['z-ai/glm-5.3-flash'].only;
   provider.modelPinnedReasoningEfforts['meta/muse-ember']='low';
   write(f.config,config);
   f.refuse(executor,sol);
@@ -191,7 +191,7 @@ test('a fourth-route 429 continues the same executor on the other eligible model
   await f.start();
   await waitFor(()=>f.calls().some(call=>call.threadId===executor&&fourths.includes(call.model)),'no default fourth model');
   const first=f.calls().find(call=>fourths.includes(call.model)).model;
-  assert.equal(first,deepseek,'with no preference bound to the run the executor takes DeepSeek before Muse');
+  assert.equal(first,glm,'with no preference bound to the run the executor takes GLM before Muse');
   const other=fourths.find(model=>model!==first);
   f.context(executor,first);
   f.refuse(executor,first);
@@ -200,8 +200,7 @@ test('a fourth-route 429 continues the same executor on the other eligible model
   assert.ok(!f.calls().some(call=>call.threadId===supervisor&&fourths.includes(call.model)));
 });
 
-// Jay 2026-11-26 decision 20: a worker keeps its own order whatever the mainline runs, so an open-source worker takes
-// DeepSeek first at max even under a Muse mainline, and only a model this inventory offers. A mainline on the ChatGPT
+// An OpenRouter worker takes Muse first, even under a GLM mainline. A mainline on the ChatGPT
 // subscription is the exception (2026-11-27 decision 37): it can only hand work to the subscription Terra.
 test('ordinary workers use Muse at max and never fall back to DeepSeek from the legacy inventory',t=>{
   const f=sandbox(t);
@@ -212,8 +211,8 @@ test('ordinary workers use Muse at max and never fall back to DeepSeek from the 
     const input={supervisorModel:sol,executorModel:model,roles:['general'],catalogs:{subagent:inventory}};
     const worker=f.resolveWorker(input);
     assert.deepEqual([worker.status,worker.model,worker.effort],['ready',muse,'max'],'under '+model);
-    f.offer([deepseek]);
-    assert.equal(f.resolveWorker({...input,catalogs:{subagent:[{id:deepseek,efforts:['max']}]}}).status,'unavailable');
+    f.offer([retired]);
+    assert.equal(f.resolveWorker({...input,catalogs:{subagent:[{id:retired,efforts:['max']}]}}).status,'unavailable');
     f.offer([]);
     assert.equal(f.resolveWorker({...input,catalogs:{subagent:[]}}).status,'unavailable');
     f.offer(fourths);
@@ -227,8 +226,7 @@ test('at the 4th failure the observed executor model must be approved for implem
   for(const model of fourths){
     f.context(executor,model);
     const row=f.resolveWorker({supervisorModel:sol,executorModel:sol,roles:['general'],failures:4,catalogs:{subagent:catalog}},executor);
-    if(model===deepseek)assert.equal(row.status,'unavailable');
-    else assert.deepEqual([row.model,row.effort,row.basis],[model,'max','executor-equivalent']);
+    assert.deepEqual([row.model,row.effort,row.basis],[model,'max','executor-equivalent']);
   }
 });
 
@@ -257,16 +255,27 @@ test('manual selection leaves recovery enabled; a supervisor exhausts both appro
   const state=initialState();
   // A preference for the executor must not change the order for the supervisor.
   state.rateLimits['anthropic-apikey/'].until=Date.now()+6000;
-  const f=sandbox(t,{state,preferred:deepseek,policy:{modelPolicy:'automatic'}});
+  const f=sandbox(t,{state,preferred:glm,policy:{modelPolicy:'automatic'}});
   f.refuse(supervisor,sol);
   await f.start();
   const models=()=>f.calls().filter(c=>c.threadId===supervisor&&c.model);
-  await waitFor(()=>models().some(c=>c.model===deepseek),'no interim supervisor');
-  f.context(supervisor,deepseek);f.refuse(supervisor,deepseek);
+  await waitFor(()=>models().some(c=>c.model===glm),'no interim supervisor');
+  f.context(supervisor,glm);f.refuse(supervisor,glm);
   await waitFor(()=>models().some(c=>c.model===muse),'no second interim supervisor');
   f.context(supervisor,muse);
   await waitFor(()=>models().some(c=>c.model===paid),'higher route never reclaimed review');
-  assert.deepEqual(models().map(c=>[c.model,c.thinking]),[[deepseek,'max'],[muse,'max'],[paid,'high']],'DeepSeek, then Muse, then back up');
+  assert.deepEqual(models().map(c=>[c.model,c.thinking]),[[glm,'max'],[muse,'max'],[paid,'high']],'GLM, then Muse, then back up');
+});
+
+test('a pending switch to a retired model is replaced without resending the old request',async t=>{
+  const state=initialState();
+  state.rateLimits['executor|'+sol]={until:Date.now()+60000,since:Date.now()-1000};
+  Object.assign(state.modelSwitch[executor],{current:retired,delivery:{key:'old-route',prompt:'Use the old route',effort:'max'}});
+  const f=sandbox(t,{state,preferred:retired});
+  f.context(executor,retired);
+  await f.start();
+  await waitFor(()=>f.calls().some(call=>call.threadId===executor&&call.model===glm),'the watcher did not replace the retired route');
+  assert.equal(f.calls().some(call=>call.model===retired),false);
 });
 
 test('an explicit lock and an unmigrated legacy lock both suppress quota and ordinary delivery restoration',async t=>{

@@ -151,12 +151,12 @@ test('a malformed API request does not trigger a paid fallback from an old or qu
 });
 
 test('an executor can prefer an eligible fourth model and an exhausted supervisor can use the default fourth model',async()=>{
-  const f=fixture(),model='openrouter/deepseek-deepseek-v4.1-flash-1017',fourth={model,effort:'max'};
+  const f=fixture(),model='openrouter/z-ai-glm-5.3-flash',fourth={model,effort:'max'};
   try{
     const catalogFile=path.join(f.root,'models.json'),catalog=read(f.env.OPENCODEX_MODEL_CATALOG);
     f.env.OPENCODEX_HOME=f.root;
-    const raw='deepseek/deepseek-v4.1-flash-1017';
-    save(path.join(f.root,'config.json'),{providers:{openrouter:{modelPinnedReasoningEfforts:{[raw]:'max'},modelOpenRouterRouting:{[raw]:{only:['ambient/fp4'],allowFallbacks:false}}}}});
+    const raw='z-ai/glm-5.3-flash';
+    save(path.join(f.root,'config.json'),{providers:{openrouter:{modelPinnedReasoningEfforts:{[raw]:'max'},modelOpenRouterRouting:{[raw]:{only:['pareto-inference/nvfp4'],allowFallbacks:false}}}}});
     const entry={slug:model,visibility:'list',supported_reasoning_levels:[{effort:'max'}]};
     catalog.models.push(entry);save(catalogFile,catalog);f.env.OPENCODEX_MODEL_CATALOG=catalogFile;
     const bindingFile=path.join(f.run,'binding.json');save(bindingFile,{...f.binding,fourthExecutorModel:fourth});
