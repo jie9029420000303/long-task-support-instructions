@@ -36,7 +36,7 @@ function fixture(t) {
   });
 
   const models = [opus, sonnet, apiOpus, apiSonnet, sol, terra, apiSol, apiTerra, deepSeek.model, muse.model];
-  fs.writeFileSync(catalogPath, JSON.stringify({models: models.map(id => ({id, efforts: ['medium', 'high', 'xhigh', 'max']}))}));
+  fs.writeFileSync(catalogPath, JSON.stringify({models: models.map(id => ({id, efforts: ['low', 'medium', 'high', 'xhigh', 'max']}))}));
   const configure = (providers = {}) => fs.writeFileSync(configPath, JSON.stringify({
     providers: {
       openrouter: {
@@ -62,37 +62,77 @@ function fixture(t) {
   return {state, now, first, dispatch, configure};
 }
 
-test('at the same quota tier an open-source worker is replaced by the first direct API, but a subscription supervisor stays', t => {
+test('V5 agrees across the published ladder and dispatch at all nine tiers', t => {
   const {state, first, dispatch, now} = fixture(t);
-  assert.equal(first('subagent'), apiSonnet);
-  assert.equal(first('supervisor'), sol, 'an ordinary non-open-source choice takes priority over an API before the floor');
-  assert.equal(first('executor'), opus);
-  assert.equal(fallback.next(sonnet, 'subagent', state, now), apiSonnet);
-  assert.deepEqual(
-    [dispatch().general.model, dispatch().general.basis],
-    [apiSonnet, 'api-before-open-source']
-  );
-  assert.equal(dispatch({roles: ['executor']}).executor.model, opus);
+  const expected = [
+    [sonnet, opus, opus],
+    [terra, opus, opus],
+    [terra, opus, opus],
+    [deepSeek.model, apiOpus, opus],
+    [deepSeek.model, sol, opus],
+    [muse.model, apiSol, apiOpus],
+    [muse.model, terra, apiOpus],
+    [muse.model, apiTerra, apiOpus],
+    [muse.model, apiOpus, apiOpus],
+  ];
+
+  for (const [step, models] of expected.entries()) {
+    state.claudeQuota.step = step;
+    assert.deepEqual(['subagent', 'supervisor', 'executor'].map(first), models, 'published tier ' + step);
+    const {general, ui, executor} = dispatch({roles: ['general', 'ui', 'executor']});
+    assert.deepEqual([general.model, ui.model, executor.model], [models[0], models[0], models[2]], 'dispatch tier ' + step);
+  }
+
+  assert.equal(fallback.next(sonnet, 'subagent', state, now), muse.model);
+  assert.equal(dispatch({roles: ['executor']}).executor.basis, 'claude-api-before-openai');
 });
 
-test('API month blocks and billing blocks still apply when the ladder would pick open source', t => {
+test('monthly and balance refusals narrow the API choices without changing ordinary worker routing', t => {
   const {state, first, dispatch, now} = fixture(t);
+  state.claudeQuota.step = 8;
+  state.claudeQuota.openai.held = true;
+  assert.deepEqual(['subagent', 'supervisor', 'executor'].map(first), [muse.model, apiOpus, apiOpus]);
+
   state.apiMonth = {until: now + 10000, basis: 'monthly quota'};
-  assert.equal(first('subagent'), apiTerra);
-  assert.equal(dispatch().general.model, apiTerra);
+  assert.deepEqual(['subagent', 'supervisor', 'executor'].map(first), [muse.model, apiSol, apiTerra]);
+  assert.equal(dispatch({roles: ['executor']}).executor.model, apiTerra);
+
   state.rateLimits['executor|openai-apikey/'] = {until: now + 10000};
-  assert.equal(first('subagent'), deepSeek.model);
-  assert.equal(dispatch().general.model, deepSeek.model);
-  assert.equal(fallback.ladderOf(state, now + 10001).roles.subagent.first, apiSonnet);
+  state.rateLimits['supervisor|openai-apikey/'] = {until: now + 10000};
+  assert.deepEqual(['subagent', 'supervisor', 'executor'].map(first), [muse.model, deepSeek.model, deepSeek.model]);
+  assert.equal(dispatch({roles: ['executor']}).executor.model, deepSeek.model);
+  assert.equal(fallback.ladderOf(state, now + 10001).roles.executor.first, apiOpus);
 });
 
-test('when there are no ordinary candidates left, the watcher checks earlier APIs without retrying known failed routes', t => {
+test('mainline priority observes the probe exclusions and workers wait without eligible routes', t => {
   const {state, now, configure, dispatch} = fixture(t);
-  const order = [...fallback.chainFor('subagent'), deepSeek.model, muse.model];
-  const blocked = new Set([deepSeek.model, muse.model, apiSonnet]);
-  assert.equal(fallback.preferredRoute(order, 'subagent', state, now, model => blocked.has(model)), apiTerra);
-  configure({'anthropic-apikey': {disabled: true}});
-  assert.equal(dispatch().general.model, apiTerra);
+  const order = [...fallback.chainFor('executor'), deepSeek.model, muse.model];
+  state.claudeQuota.step = 6;
+  assert.equal(fallback.preferredRoute(order, 'executor', state, now, model => model === apiOpus), sol);
+  state.claudeQuota.step = 8;
+  const blocked = new Set([terra, apiTerra, deepSeek.model, muse.model, apiOpus]);
+  assert.equal(fallback.preferredRoute(order, 'executor', state, now, model => blocked.has(model)), apiSol);
+
+  configure({openrouter: {disabled: true}});
+  state.claudeQuota.openai.held = true;
+  state.rateLimits['executor|anthropic/'] = {until: now + 10000};
+  assert.equal(fallback.ladderOf(state, now).roles.subagent.first, null);
+  assert.equal(dispatch().general.status, 'unavailable');
+});
+
+test('research keeps the executor model and thinking, including API, and waits when the route is refused', t => {
+  const {state, dispatch, now} = fixture(t);
+  const input = {research: true, failures: 2, executorModel: apiOpus, executorEffort: 'high'};
+  const research = dispatch(input).general;
+  assert.deepEqual([research.model, research.effort, research.basis], [apiOpus, 'high', 'executor-equivalent']);
+  assert.equal(dispatch({...input, executorModel: undefined}).general.status, 'unavailable');
+  assert.equal(dispatch({...input, executorEffort: undefined}).general.status, 'unavailable');
+  const open = dispatch({...input, executorModel: deepSeek.model, executorEffort: undefined}).general;
+  assert.deepEqual([open.model, open.effort], [deepSeek.model, 'max']);
+  state.apiMonth = {until: now + 10000, basis: 'monthly quota'};
+  assert.equal(dispatch(input).general.status, 'unavailable');
+  const restored = dispatch({...input, executorModel: sol}).general;
+  assert.deepEqual([restored.model, restored.effort], [sol, 'high']);
 });
 
 test('worker compatibility and the explicitly ordered open-source rework remain enforced', t => {

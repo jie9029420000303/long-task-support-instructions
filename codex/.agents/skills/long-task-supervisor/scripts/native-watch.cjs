@@ -1223,7 +1223,9 @@ async function handleRateLimits({fresh=false}={}) {
     if(role==='subagent'){
       const target=fallback.next(hit.model,role,state,Date.now());
       const notice='rate-subagent-'+fallback.hashId(id+'/'+hit.at);
-      await sendAndRead(binding.executorId,'子代理 '+(hit.path||id)+' 遇額度限速。'+(target?'依子代理順位重派，候選為 '+target+'。':'依派工清單與 model-fallback.json 重查可用模型，先繼續其他工作。'),notice);
+      await sendAndRead(binding.executorId,'子代理 '+(hit.path||id)+' 遇額度限速。按原工作包角色重跑 model-route。'+
+        (target?'一般與介面子代理候選為 '+target+'。':'一般與介面子代理暫無可用候選。')+
+        '研究沿用主線的模型與推理，該路線受限時先繼續其他工作。',notice);
       delete waiting[id];checkpoint();continue;
     }
     if(record?.delivery){

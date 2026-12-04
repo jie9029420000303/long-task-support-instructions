@@ -120,7 +120,7 @@ argument-hint: "[目標描述 | 續接 | 狀態]"
 | 研究子代理（監督派的解卡研究） | `sonnet` | 固定 xhigh | `lt-researcher-xhigh` |
 | 介面子代理：前台真實操作 | `sonnet` | low → high；研究交回後最高 max | `lt-ui-tester-low` / `-medium` / `-high` / `-xhigh` / `-max` |
 
-- 單派與 Workflow 以 agentType 選擇鎖定模型及推理的角色定義，全部是 Sonnet。升檔與研究的次序見[不合格交付與研究](references/execution.md#不合格交付與研究)：第 1、3 次不合格交回原子代理同檔重做（受監督時第 5 次轉問監督），第 2、4、6 次先由主線開專家、再派研究（主線 effort 對應的 `lt-researcher-*`，帶主線的 `model`）整合；第 2 次研究後升兩檔，第 4 次研究後與第 5 次監督決定後用主線的模型（Agent 的 `model` 參數，派工閘只在這兩種時候與研究包放行）與主線 effort 對應的定義。
+- 一般與介面子代理用原生 Sonnet 角色定義，使用 session 的供應商與帳務。Claude Code 的技能不能另外挑訂閱帳號、直接 API 或 OpenRouter。升檔與研究的次序見[不合格交付與研究](references/execution.md#不合格交付與研究)：第 1、3 次不合格交回原子代理同檔重做（受監督時第 5 次轉問監督），第 2、4、6 次先由主線開專家、再派研究（主線 effort 對應的 `lt-researcher-*`，帶主線的 `model`）整合；第 2 次研究後升兩檔，第 4 次研究後與第 5 次監督決定後用主線的模型（Agent 的 `model` 參數，派工閘只在這兩種時候與研究包放行）與主線 effort 對應的定義。
 - **新工作包一律從基準檔起跳**（一般 medium、介面 low），不得因預估難度直接派 `-high`／`-xhigh`；覺得太難就拆包，不升檔。
 - `sonnet` 別名依供應商解析（Anthropic API＝Sonnet 5；Bedrock／Vertex／AWS 平台另有版本）；鎖定時把當時實際解析結果與時間記入狀態檔。
 - 受監督時依實際監督主線的選定模型與授權啟動，使用者選模優先。技能記錄實際模型與推理。

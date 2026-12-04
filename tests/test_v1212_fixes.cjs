@@ -45,7 +45,7 @@ test('a delivery judged failed and kept in flight for its redo counts once, and 
   }
 });
 
-test('workers skip the Claude API while its month is out, as the watcher does',t=>{
+test('monthly Claude API blocks apply to the executor and ordinary workers stay off direct API',t=>{
   const {resolve}=require(path.join(ROOT,'codex/.agents/skills/long-task-supervisor/scripts/model-route.cjs'));
   const item=id=>({id,efforts:['low','medium','high','xhigh']});
   const opus='anthropic/claude-opus-5-5',apiOpus='anthropic-apikey/claude-opus-5-5',apiSonnet='anthropic-apikey/claude-sonnet-5-5',sol='gpt-6.2-sol',terra='gpt-6.1-terra';
@@ -56,7 +56,7 @@ test('workers skip the Claude API while its month is out, as the watcher does',t
   save(fallback,{limits:{},apiMonth:{until:new Date(Date.now()+86400000).toISOString(),basis:'錯誤訊息寫明的恢復時間'}});
   assert.deepEqual(pick(resolve(input)),[sol,terra]);
   save(fallback,{limits:{},apiMonth:{until:new Date(Date.now()-60000).toISOString(),basis:'past'}});
-  assert.deepEqual(pick(resolve(input)),[apiOpus,apiSonnet],'a month that ended is used again');
+  assert.deepEqual(pick(resolve(input)),[apiOpus,terra],'the executor can use Claude API again after the month ends');
 });
 
 test('the efficiency check reads minutes to one decimal, as the criteria state them',()=>{

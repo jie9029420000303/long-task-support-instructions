@@ -34,7 +34,7 @@
 
 ## 模型解析（Claude Code）
 
-- 主線：從本 session 的系統提示讀目前模型名，effort 用技能載入時顯示的 `${CLAUDE_EFFORT}`；技能不能切換主模型或 effort，只能揭露差距請使用者用 `/model`、`/effort`。
+- 主線：從本 session 的系統提示讀目前模型名，effort 用技能載入時顯示的 `${CLAUDE_EFFORT}`；技能不能切換主模型或 effort，只能揭露差距請使用者用 `/model`、`/effort`。研究子代理沿用實際主線模型與 effort，帳務沿用本 session。若該路線不可用，等主線可用後再派。
 - 子代理：`sonnet` 別名，Anthropic API 解析為 Sonnet 5；Claude Platform on AWS 為 Sonnet 4.6；Bedrock／Google Cloud Agent Platform 為 Sonnet 4.5。鎖定時記角色、`subagent_type`、解析結果、時間。
 - 升一檔＝改派同角色下一檔 Agent 定義（medium→high→xhigh；介面 low→medium→high），模型字串不變。不可為升檔換模型，也不可用相同 effort 冒充升檔。
 - Agent 定義缺失（cloud session 沒帶 `.claude/agents/`、或使用者移除）、模型不可用、`sonnet` 解析到不支援 effort 的版本：記執行問題，揭露並等待，不靜默降級；模型重解析時保留工作包錯誤次數。

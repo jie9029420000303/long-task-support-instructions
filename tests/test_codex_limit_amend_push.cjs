@@ -330,7 +330,8 @@ test('a refused child is reassigned by the subagent order whatever the executor 
     f.refuse(id,model);
     await until(()=>f.calls().some(c=>c.threadId==='executor-qa'&&c.prompt.includes('rate-subagent-')));
     const notice=f.calls().find(c=>c.prompt.includes('rate-subagent-'));
-    assert.match(notice.prompt,/候選為 anthropic-apikey\/claude-sonnet-5-5/,'Sonnet API is the next worker stop, under a Sol mainline too');
+    assert.match(notice.prompt,/一般與介面子代理候選為 gpt-6\.1-terra/,'an ordinary worker gets the next subscription, even on a Sol mainline');
+    assert.match(notice.prompt,/按原工作包角色重跑 model-route.*研究沿用主線的模型與推理/s,'the ordinary candidate is not reused for a research worker');
     assert.equal(notice.model,null,'the message asking for a new worker leaves the execution mainline model alone');
   }finally{await f.stop();}
 });

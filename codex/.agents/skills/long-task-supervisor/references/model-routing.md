@@ -5,12 +5,13 @@
 | 角色 | 模型 | 基準推理 |
 |---|---|---|
 | 執行主線 | 監督選定的完整 ID（預設 Opus） | xhigh |
-| A 查核、B 技術、研究 | 子代理順位的當下第一站 | Medium，Sol 與 Terra High（開源固定 max；研究 xhigh） |
+| A 查核、B 技術 | 子代理順位的當下第一站 | Medium，Sol 與 Terra High（開源固定 max） |
 | 介面操作 | 子代理順位的當下第一站 | Low，Sol 與 Terra Medium（開源固定 max） |
+| 研究子代理 | 執行主線當下的完整模型 ID 與帳號路徑 | 執行主線當下的推理 |
 
 一般子代理以 Medium 起跳（使用者 2026-11-26，取代 2026-11-23 的 Sonnet High 起跳），介面操作從 Low 起跳。Sol 與 Terra 起跳高一檔：一般子代理 High、介面 Medium（使用者 2026-11-28：11/14～11/28 Terra Medium 有 16% 首回合就交回沒做完的成果，Sonnet Medium 是 1%；Sol 從 Medium 換到 High，要追加指示的比例由 41% 降到 10%）。第 2 次不合格研究後從起跳的檔次升兩檔，最高 max。開源模型不能升檔，改派開源順位的下一款。
 
-Claude 的 `anthropic/`（訂閱）、`anthropic-apikey/`（API） 代表不同帳號路徑，各是順位上的一站；監督、執行主線與子代理都會用到 API（使用者 2026-11-26，取代 2026-11-21「API 只留給監督」）。舊工作從目前進度接續。監督變更路線時在安全回合邊界更新，保存契約、失敗次數與在途成果。錯誤 `unreadable_encrypted_agent_task` 表示父子交接資料無法在該組合讀取：plaintextV2AgentMessages 沒開而主線在 OpenAI 訂閱上時，平台把子代理任務加密給 ChatGPT 原生後端，其他家模型都讀不到（2026-11-27 工區 E 與清票派 DeepSeek、Muse、OpenAI API 子代理全被拒，14:42 實測 Sol 訂閱派 Terra 訂閱可交接、派 DeepSeek 重現此錯誤）。
+訂閱與直接付費 API 是不同帳號路徑。一般與介面子代理跳過直接 API。研究沿用主線的帳號路徑，主線用直接 API 時研究也同站。研究同級路線已被拒或到線時，回 unavailable，主線換到可用路線後再派。舊工作從目前進度接續。監督變更路線時在安全回合邊界更新，保存契約、失敗次數與在途成果。錯誤 `unreadable_encrypted_agent_task` 表示父子交接資料無法在該組合讀取：plaintextV2AgentMessages 沒開而主線在 OpenAI 訂閱上時，平台把子代理任務加密給 ChatGPT 原生後端，其他家模型都讀不到（2026-11-27 工區 E 與清票派 DeepSeek、Muse、OpenAI API 子代理全被拒，14:42 實測 Sol 訂閱派 Terra 訂閱可交接、派 DeepSeek 重現此錯誤）。
 
 ## 解析及實際呼叫
 
@@ -27,7 +28,7 @@ Claude 的 `anthropic/`（訂閱）、`anthropic-apikey/`（API） 代表不同�
 }
 ```
 
-派子代理時改用 `roles:["general"]` 或 `["ui"]`，附目前執行主線完整 ID `executorModel`。執行端呼叫 CLI 時會以目前對話的實際模型與推理校正 `executorModel`、`executorEffort`，`catalogs` 可省略，CLI 會併入 OpenCodex 模型目錄。不合格交付（流程見執行技能「不合格交付與研究」）在 `failures` 填這條條文累計的不合格次數（`rework.cjs status` 的 failures，研究後不歸零）：1、3 回傳 `reuse:true` 與剛才的模型、推理，表示用 `followup_task` 交回原子代理重做，輸入要附 `previousModel`、`previousEffort`；2 是研究後開新子代理，同一模型推理升兩檔、最高 max，開源模型改派下一款（basis `open-source-next`），也附 `previousModel`、`previousEffort`；4 是研究後開新子代理，5 是監督決定後開新子代理（使用者 2026-11-30 D33），都用執行主線的模型與推理（basis `executor-equivalent`）；6 以上回 unavailable，等使用者裁決。研究子代理用 `research:true`，用執行主線的模型與推理（basis `executor-equivalent`，使用者 2026-11-27），只在 failures 為 2、4、6 時派。舊欄位 `errors` 會被拒收。已到平台上限時以 `effortAtCeiling` 記錄沿用最高檔；文字回報只將實際提高的項目記為升級。`overrides` 只接已核對的使用者指定，例如 `{"executor":{"model":"完整 ID","effort":"high"}}`；輸入檔本身不證明授權。某角色 unavailable 只表示該角色沒有可派選項，不擋其他已可做的工作，不跨供應商靜默替代。
+派子代理時改用 `roles:["general"]` 或 `["ui"]`，附目前執行主線完整 ID `executorModel`。執行端呼叫 CLI 時會以目前對話的實際模型與推理校正 `executorModel`、`executorEffort`，`catalogs` 可省略，CLI 會併入 OpenCodex 模型目錄。不合格交付（流程見執行技能「不合格交付與研究」）在 `failures` 填這條條文累計的不合格次數（`rework.cjs status` 的 failures，研究後不歸零）：1、3 回傳 `reuse:true` 與剛才的模型、推理，表示用 `followup_task` 交回原子代理重做，輸入要附 `previousModel`、`previousEffort`；2 是研究後開新子代理，同一模型推理升兩檔、最高 max，開源模型改派下一款（basis `open-source-next`），也附 `previousModel`、`previousEffort`；4 是研究後開新子代理，5 是監督決定後開新子代理（使用者 2026-11-30 D33），都用執行主線的模型與推理（basis `executor-equivalent`）；6 以上回 unavailable，等使用者裁決。研究子代理用 `research:true`，用執行主線的模型、帳號路徑與推理（basis `executor-equivalent`）。只在 failures 為 2、4、6 時派。缺少主線實際模型或推理時先核對，開源的固定 max 由路由判定。舊欄位 `errors` 會被拒收。已到平台上限時以 `effortAtCeiling` 記錄沿用最高檔；文字回報只將實際提高的項目記為升級。`overrides` 只接已核對的使用者指定，例如 `{"executor":{"model":"完整 ID","effort":"high"}}`；輸入檔本身不證明授權。某角色 unavailable 只表示該角色沒有可派選項，不擋其他已可做的工作，不跨供應商靜默替代。
 
 3. 新建執行對話：把結果明確放入 `create_thread({model:結果.model, thinking:結果.effort, ...})`，不能省略後依賴 App 預設。交辦 prompt 附監督實際模型 ID、供應商路徑、來源與角色分工；執行主線再自己呼叫 model-route 解析子代理，不能從監督端假定子代理也可用。
 4. 綁定既有執行對話：已鎖定且符合路線就保留。新啟動需要套用選定模型時，在回合結束後下一則本來就要送的啟動／續接訊息明確傳 `send_message_to_thread({model,thinking,...})`；不為改模型打斷在途回合、額外催促或丟棄成果。使用者明確指定保留的模型不覆寫。背景 watcher 後續傳訊省略模型，沿用該對話目前設定。
@@ -41,11 +42,11 @@ Claude 的 `anthropic/`（訂閱）、`anthropic-apikey/`（API） 代表不同�
 | 角色 | 順位（前一站被拒或降級階梯輪到才往下） |
 |---|---|
 | 監督、執行主線 | Opus（Claude 訂閱）→ Opus（Claude API）→ 最新 Sol（OpenAI 訂閱）→ 最新 Sol（OpenAI API，`openai-apikey/`）→ 最新 Terra（OpenAI 訂閱）→ 最新 Terra（OpenAI API）→ DeepSeek V4.1 Flash 1017 max → Muse Ember max |
-| 子代理 | Sonnet（Claude 訂閱）→ Sonnet（Claude API）→ 最新 Terra（OpenAI 訂閱）→ 最新 Terra（OpenAI API）→ DeepSeek max → Muse max |
+| 一般與介面子代理 | Sonnet（Claude 訂閱）→ 最新 Terra（OpenAI 訂閱）→ DeepSeek max → Muse max |
 
 - 監督與執行主線用同一條順位，差別只在讓位：降級階梯讓監督比執行主線早兩階往下（使用者 2026-11-26：「監督跟執行主線模型切換順位應該一樣，只是讓位 執行主線最優先」）。監督與執行主線的 Claude 站一律是 Opus，不論對話從哪個模型開始，換回也一律回到角色順位第一站（使用者 2026-11-27：工區 D 執行主線從 11/26 測試用的 Sonnet 開始，15:34 被換回 Sonnet）。被拒紀錄依角色分開記，監督只在自己被拒或階梯輪到時往下換；執行端或子代理被拒不會動到監督。每一站記錄自己的恢復時間，到時間背景程式換回較高順位。開源一律 DeepSeek 先、Muse 後（使用者 2026-11-26，取代 2026-11-22 的 Muse 先），binding 的 fourthExecutorModel 只影響執行主線。
 - 監督推理依事件分（使用者 2026-11-26）：背景程式送監督的訊息指定推理，送驗裁決用 xhigh，其他事件（等待、派工檢查、進度檢查）用 High；開案在研究對話照開工流程用 xhigh。開源暫代時固定 max，換模型恢復時帶回原推理。
-- 降級階梯（使用者 2026-11-26）：全體共用一個階數 k。子代理在順位第 k 站、監督在第 k−2 站、執行主線在第 k−4 站（第 0 站是順位第一站，負數視為第 0 站）。可用量低於 50% 進第 1 階，越接近用完間距越密：50、35、24、16、10、6、3、1%（使用者 2026-11-27）。所有還有週額度的 Claude 帳號 5 小時額度都用到 80% 時臨時多降一階（離 5 小時重置不到 30 分鐘時不算），重置後回來；讀不到用量時各角色都不換站：沿用最後一次讀成功的數字，每 2 分鐘重讀，連續讀不到 30 分鐘才通知監督登記待決帳；還沒讀成功過時各角色也先不換（使用者 2026-11-28：11/28 09:28 讀取失敗一次，監督 E 就被換到 DeepSeek）。可用量回升時階數往回退。一個角色往下最多退到它最後一個還能用的站，順位最後一站一直保留。只有訂閱帳號的額度計入階梯。照階梯選到開源或沒有候選時，才從原順位補查可用的 Claude／OpenAI API（使用者 2026-12-04 選 B）。有可用的非開源候選時，照原階梯選。
+- 降級階梯（使用者 2026-11-26）：全體共用一個階數 k。子代理在順位第 k 站、監督在第 k−2 站、執行主線在第 k−4 站（第 0 站是順位第一站，負數視為第 0 站）。可用量低於 50% 進第 1 階，越接近用完間距越密：50、35、24、16、10、6、3、1%（使用者 2026-11-27）。所有還有週額度的 Claude 帳號 5 小時額度都用到 80% 時臨時多降一階（離 5 小時重置不到 30 分鐘時不算），重置後回來；讀不到用量時各角色都不換站：沿用最後一次讀成功的數字，每 2 分鐘重讀，連續讀不到 30 分鐘才通知監督登記待決帳；還沒讀成功過時各角色也先不換（使用者 2026-11-28：11/28 09:28 讀取失敗一次，監督 E 就被換到 DeepSeek）。可用量回升時階數往回退。一個角色往下最多退到它最後一個還能用的站，順位最後一站一直保留。只有訂閱帳號的額度計入階梯。子代理的兩個 API 站沿用原階位，選一般或介面子代理時直接跳過。監督和執行主線選到開源或無候選時，按順位補查 Opus API、Sol API、Terra API。執行主線的候選若是 Sol 或 Terra 的訂閱或 API，先查 Opus API，可用就先用。
 - 可用量（使用者 2026-11-26）：Σ份數×max(0, 停用線−週已用) ÷ Σ份數×停用線，合併 Claude 訂閱與能跑 Sol 的 OpenAI 訂閱計算。份數 Max 20x 4、Max 5x 1、OpenAI prolite 1；free 帳號不支援 Sol，不計入；使用者自己暫停的帳號不計。沒設停用線以 100 計。停用線以上保留給使用者本人，不算進長任務可用的額度；100% 表示本週長任務被允許用的額度全部未用。同一 OpenAI 帳號的主欄位與帳號池欄位算一個，取有設停用線的那一欄。兩欄都有 upstreamAccountKey 時以它對應；有一欄讀不到時，以遮罩後的 email 與方案對應（2026-11-27 prolite 主欄位三次讀取有一次沒有這個值，被算成兩個帳號）。
 - 換站時在途的工作包照舊做完，新的工作包開新站的子代理，舊站子代理交件後封存；第 1、3 次不合格仍交回原子代理重做（使用者 2026-11-26）。
 - Claude API 是月額度。API 以 HTTP 400 回報帳戶用量上限時，背景程式以同一對話、同一模型及該次失敗回合的供應商錯誤核對；附 UTC 恢復日就記成「本月已用完」，寫進 `~/.config/long-task-supervisor/anthropic-api-month.json`，這台電腦所有 run 的各角色都跳過 API 到該日（暫存目錄下的測試 run 只記在自己的 run 目錄）。
