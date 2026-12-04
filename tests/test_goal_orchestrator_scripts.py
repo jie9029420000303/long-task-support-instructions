@@ -175,7 +175,7 @@ class CodexDispatchContractTests(unittest.TestCase):
         skill = (self.SKILL / "SKILL.md").read_text(encoding="utf-8")
         template = (self.SKILL / "templates" / "state.md").read_text(encoding="utf-8")
         # Jay 2026-11-26: subagents follow their own chain regardless of the mainline model.
-        self.assertIn("一般與介面子代理照 Sonnet（Claude 訂閱）→ Terra（OpenAI 訂閱）→ OpenRouter（Muse Ember 優先、GLM Flash 備援）", skill)
+        self.assertIn("一般與介面子代理照 Sonnet（Claude 訂閱）→ Terra（OpenAI 訂閱）→ OpenRouter（Muse Ember 優先，GLM Flash 備援）", skill)
         # Jay 2026-11-28: the family rule only while OpenCodex's plaintextV2AgentMessages is off.
         self.assertIn("一般與介面子代理可跨家照順位派工", skill)
         self.assertIn("設定沒開時，主線在 OpenAI 訂閱（Sol、Terra）上的子代理只能用 Terra 訂閱", skill)
