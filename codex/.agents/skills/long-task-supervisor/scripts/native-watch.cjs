@@ -282,11 +282,12 @@ function outgoing(target,prompt,key=''){
   if(target!==binding.executorId||isPaused())return prompt;
   let reminder='';
   const selected=state.inflight?.route?.model||state.executorSettings?.model;
-  if(require('./openrouter-route.cjs').choices.some(route=>route.model===selected)){
-    reminder='\n目前執行路線為 '+selected+'。新派子代理明確指定同一完整模型 ID、max 推論與獨立上下文。既有其他模型的代理從原包讀交付檔與原件，無須再向它發訊核對。';
+  const openRouter=require('./openrouter-route.cjs');
+  if(openRouter.isOpen(selected)){
+    reminder='\n目前執行路線為 '+selected+'。一般與介面子代理用 model-route 解析指定模型、推理與獨立上下文；研究子代理沿用主線的完整模型及推理。既有代理從原包讀交付檔與原件。';
   }else{
     try{
-      const workers=pace.agentRuns(binding).filter(agent=>!require('./openrouter-route.cjs').choices.some(route=>route.model===agent.model&&agent.effort==='max'));
+      const workers=pace.agentRuns(binding).filter(agent=>!(openRouter.isOpen(agent.model)&&agent.effort==='max'));
       const found=executionWake.modelReminder(workers,{mainModel:selected,reported:state.modelReminded||[]});
       if(found){reminder='\n\n'+found.text;state.modelReminded=[...(state.modelReminded||[]),...found.ids].slice(-500);}
     }catch{}

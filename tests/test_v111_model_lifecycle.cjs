@@ -203,7 +203,7 @@ test('a fourth-route 429 continues the same executor on the other eligible model
 // Jay 2026-11-26 decision 20: a worker keeps its own order whatever the mainline runs, so an open-source worker takes
 // DeepSeek first at max even under a Muse mainline, and only a model this inventory offers. A mainline on the ChatGPT
 // subscription is the exception (2026-11-27 decision 37): it can only hand work to the subscription Terra.
-test('the dispatch resolver gives an open-source worker DeepSeek first at max whatever the executor runs, and nothing it cannot offer',t=>{
+test('ordinary workers use Muse at max and never fall back to DeepSeek from the legacy inventory',t=>{
   const f=sandbox(t);
   const inventory=fourths.map(id=>({id,efforts:['max']}));
   f.offer(fourths);
@@ -211,9 +211,9 @@ test('the dispatch resolver gives an open-source worker DeepSeek first at max wh
   for(const model of [...fourths,'openai-apikey/'+sol]){
     const input={supervisorModel:sol,executorModel:model,roles:['general'],catalogs:{subagent:inventory}};
     const worker=f.resolveWorker(input);
-    assert.deepEqual([worker.status,worker.model,worker.effort],['ready',deepseek,'max'],'under '+model);
-    f.offer([muse]);
-    assert.equal(f.resolveWorker({...input,catalogs:{subagent:[{id:muse,efforts:['max']}]}}).model,muse,'Muse when DeepSeek is not offered');
+    assert.deepEqual([worker.status,worker.model,worker.effort],['ready',muse,'max'],'under '+model);
+    f.offer([deepseek]);
+    assert.equal(f.resolveWorker({...input,catalogs:{subagent:[{id:deepseek,efforts:['max']}]}}).status,'unavailable');
     f.offer([]);
     assert.equal(f.resolveWorker({...input,catalogs:{subagent:[]}}).status,'unavailable');
     f.offer(fourths);
@@ -222,24 +222,25 @@ test('the dispatch resolver gives an open-source worker DeepSeek first at max wh
 
 // Jay 2026-11-26 decision 33: the 4th unsuccessful delivery goes to a new subagent on the executor's own model, read
 // from the calling chat's rollout so a mainline the watcher moved is not given its old model.
-test('at the 4th failure the worker takes the model the executor actually runs, read from its own rollout',t=>{
+test('at the 4th failure the observed executor model must be approved for implementation workers',t=>{
   const f=sandbox(t),catalog=fourths.map(id=>({id,efforts:['max']}));
   for(const model of fourths){
     f.context(executor,model);
     const row=f.resolveWorker({supervisorModel:sol,executorModel:sol,roles:['general'],failures:4,catalogs:{subagent:catalog}},executor);
-    assert.deepEqual([row.model,row.effort,row.basis],[model,'max','executor-equivalent']);
+    if(model===deepseek)assert.equal(row.status,'unavailable');
+    else assert.deepEqual([row.model,row.effort,row.basis],[model,'max','executor-equivalent']);
   }
 });
 
 test('workers follow the refreshed supplier list and never select an empty or inconsistent route',t=>{
   const f=sandbox(t),config=read(f.config),rules=config.providers.openrouter.modelOpenRouterRouting;
-  const raw='deepseek/deepseek-v4.1-flash-1017',model=deepseek;
+  const raw='meta/muse-ember',model=muse;
   f.offer([model]);
   const worker=rule=>{
     rules[raw]=rule;write(f.config,config);
     return f.resolveWorker({supervisorModel:sol,executorModel:model,roles:['general'],catalogs:{subagent:[{id:model,efforts:['max']}]}});
   };
-  const pearl='pearl-research/fp8',ambient='ambient/fp4';
+  const pearl='meta',ambient='google-vertex/global';
   assert.equal(worker({order:[pearl],only:[pearl],allowFallbacks:false}).model,model,'the cheapest eligible supplier can change');
   assert.equal(worker({only:[ambient],allowFallbacks:false}).model,model,'existing single-supplier installs still work');
   for(const rule of [

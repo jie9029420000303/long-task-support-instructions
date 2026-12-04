@@ -14,14 +14,16 @@ const baseline=(role,model)=>workerBaseline(role,model)||roles[role];
 // Unsuccessful deliveries of one criterion, counted without reset (Jay 2026-11-26 decision 33; rework.cjs keeps the
 // count): the 1st and 3rd go back to the subagent that delivered, at the same model and effort (followup_task keeps
 // its context and its trail of the error). The 2nd and 4th go to research first; then the 2nd opens a new subagent two
-// efforts higher (an open-source model cannot go higher, so it moves to the next open-source stop: DeepSeek to Muse), and
+// efforts higher (an open-source model cannot go higher, so the approved backup can stand for the raise), and
 // the 4th opens one on the executor's own model and effort. The 6th goes to research and then to Jay (no model here).
 // The research itself runs on the executor's own model and effort (Jay 2026-11-27 decision 50; it ran at xhigh on the
 // subagent ladder before, which put workspace E's research on DeepSeek at ladder step 4).
 // The 5th waits for the supervisor's decision (Jay 2026-11-30 D33); the redo on that decision opens a new subagent on
 // the executor's own model and effort, as after the 4th.
 const CEILING='max',RAISE_AT=2,MAINLINE_AT=4,SUPERVISOR_AT=5,JAY_AT=6;
-const isOpen=id=>openrouter().choices.some(route=>route.model===id);
+const isOpen=id=>openrouter().isOpen(id);
+const workerOpen=id=>openrouter().choicesFor('subagent').some(route=>route.model===id);
+const isRouter=id=>String(id||'').startsWith('openrouter/');
 // The models of a role's order that this inventory offers, front first.
 function orderOf(role,catalog,fourth){
   const stops=role==='executor'?MAINLINE_STOPS:SUBAGENT_STOPS;
@@ -29,7 +31,7 @@ function orderOf(role,catalog,fourth){
     const [kind,provider]=stop.split('|');
     return kind==='claude'?latest(catalog,'claude',provider,role==='executor'?'opus':'sonnet'):latest(catalog,'gpt',provider,kind);
   }).filter(item=>standardRoute(item?.id,role));
-  const open=openrouter().routes(role==='executor'?fourth:null,catalog).map(route=>catalog.find(item=>item.id===route.model)).filter(Boolean);
+  const open=openrouter().routes(role==='executor'?fourth:null,catalog,role).map(route=>catalog.find(item=>item.id===route.model)).filter(Boolean);
   return [...closed,...open];
 }
 function resolve(input) {
@@ -37,7 +39,7 @@ function resolve(input) {
   if(!input.supervisorModel)throw Error('Provide the observed supervisor model ID');
   if(!Array.isArray(input.roles)||!input.roles.length||input.roles.some(r=>!Object.hasOwn(roles,r)))throw Error('Request known roles');
   if(input.errors!==undefined)throw Error('errors 已改為 failures：這條驗收條文目前累計的不合格次數（rework.cjs status 的 failures），0 到 5');
-  if(!main&&!openrouter().choices.some(r=>r.model===input.executorModel||r.model===input.supervisorModel))return {family:'unchanged',roles:{},reason:'Use the observed inventory for this model family.'};
+  if(!main&&!isOpen(input.executorModel)&&!isOpen(input.supervisorModel))return {family:'unchanged',roles:{},reason:'Use the observed inventory for this model family.'};
   const result={family:main?.family||'openrouter',provider:main?.provider||'openrouter/',supervisorModel:input.supervisorModel,roles:{}};
   let limits={},openaiHeld=false,floors={},apiMonth=null,crossFamily=false;
   if(input.fallback){
@@ -73,8 +75,12 @@ function resolve(input) {
     // 1st and 3rd: the same subagent again, same model and effort, with the correction (followup_task).
     if(step%2===1&&step!==SUPERVISOR_AT&&!override.model){
       if(!input.previousModel||!input.previousEffort){unavailable('交回原子代理重做要附 previousModel 與 previousEffort（它剛才的模型與推理）');continue;}
-      result.roles[role]={status:'ready',model:input.previousModel,effort:input.previousEffort,basis:'same-subagent',reuse:true};
-      continue;
+      const previousOpenAvailable=!subscriptionMainline&&workerOpen(input.previousModel)&&
+        openrouter().routes(null,catalog,side).some(route=>route.model===input.previousModel)&&serving(input.previousModel);
+      if(!isRouter(input.previousModel)||previousOpenAvailable){
+        result.roles[role]={status:'ready',model:input.previousModel,effort:input.previousEffort,basis:'same-subagent',reuse:true};
+        continue;
+      }
     }
     const order=subscriptionMainline?[latest(catalog,'gpt','','terra')].filter(Boolean):orderOf(side,catalog,input.fourthExecutorModel);
     // The ladder floor, never past the last stop that can still serve.
@@ -92,10 +98,10 @@ function resolve(input) {
         if(!serving(executorModel)){unavailable('執行主線的同級研究路線目前受限，換到可用路線後再派研究');continue;}
       }
       selected=catalog.find(x=>x.id===executorModel)||(isOpen(executorModel)?{id:executorModel,efforts:['max']}:null);basis='executor-equivalent';
-    }else if(worker&&step===RAISE_AT&&!research&&input.previousModel&&isOpen(input.previousModel)){
-      // An open-source model cannot raise its effort: the next open-source stop stands for the raise (DeepSeek to Muse).
-      const at=order.findIndex(item=>item.id===input.previousModel);
-      selected=order.slice(at+1).find(item=>isOpen(item.id)&&serving(item.id))||order.find(item=>item.id===input.previousModel);basis='open-source-next';
+    }else if(worker&&step===RAISE_AT&&!research&&isRouter(input.previousModel)&&!subscriptionMainline){
+      // Retry at the available open-source stop. If Muse was the previous worker, try GLM first.
+      const open=usable.filter(item=>workerOpen(item.id));
+      selected=open.find(item=>item.id!==input.previousModel)||open[0];basis='open-source-next';
     }else if(worker&&step===RAISE_AT&&!research&&input.previousModel&&allowed.some(item=>item.id===input.previousModel)){
       selected=allowed.find(item=>item.id===input.previousModel);
     }else {
@@ -103,6 +109,9 @@ function resolve(input) {
       const model=prioritizeRoute(usable.map(item=>item.id),first,side);
       selected=usable.find(item=>item.id===model);
       if(model&&model!==first&&basis==='role-policy')basis=identity(first)?.family==='gpt'?'claude-api-before-openai':'api-before-open-source';
+    }
+    if(worker&&!research&&isRouter(selected?.id)&&!usable.some(item=>item.id===selected.id)){
+      unavailable('執行子代理的 OpenRouter 模型只用已核准且可用的 Muse Ember 或 GLM Flash。同級重做所需的路線不可用時，交監督確認如何續做');continue;
     }
     if(!selected&&subscriptionMainline){unavailable('主線在 ChatGPT 訂閱上只能派 Terra 訂閱子代理，Terra 訂閱目前不能用或不在派工清單：背景程式會把主線換到下一站，換站後再派這包');continue;}
     if(!selected){unavailable('The requested enabled role/model is unavailable in this tool inventory');continue;}

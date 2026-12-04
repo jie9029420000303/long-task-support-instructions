@@ -1,7 +1,7 @@
 // Model orders (Jay 2026-10-11, revised 2026-11-21, 2026-11-25 and 2026-11-26 decisions 19-21): the supervisor and the
 // executor share one order, Claude subscription Opus -> Claude API Opus (monthly; skipped once known used up) ->
 // subscription Sol -> OpenAI API Sol -> subscription Terra -> OpenAI API Terra -> DeepSeek -> Muse. Subagents go
-// subscription Sonnet -> subscription Terra -> DeepSeek -> Muse. Ordinary workers skip the direct API slots without
+// subscription Sonnet -> subscription Terra -> Muse, with GLM as its backup. Ordinary workers skip the direct API slots without
 // renumbering the ladder. A role moves down when refused or when the quota ladder (claude-quota.cjs) keeps it from
 // the front stops, and comes back when the limit resets or the ladder rises. opencodex records every request in usage.jsonl with conversationId =
 // sha256(Codex thread id)[:32], so a 429 maps to the exact thread (2026-10-11 05:04: this research chat on
@@ -31,8 +31,9 @@ const stopsOf=role=>role==='subagent'?SUBAGENT_STOPS:MAINLINE_STOPS;
 function stopIndex(model,role){
   const m=catalog.identity(model),stops=stopsOf(role);
   if(m){const at=stops.indexOf((m.family==='claude'?'claude':m.tier)+'|'+m.provider);return at<0?null:at;}
-  const open=require('./openrouter-route.cjs').choices.findIndex(route=>route.model===model);
-  return open<0?null:stops.length+open;
+  const open=require('./openrouter-route.cjs').choicesFor(role).findIndex(route=>route.model===model);
+  // The worker ladder selects OpenRouter as one tier. GLM backs up Muse within that tier.
+  return open<0?null:stops.length+(role==='subagent'?0:open);
 }
 const home=()=>process.env.OPENCODEX_HOME||path.join(os.homedir(),'.opencodex');
 const usageFile=()=>process.env.OPENCODEX_USAGE_FILE||path.join(home(),'usage.jsonl');
@@ -200,10 +201,9 @@ function chainFor(role){
     return kind==='claude'?catalog.latest(items,'claude',provider,claudeTier)?.id:catalog.latest(items,'gpt',provider,kind)?.id;
   }).filter(model=>standardRoute(model,role));
 }
-// After the Terra routes every role tries DeepSeek then Muse (Jay 2026-11-26 decision 21); a run's preferred fourth
-// model still goes first for the executor.
+// Each role uses its own OpenRouter preference. A run's preferred fourth model goes first only for the executor.
 function openRoutes(role,preference=null){
-  return require('./openrouter-route.cjs').routes(role==='executor'?preference:null);
+  return require('./openrouter-route.cjs').routes(role==='executor'?preference:null,undefined,role);
 }
 // Refused or out of its month: the route cannot serve this role now, whatever the ladder says.
 function refused(state,model,now,role){
