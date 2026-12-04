@@ -8,7 +8,7 @@ const activityCorrelation=require('./activity-correlation.cjs');
 
 const kinds=['ready_capacity','segment_ready','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn',
   'self_work','agent_untracked','agent_finished_inflight','wp_mismatch','wp_source_unknown','planning_review','dependency_ready_review',
-  'submission_due','deploy_due','smoke_ungated','deploy_unchecked','live_test_unscheduled'];
+  'submission_due','deploy_due','smoke_ungated','deploy_unchecked','live_test_unscheduled','knowledge_recovery'];
 // Document time budget (Jay 2026-10-15: document work takes at most 1.5x the development time).
 const DOC_BUDGET_RATIO=1.5;
 const nonEmpty=value=>typeof value==='string'&&value.trim();
@@ -209,6 +209,7 @@ function inspect(run,binding,state){
     const due=acceptance.submissionDue(run,snapshot);
     if(due.length)issues.push(issue('submission_due',due,{criteria:due}));
     for(const item of require('./segment-tests.cjs').auditIssues(run,binding,snapshot))issues.push(issue(item.kind,item.affected,item.detail));
+    for(const item of require('./knowledge-recovery.cjs').issues(run,state,snapshot))issues.push(issue(item.kind,item.affected,item.detail));
     const deployed=state.deployUncheckedEscalated;
     if(deployed){const value=issue('deploy_unchecked',['executor'],{turnId:deployed.turnId,deploys:deployed.deploys,at:deployed.at});value.key=deployed.key;issues.push(value);}
     for(const item of acceptance.issues(run,snapshot.acceptance)){const value=issue(item.kind,item.affected,item.detail);value.key=digest({kind:item.kind,affected:item.affected,cases:item.cases,episode:item.episode});issues.push(value);}}catch(error){

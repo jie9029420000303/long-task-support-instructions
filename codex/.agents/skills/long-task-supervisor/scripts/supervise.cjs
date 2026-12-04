@@ -138,6 +138,7 @@ function status() {
     phase: state.phase, active: ['watching', 'awaiting_decision', 'needs_user'].includes(state.phase) ? alive : false,
     readVerified: Boolean(ready && ready.readVerified && ready.executorId === binding.executorId), readVerifiedAt:ready?.at || null,
     reads: state.reads, messages: state.messages.length, acceptedAt: state.acceptedAt || null,
+    ...require('./knowledge-recovery.cjs').closing(run,state),
     // An amendment waits for both to be empty (contract-state safePoint).
     pending: state.pending?.id || null, inflight: state.inflight ? { key: state.inflight.key, phase: state.inflight.phase || null } : null,
     pendingDecision:state.pending?{eventId:state.pending.id,since:state.pending.at||null,
@@ -159,6 +160,8 @@ function watchNow() {
   // A status that cannot be read is reported, not fatal: the supervisor then runs the start command and status itself.
   try { s = status(); } catch (error) { return { unavailable: error.message }; }
   return { nowTaipei: s.nowTaipei, phase: s.phase, active: s.active, pendingDecision: s.pendingDecision, questionPush: s.questionPush, error: s.error,
+    ...(s.knowledgeRecovery ? {knowledgeRecovery:s.knowledgeRecovery} : {}),
+    ...(s.knowledgeRecoveryError ? {knowledgeRecoveryError:s.knowledgeRecoveryError} : {}),
     watch: { parentAlive: s.watch.parentAlive, orphaned: s.watch.orphaned, outage: s.watch.outage, restartCommand: s.watch.restartCommand, remountCommand: s.watch.remountCommand } };
 }
 function snapshotOf(binding) {try {return read(path.join(run, binding.dispatchAudit?.snapshot || 'dispatch.json'));} catch {return null;}}

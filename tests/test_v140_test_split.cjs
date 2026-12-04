@@ -19,7 +19,7 @@ const PLATFORMS=[
   {name:'claude',supervisor:CL+'long-task-supervisor/',orchestrator:CL+'long-task-orchestrator/',runner:'long-task-orchestrator'},
 ];
 
-test('the shared spec splits the work: affected scope in between, failed stages only, the supervisor runs the final full suite itself',()=>{
+test('the shared spec limits intermediate and final reruns to affected scope',()=>{
   const spec=read('SPEC.md');
   for(const copy of [CX+'goal-orchestrator/references/spec.md',CL+'long-task-orchestrator/references/spec.md'])assert.equal(read(copy),spec,copy);
   for(const marker of ['中途候選不跑整套','只重跑失敗的段或檔','不為一兩個檔整場重跑','監督看執行端的測試報告、不自己重跑','並挑 1～2 處關鍵邏輯做突變抽查',
@@ -32,14 +32,14 @@ test('the shared spec splits the work: affected scope in between, failed stages 
   assert.ok(!spec.includes('執行端不另跑最終整套'),'no final full suite');
 });
 
-test('each supervisor reads the executor report for an interim delivery and runs the final suite itself in its own workspace',()=>{
+test('both supervisors read interim reports and rerun linked scope before handing off the human QA script',()=>{
   for(const p of PLATFORMS){
     const acceptance=read(p.supervisor+'references/acceptance.md');
-    for(const marker of ['**測試分工**','只重跑失敗的段或檔','監督看執行端的測試報告，不自己重跑','監督不代跑','主線如果測過，監督就是看他的報告','不沿用執行端結果','不改執行端的檔案與工作樹','排他資源',
-      p.runner+' 的 `scripts/test-run.py`','lockfile 沒變就不適用','只適用那一次'])
+    for(const marker of ['**測試分工**','只重跑失敗的段或檔','監督看執行端的測試報告，不自己重跑','監督不代跑','不沿用執行端結果','不改執行端的檔案與工作樹','排他資源',
+      p.runner+' 的 `scripts/test-run.py`','只對聯動範圍','再寫真人QA驗收腳本','契約對中間關卡或最終整套另有具體要求時照契約','lockfile 沒變就不適用','只適用那一次'])
       assert.ok(acceptance.includes(marker),p.name+': '+marker);
     // WebRPA's supervisor cited a lockfile clause and two one-off approvals to demand the whole gate on every version.
-    assert.ok(!acceptance.includes('監督不重跑整套'),p.name+': the supervisor runs the final suite');
+    assert.ok(!acceptance.includes('最後整套監督做一個大全套')&&!acceptance.includes('最後大全套監督會總驗收'),p.name+': no superseded closing instructions');
     assert.ok(!acceptance.includes('重跑一次受影響的測試段'),p.name+': interim reviews read the report');
     assert.ok(acceptance.indexOf('突變抽查')>acceptance.indexOf('3. 結案不跑整套'),p.name+': mutation checks go with the linked-scope rerun');
     assert.ok(!acceptance.includes('3. 整套自動化測試只在最終候選的乾淨匯出跑一次'),p.name+': no final full suite');
@@ -52,7 +52,7 @@ test('each supervisor reads the executor report for an interim delivery and runs
   }
 });
 
-test('each executor reruns only the failed stage and leaves the final suite to the supervisor when supervised',()=>{
+test('each executor reruns only the failed stage and leaves the closing linked-scope rerun to the supervisor',()=>{
   for(const p of PLATFORMS){
     const text=read(p.orchestrator+'SKILL.md')+read(p.orchestrator+'references/execution.md');
     for(const marker of ['只重跑失敗的段或檔','不是整套','受監督時由監督親自跑、主線不另跑','由監督重測有聯動到的範圍並交付真人QA驗收腳本','未受監督時，主線重測聯動範圍','只看主線的測試報告','逐檔或逐段結果與受驗 commit'])

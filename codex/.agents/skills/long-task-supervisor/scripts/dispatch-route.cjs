@@ -15,7 +15,8 @@ const ROUTES={
   ready_capacity:'有空位，可派的工作包 {items} 還沒派：派出去，或寫明為什麼不派。',
   submission_due:'條文 {items} 的工作包都交回 30 分鐘以上還沒送驗：證據齊了就送驗（多條線時送 lane_ready），還缺什麼就派工補。',
   deploy_due:'區段 {items} 擋鏈缺陷的修正都採用 30 分鐘以上了：跑 segment-tests.cjs deploy-check，通過就部署、再跑短測。',
-  smoke_ungated:'區段 {items} 最新一場短測的版本沒有通過的 deploy-check：之後每次部署前先跑 segment-tests.cjs deploy-check。'
+  smoke_ungated:'區段 {items} 最新一場短測的版本沒有通過的 deploy-check：之後每次部署前先跑 segment-tests.cjs deploy-check。',
+  knowledge_recovery:'條文 {items} 多次不合格後已正式通過：用 knowledge-recovery.cjs status 查待回收項，依驗收說明留存並登記成果。'
 };
 const DAY_MS=24*3600*1000;
 const problem=issue=>issue.kind+'\0'+issue.affected.join(',');

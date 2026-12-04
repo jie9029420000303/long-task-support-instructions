@@ -183,6 +183,7 @@ function status() {
     nowTaipei:require('./execution-wake.cjs').taipei(),
     phase:state.phase,active:alive && ready?.readVerified === true && state.phase==='watching' && hold,hold,
     readVerified:ready?.readVerified === true,reads:state.reads,acceptedAt:state.acceptedAt || null,error:state.error || null,
+    ...require('./knowledge-recovery.cjs').closing(run,state),
     unconfirmedDeliveries:Object.keys(state.unconfirmedDeliveries||{}), queued:handoffQueue(run).length,
     // The latest question push that did not reach Jay's phone (Jay 2026-11-09): say so first in the next reply to him.
     questionPush:pending.pushProblem(run)};
@@ -439,6 +440,7 @@ function decision() {
   const laneRework = lanes.reworkTargets(run,binding,value).map(lane => (lanes.reopen(lane.run), {...lane, executorDesktopId:lanes.all(run).find(item => item.id===lane.id)?.executorDesktopId,
     message:'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。照判定修正，證據齊了再送 lane_ready。判定全文：\n'+value.reply}));
   return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:true,
+    ...require('./knowledge-recovery.cjs').closing(run,state),
     ...(queue.length ? {closedWithAcceptance:queue.map(({id, kind}) => ({id, kind}))} : {}),
     ...(laneRework.length ? {laneRework, next:'用桌面送訊工具把每筆 laneRework 的 message 送到它的 executorDesktopId'} : {})};
 }

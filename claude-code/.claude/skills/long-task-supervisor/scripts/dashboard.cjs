@@ -20,7 +20,7 @@ function delegatedLines(delegated=[],closing=false){
     '| 決定的事 | 監督的選擇 | 依據 | 怎麼改回 | 時間 |','|---|---|---|---|---|',
     ...shown.map(item=>'| '+cell(item.ask)+' | '+cell(item.choice)+' | '+cell(item.basis)+' | '+cell(item.revert)+' | '+clock(Date.parse(item.at))+' |')];
 }
-function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions={open:[]},pushProblem=null,queue=[],segments=null,deploys=null,lanes=null,now=Date.now()}){
+function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions={open:[]},pushProblem=null,queue=[],segments=null,deploys=null,lanes=null,recovery=[],recoveryError=null,now=Date.now()}){
   const items=snapshot?.acceptance?.items||[],passed=items.filter(item=>item.status==='PASS').length;
   const open=items.filter(item=>OPEN.includes(item.status)),settings=state.executorSettings;
   const pending=state.pending?state.pending.id+'（'+state.pending.kind+(state.pending.reasons?'：'+state.pending.reasons.join('、'):'')+'）':'無';
@@ -57,6 +57,10 @@ function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions
     '| 區段 | 通過／條文 | 依賴 | 部署 |','|---|---|---|---|',...segments.map(item=>'| '+item.id+(item.title?' '+cell(item.title):'')+(item.lane?'（線 '+item.lane+'）':'')+' | '+item.passed.length+'／'+item.criteria.length+' | '+(item.dependsOn.join('、')||'—')+' | '+deployCell(deploys?.[item.id])+' |'));
   // Deploys per segment, from the mainline's commands and the deploy-check each used up (segment-tests.cjs deployStats).
   if(deploys?.unmatched)lines.push('','另有 '+deployCell(deploys.unmatched)+' 的部署之前沒有先過 deploy-check（通過一次只放行一次部署），對不到區段。');
+  if(recoveryError)lines.push('','知識回收紀錄暫時讀不到，請用 knowledge-recovery.cjs status 核對。');
+  if(recovery.length)lines.push('','## 知識回收','',
+    ...recovery.map(item=>'- '+cell(item.criterionId)+'，正式不合格 '+item.failures+' 次，'+
+      ({tracked:'列管，等正式驗收',ready:'待回收（已登記 '+(4-(item.pending?.length||0))+'／4）',complete:'四項已登記'}[item.status])));
   lines.push('','## 在途工作','');
   if(paced.packages.length)lines.push('| 工作包 | 已跑（分） | 預估（分） | 比值 |','|---|---|---|---|',
     ...paced.packages.map(item=>'| '+item.id+' | '+(item.elapsedMinutes??'—')+' | '+(item.baselineMinutes??'未填')+' | '+(item.ratio??'—')+' |'));
@@ -82,7 +86,8 @@ function write(run,args){
   // An outage notice from watch-health.cjs stays at the top until the watch works again.
   const file=path.join(run,FILE),body=require('./watch-health.cjs').withBanner(render({pendingDecisions:ledger.view(run,args.state),pushProblem:ledger.pushProblem(run),queue:queued(run),
     segments:require('./segments.cjs').progress(require('./segments.cjs').read(run),args.snapshot?.acceptance?.items),lanes:require('./lanes.cjs').overview(run),
-    deploys:require('./segment-tests.cjs').deployStats(run),...args}),run);
+    deploys:require('./segment-tests.cjs').deployStats(run),
+    ...(require('./lanes.cjs').laneOf(run)?{}:require('./knowledge-recovery.cjs').view(run,args)),...args}),run);
   fs.writeFileSync(file+'.tmp',body);fs.renameSync(file+'.tmp',file);
   return file;
 }
