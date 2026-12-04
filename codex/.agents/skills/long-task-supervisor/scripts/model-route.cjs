@@ -2,7 +2,7 @@
 // This resolver never switches a chat. Only explicit requests and observed tool inventories
 // determine the role, model and supported reasoning level.
 const fs=require('node:fs');
-const {keyOf,billingAccount,subscriptionOpenAI,stopIndex,MAINLINE_STOPS,SUBAGENT_STOPS,apiBeforeOpenSource}=require('./model-fallback.cjs');
+const {keyOf,billingAccount,subscriptionOpenAI,stopIndex,MAINLINE_STOPS,SUBAGENT_STOPS,standardRoute,prioritizeRoute}=require('./model-fallback.cjs');
 const {efforts,identity,available,latest,installed,workerBaseline}=require('./model-catalog.cjs');
 const openrouter=()=>require('./openrouter-route.cjs');
 // The executor plans, dispatches and judges the work: it runs at xhigh (Jay 2026-11-26 decision 1). Workers start at
@@ -28,7 +28,7 @@ function orderOf(role,catalog,fourth){
   const closed=stops.map(stop=>{
     const [kind,provider]=stop.split('|');
     return kind==='claude'?latest(catalog,'claude',provider,role==='executor'?'opus':'sonnet'):latest(catalog,'gpt',provider,kind);
-  }).filter(Boolean);
+  }).filter(item=>standardRoute(item?.id,role));
   const open=openrouter().routes(role==='executor'?fourth:null,catalog).map(route=>catalog.find(item=>item.id===route.model)).filter(Boolean);
   return [...closed,...open];
 }
@@ -70,7 +70,7 @@ function resolve(input) {
     // OpenCodex's plaintextV2AgentMessages on: then every worker follows the subagent order (Jay 2026-11-28).
     // The mainline's model as the caller observed it (observedInput reads it from the calling chat's rollout).
     const subscriptionMainline=worker&&subscriptionOpenAI(input.executorModel)&&!crossFamily;
-    // 1st, 3rd and 5th: the same subagent again, same model and effort, with the correction (followup_task).
+    // 1st and 3rd: the same subagent again, same model and effort, with the correction (followup_task).
     if(step%2===1&&step!==SUPERVISOR_AT&&!override.model){
       if(!input.previousModel||!input.previousEffort){unavailable('交回原子代理重做要附 previousModel 與 previousEffort（它剛才的模型與推理）');continue;}
       result.roles[role]={status:'ready',model:input.previousModel,effort:input.previousEffort,basis:'same-subagent',reuse:true};
@@ -85,6 +85,12 @@ function resolve(input) {
     if(override.model)selected=catalog.find(x=>x.id===override.model);
     else if(worker&&(step===MAINLINE_AT||step===SUPERVISOR_AT||research)){
       // The 4th, the 5th after the supervisor's decision, and every research: the executor's own model and effort.
+      if(research){
+        if(!input.executorModel||(!isOpen(executorModel)&&!input.executorEffort)){
+          unavailable('研究需讀取執行主線的實際模型與推理，核對後再派');continue;
+        }
+        if(!serving(executorModel)){unavailable('執行主線的同級研究路線目前受限，換到可用路線後再派研究');continue;}
+      }
       selected=catalog.find(x=>x.id===executorModel)||(isOpen(executorModel)?{id:executorModel,efforts:['max']}:null);basis='executor-equivalent';
     }else if(worker&&step===RAISE_AT&&!research&&input.previousModel&&isOpen(input.previousModel)){
       // An open-source model cannot raise its effort: the next open-source stop stands for the raise (DeepSeek to Muse).
@@ -94,9 +100,9 @@ function resolve(input) {
       selected=allowed.find(item=>item.id===input.previousModel);
     }else {
       const first=allowed[0]?.id;
-      const model=apiBeforeOpenSource(usable.map(item=>item.id),first);
+      const model=prioritizeRoute(usable.map(item=>item.id),first,side);
       selected=usable.find(item=>item.id===model);
-      if(model&&model!==first&&basis==='role-policy')basis='api-before-open-source';
+      if(model&&model!==first&&basis==='role-policy')basis=identity(first)?.family==='gpt'?'claude-api-before-openai':'api-before-open-source';
     }
     if(!selected&&subscriptionMainline){unavailable('主線在 ChatGPT 訂閱上只能派 Terra 訂閱子代理，Terra 訂閱目前不能用或不在派工清單：背景程式會把主線換到下一站，換站後再派這包');continue;}
     if(!selected){unavailable('The requested enabled role/model is unavailable in this tool inventory');continue;}

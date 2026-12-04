@@ -101,12 +101,12 @@ test('an active automation aimed at the executor wakes the supervisor to pause i
 test('a refused executor continues on the Opus API and gets its own model back after the reset',async()=>{
   const gate=path.join(os.tmpdir(),'batch3-gate-'+crypto.randomUUID());
   const f=fixture({settings:fullAccess,finals:['LONG_TASK_EVENT {"kind":"progress","nextAction":"run the B6 checks"}','LONG_TASK_EVENT {"kind":"progress","nextAction":"integrate B6"}'],mock:{secondTurnGate:gate}});
-  // Every Anthropic OAuth account is exhausted and the earliest one resets in about three seconds.
-  save(f.quota,{version:1,rows:{['anthropic\u0000a']:{fiveHourPercent:100,fiveHourResetAt:Date.now()+3000},['anthropic\u0000b']:{fiveHourPercent:100,fiveHourResetAt:Date.now()+9000}}});
   f.start();
   try{
     await until(()=>f.calls().some(call=>call.prompt.includes('run the B6 checks')));
     await until(()=>read(f.statePath).usageOffset!==undefined);
+    // Every Anthropic OAuth account is exhausted and the earliest one resets in about three seconds.
+    save(f.quota,{version:1,rows:{['anthropic\u0000a']:{fiveHourPercent:100,fiveHourResetAt:Date.now()+3000},['anthropic\u0000b']:{fiveHourPercent:100,fiveHourResetAt:Date.now()+9000}}});
     line(f.usage,{timestamp:Date.now(),conversationId:hashId('executor-qa'),requestedModel:'anthropic/claude-opus-5-5',status:429,failureCause:'rate-limit',
       upstreamError:'All Anthropic OAuth accounts are temporarily rate-limited'});
     await until(()=>f.calls().some(call=>call.model==='anthropic-apikey/claude-opus-5-5'));
@@ -132,7 +132,7 @@ test('the supervisor and the executor fall back in one shared order, workers in 
     for(const role of ['supervisor','executor'])assert.deepEqual(fallback.chainFor(role),[opus,paid,'gpt-6.10-sol','gpt-6.1-terra'],role);
     assert.equal(fallback.next(opus,'executor',state),paid);
     assert.equal(fallback.limited(state,opus,Date.now(),'supervisor'),false,'the executor refusal is not the supervisor\'s');
-    assert.equal(fallback.next(child,'subagent',state),'anthropic-apikey/claude-sonnet-5-5','workers have the Sonnet API next (decision 20)');
+    assert.equal(fallback.next(child,'subagent',state),'gpt-6.1-terra','ordinary workers skip the direct API stop');
     state.rateLimits['supervisor|anthropic/']={until:Date.now()+60000};
     state.apiMonth={until:Date.now()+86400000};
     assert.equal(fallback.next(opus,'supervisor',state),'gpt-6.10-sol','an API key known used up this month is skipped');
@@ -154,18 +154,17 @@ test('the supervisor and the executor fall back in one shared order, workers in 
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
-// Jay 2026-11-26 decision 20: workers have the Sonnet API right after the Sonnet subscription.
-test('Claude subagent routing takes the Sonnet API while the subscription is limited and returns after the limit',()=>{
+test('ordinary workers use Terra subscription while Sonnet subscription is limited and return after the limit',()=>{
   const {resolve}=require(path.join(scripts,'model-route.cjs'));
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'batch3-route-'));
   try{
     const file=path.join(root,'model-fallback.json');
-    const catalog=[{id:'anthropic/claude-sonnet-5-5',efforts:['low','medium','high']},{id:'anthropic-apikey/claude-sonnet-5-5',efforts:['low','medium','high']},{id:'gpt-5.6-sol',efforts:['low','medium','high']}];
+    const catalog=[{id:'anthropic/claude-sonnet-5-5',efforts:['low','medium','high']},{id:'anthropic-apikey/claude-sonnet-5-5',efforts:['low','medium','high']},{id:'gpt-6.1-terra',efforts:['low','medium','high']}];
     const input={supervisorModel:'anthropic/claude-opus-5-5',roles:['general'],catalogs:{subagent:catalog},fallback:file};
     assert.equal(resolve(input).roles.general.model,'anthropic/claude-sonnet-5-5','no limit: the first worker stop');
     save(file,{limits:{'anthropic/':{until:new Date(Date.now()+60000).toISOString()}}});
     const limited=resolve(input).roles.general;
-    assert.deepEqual([limited.model,limited.effort],['anthropic-apikey/claude-sonnet-5-5','medium']);
+    assert.deepEqual([limited.model,limited.effort],['gpt-6.1-terra','high']);
     save(file,{limits:{'anthropic/':{until:new Date(Date.now()-1000).toISOString()}}});
     assert.equal(resolve(input).roles.general.model,'anthropic/claude-sonnet-5-5','an expired limit returns to the original series');
   }finally{fs.rmSync(root,{recursive:true,force:true});}

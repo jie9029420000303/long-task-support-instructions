@@ -1,8 +1,8 @@
 // Model orders (Jay 2026-10-11, revised 2026-11-21, 2026-11-25 and 2026-11-26 decisions 19-21): the supervisor and the
 // executor share one order, Claude subscription Opus -> Claude API Opus (monthly; skipped once known used up) ->
 // subscription Sol -> OpenAI API Sol -> subscription Terra -> OpenAI API Terra -> DeepSeek -> Muse. Subagents go
-// subscription Sonnet -> Claude API Sonnet -> subscription Terra -> OpenAI API Terra -> DeepSeek -> Muse, whatever the
-// mainline runs. A role moves down when it is refused itself or when the quota ladder (claude-quota.cjs) keeps it from
+// subscription Sonnet -> subscription Terra -> DeepSeek -> Muse. Ordinary workers skip the direct API slots without
+// renumbering the ladder. A role moves down when refused or when the quota ladder (claude-quota.cjs) keeps it from
 // the front stops, and comes back when the limit resets or the ladder rises. opencodex records every request in usage.jsonl with conversationId =
 // sha256(Codex thread id)[:32], so a 429 maps to the exact thread (2026-10-11 05:04: this research chat on
 // anthropic/claude-opus-5-5, "All Anthropic OAuth accounts are temporarily rate-limited").
@@ -24,6 +24,7 @@ const solRoutes=(items=catalog.installed())=>GPT_ACCOUNTS.map(provider=>catalog.
 // comes back to the first stop of its role (Jay 2026-11-27: 工區 D's executor, started on Sonnet for the 11/26 test,
 // was switched back to Sonnet at 15:34); its GPT stops are Sol then Terra. Open-source stops follow openrouter-route.cjs.
 const MAINLINE_STOPS=['claude|anthropic/','claude|anthropic-apikey/','sol|','sol|openai-apikey/','terra|','terra|openai-apikey/'];
+// The two API slots keep their old indices so removing them from dispatch does not move the quota thresholds.
 const SUBAGENT_STOPS=['claude|anthropic/','claude|anthropic-apikey/','terra|','terra|openai-apikey/'];
 const stopsOf=role=>role==='subagent'?SUBAGENT_STOPS:MAINLINE_STOPS;
 // Where a model stands on a role's order: its stop index, or null when it is not on it.
@@ -52,6 +53,7 @@ function subscriptionOpenAI(model){const m=catalog.identity(model);return m?.fam
 // HTTP 429 with it 49 times). Every model on that key is out for every role of every run on this Mac, and the key is
 // tried again after five hours (Jay 2026-11-27 decision 36:「全區共用可以，但不要等我儲值…還是五小時重試」).
 function billingAccount(model){return /^([a-z0-9-]+-apikey\/)/.exec(model||'')?.[1]||null;}
+function standardRoute(model,role){return Boolean(model)&&(role!=='subagent'||!billingAccount(model));}
 // A mainline on the ChatGPT subscription can hand work only to a ChatGPT subscription worker: the platform encrypts the
 // task for the native backend and any other provider refuses it (2026-11-27 13:58～14:02 工區 E and 清票, and the 14:42
 // test: unreadable_encrypted_agent_task). Its workers use the subscription Terra whatever the subagent ladder says; once
@@ -78,12 +80,10 @@ function held(state,model,role,now=Date.now()){
 function floorIndex(state,role,now=Date.now()){
   const floor=require('./claude-quota.cjs').floorOf(state.claudeQuota,role);
   if(!floor)return 0;
-  const items=catalog.installed(),open=require('./openrouter-route.cjs').routes(null,items).map(route=>route.model);
-  const serving=[...stopsOf(role).map((stop,at)=>{
-    const [kind,provider]=stop.split('|'),family=kind==='claude'?'claude':'gpt',tier=kind==='claude'?(role==='subagent'?'sonnet':'opus'):kind;
-    const id=catalog.latest(items,family,provider,tier)?.id;
-    return id&&!refused(state,id,now,role)&&!(subscriptionOpenAI(id)&&require('./claude-quota.cjs').openaiHeld(state))?at:null;
-  }),...open.map(model=>!refused(state,model,now,role)?stopIndex(model,role):null)].filter(at=>at!==null);
+  const order=[...chainFor(role),...openRoutes(role).map(route=>route.model)];
+  const serving=order.filter(model=>!refused(state,model,now,role)&&
+    !(subscriptionOpenAI(model)&&require('./claude-quota.cjs').openaiHeld(state)))
+    .map(model=>stopIndex(model,role)).filter(at=>at!==null);
   return Math.min(floor,serving.length?Math.max(...serving):floor);
 }
 // Limits saved before 2026-11-21 had one record per route for every role; keep each for both sides until it ends.
@@ -172,7 +172,7 @@ function chainFor(role){
   return stopsOf(role).map(stop=>{
     const [kind,provider]=stop.split('|');
     return kind==='claude'?catalog.latest(items,'claude',provider,claudeTier)?.id:catalog.latest(items,'gpt',provider,kind)?.id;
-  }).filter(Boolean);
+  }).filter(model=>standardRoute(model,role));
 }
 // After the Terra routes every role tries DeepSeek then Muse (Jay 2026-11-26 decision 21); a run's preferred fourth
 // model still goes first for the executor.
@@ -207,9 +207,12 @@ function availableFourth(config){
   const routes=require('./openrouter-route.cjs').routes(config);
   return config?routes.find(r=>r.model===config.model && r.effort===config.effort)||null:routes[0]||null;
 }
-// Keep the ordinary ladder pick unless it would use open source or has no candidate (Jay 2026-12-04, option B).
-// Only a direct API may come back from before the ladder floor, and only if its own route can serve.
-function apiBeforeOpenSource(available,first){
+// Direct API reserves capacity for the two main roles. The executor checks Opus API before any OpenAI route.
+function prioritizeRoute(available,first,role){
+  if(role==='subagent')return first||null;
+  if(role==='executor'&&catalog.identity(first)?.family==='gpt'){
+    return available.find(model=>billingAccount(model)==='anthropic-apikey/')||first;
+  }
   if(first&&!first.startsWith('openrouter/'))return first;
   return available.find(billingAccount)||first||null;
 }
@@ -218,7 +221,7 @@ function preferredRoute(order,role,state,now,excluded=()=>false){
     !(subscriptionOpenAI(model)&&require('./claude-quota.cjs').openaiHeld(state)));
   const floor=floorIndex(state,role,now);
   const first=available.find(model=>(stopIndex(model,role)??floor)>=floor);
-  return apiBeforeOpenSource(available,first);
+  return prioritizeRoute(available,first,role);
 }
 function next(current,role,state,now=Date.now(),fourth=null){
   const order=[...chainFor(role),...openRoutes(role,fourth).map(r=>r.model)];
@@ -534,7 +537,7 @@ function publish(run,state,now=Date.now(),fourth=null){
     ...(!crossFamily&&subscriptionWorker()?{subscriptionMainlineWorker:subscriptionWorker()}:{}),
     ...(openRoutes('executor',fourth).length?{}:{openSourceWarning:'開源備援目前沒有可用模型（OpenCodex 設定或價格上限未通過）'}),
     ...(fourth?{fourthExecutorModel:fourth}:{}),
-    rule:'監督與執行主線用同一條順位，子代理用自己的順位（chain）。各角色在自己被拒或降級階梯（ladder）讓它離開前面幾站時往下換：階數每多一階子代理退一站，監督晚兩階、執行主線再晚兩階才開始退；階梯算出的候選是開源或沒有候選時，按原順位補查可用的 Claude／OpenAI API。ladder.first 是套用這條規則後各角色的第一站。OpenAI 訂閱到停用線或只剩 2% 以下時所有角色跳過訂閱 GPT。'+(crossFamily?'子代理不論主線用哪一家都照子代理順位派（plaintextAgentMessages 開著）。':
+    rule:'監督與執行主線用同一條順位，子代理用自己的順位（chain）。各角色在自己被拒或降級階梯（ladder）讓它離開前面幾站時往下換：階數每多一階先讓一般與介面子代理退，監督晚兩階、執行主線再晚兩階。一般與介面子代理跳過直接 API，研究跟執行主線同級。監督和主線到開源前補查直接 API，主線候選屬於 OpenAI 時先查 Opus API。ladder.first 是各角色按這套規則選出的第一站。OpenAI 訂閱到停用線或只剩 2% 以下時所有角色跳過訂閱 GPT。'+(crossFamily?'子代理不論主線用哪一家都照子代理順位派（plaintextAgentMessages 開著）。':
       '執行主線在 OpenAI 訂閱（Sol、Terra）上時，子代理一律派 subscriptionMainlineWorker（Terra 訂閱），不看子代理降級階梯；它不能用時背景程式先把主線換到下一站（plaintextAgentMessages 沒有開著）。'),
     updatedAt:new Date(now).toISOString()};
   const file=path.join(run,'model-fallback.json');
@@ -566,4 +569,4 @@ module.exports={applyOpenRouterCredit,CREDIT_BASIS,keyLimit,FALLBACK_MS,FAILURE_
   billingAccount,subscriptionWorker,cannotDispatch,supervisorOwner,sharedFile,
   modelPolicy,finalReviewer,solRoutes,MAINLINE_STOPS,SUBAGENT_STOPS,stopIndex,floorIndex,ladderOf,hashId,keyOf,sideOf,limitKey,plainKey,subscriptionClaude,subscriptionOpenAI,held,refused,migrateLimits,syncApiMonth,recordApiMonth,
   recordUnsupported,syncUnsupported,
-  chainFor,openRoutes,limited,apiBeforeOpenSource,preferredRoute,next,availableFourth,retryAt,errorReset,resetFor,refine,recovered,isFailure,scan,settingsOf,fullAccess,publish,switchReason,restoreReason};
+  chainFor,openRoutes,limited,standardRoute,prioritizeRoute,preferredRoute,next,availableFourth,retryAt,errorReset,resetFor,refine,recovered,isFailure,scan,settingsOf,fullAccess,publish,switchReason,restoreReason};

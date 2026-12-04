@@ -95,7 +95,7 @@ test('both mainline roles put the OpenAI API right after each OpenAI subscriptio
   try{
     withEnv({OPENCODEX_MODEL_CATALOG:catalogFile(dir),LONG_TASK_HOME:dir,OPENCODEX_HOME:path.join(dir,'no-opencodex')},()=>{
       for(const role of ['supervisor','executor'])assert.deepEqual(fallback.chainFor(role),[opus,paid,sol,apiSol,terra,apiTerra],role);
-      for(const mainline of [sol,apiSol,opus])assert.deepEqual(fallback.chainFor('subagent'),[sonnet,'anthropic-apikey/claude-sonnet-5-5',terra,apiTerra],'workers of '+mainline);
+      for(const mainline of [sol,apiSol,opus])assert.deepEqual(fallback.chainFor('subagent'),[sonnet,terra],'workers of '+mainline);
       const now=Date.now(),state={claudeQuota:{step:0,openai:quota.evaluateOpenAI(reading(now),now)}};
       for(const role of ['supervisor','executor','subagent'])assert.equal(fallback.limited(state,sol,now,role),true,role+' skips the subscription Sol');
       assert.equal(fallback.limited(state,terra,now,'subagent'),true);
@@ -114,7 +114,7 @@ test('both mainline roles put the OpenAI API right after each OpenAI subscriptio
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 
-test('model-route gives the executor the API Sol at the floor and workers the API Terra once the Sonnet stops are gone, never a subscription Terra',()=>{
+test('the executor can use API Sol when only OpenAI is configured and workers wait if their subscription is held',()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'openai-route-'));
   const file=path.join(dir,'model-fallback.json');
   const efforts=['low','medium','high','xhigh','max'],inventory=[sol,terra,apiSol,apiTerra].map(id=>({id,efforts}));
@@ -124,7 +124,7 @@ test('model-route gives the executor the API Sol at the floor and workers the AP
     const executor=route.resolve({supervisorModel:opus,roles:['executor'],fallback:file,catalogs:{executor:inventory}});
     assert.equal(executor.roles.executor.model,apiSol);
     const workers=route.resolve({supervisorModel:opus,executorModel:apiSol,roles:['general'],fallback:file,catalogs:{subagent:inventory}});
-    assert.deepEqual([workers.roles.general.model,workers.roles.general.effort],[apiTerra,'high'],'workers of '+apiSol);
+    assert.equal(workers.roles.general.status,'unavailable','ordinary workers do not use API keys');
     // A mainline still on the subscription Sol can hand work only to the subscription Terra, which is out: it waits for
     // the watcher to move it (2026-11-27 decision 37).
     assert.equal(route.resolve({supervisorModel:opus,executorModel:sol,roles:['general'],fallback:file,catalogs:{subagent:inventory}}).roles.general.status,'unavailable');
@@ -166,19 +166,19 @@ function fixture({executorModel=sol,supervisorModel=opus,quotaData}){
     async stop(){if(child?.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}fs.rmSync(root,{recursive:true,force:true});}};
 }
 
-test('at the OpenAI floor and ladder step 6 the executor on the subscription Sol moves to the API Sol and the supervisor on Opus to the API Terra',async()=>{
+test('at the OpenAI floor and ladder step 6 the executor tries Opus API first and the supervisor on Opus goes to Terra API',async()=>{
   const f=fixture({quotaData:reading(Date.now())});
   try{
     f.start();
     await until(()=>f.calls().some(c=>c.threadId==='executor-qa'&&c.model));
     const moved=f.calls().find(c=>c.threadId==='executor-qa'&&c.model);
-    assert.deepEqual([moved.model,moved.thinking],[apiSol,'high']);
+    assert.deepEqual([moved.model,moved.thinking],[paid,'high']);
     assert.match(moved.prompt,/OpenAI 訂閱留給 Jay 自己用（prolite 剩 1%/);
     // Off the ChatGPT subscription the workers follow their own order again, so the move is told (2026-11-27 decision 37).
     assert.match(moved.prompt,/新派子代理照 model-fallback.json 的子代理順位/);
     const record=read(f.statePath).modelSwitch['executor-qa'];
     // Every mainline comes back to the first stop of its role (Jay 2026-11-27), so it climbs back up the order after the reset.
-    assert.deepEqual([record.original,record.current],[opus,apiSol]);
+    assert.deepEqual([record.original,record.current],[opus,paid]);
     const published=read(path.join(f.run,'model-fallback.json'));
     assert.deepEqual(published.chain.executor.slice(2,4),[sol,apiSol]);
     assert.equal(published.openaiQuota.subscriptionHeld,true);

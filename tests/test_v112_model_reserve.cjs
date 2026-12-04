@@ -126,7 +126,7 @@ test('the supervisor and the executor share one order with the Claude API on it,
     // No OpenCodex settings: the catalog is read live against them (v1.21.3), and this machine's switch off gpt-6.1-terra.
     withEnv({OPENCODEX_MODEL_CATALOG:catalogFixture,LONG_TASK_HOME:home,OPENCODEX_HOME:path.join(home,'no-opencodex')},()=>{
       for(const role of ['supervisor','executor'])assert.deepEqual(fallback.chainFor(role),[opus,paid,sol,terra],role);
-      assert.deepEqual(fallback.chainFor('subagent'),[sonnet,'anthropic-apikey/claude-sonnet-5-5',terra],'workers have the Claude API too');
+      assert.deepEqual(fallback.chainFor('subagent'),[sonnet,terra],'ordinary workers skip direct API');
       const first={},second={},until=Date.now()+9*DAY;
       fallback.recordApiMonth(first,path.join(home,'run-a'),until,'錯誤訊息寫明的恢復時間');
       assert.equal(read(path.join(home,'anthropic-api-month.json')).until,until);
