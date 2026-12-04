@@ -12,6 +12,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {execFileSync}=require('node:child_process');
+const {isDeepStrictEqual}=require('node:util');
 const lanes=require('./lanes.cjs');
 const DEPLOY='deploy.json',RUNS='smoke-runs.jsonl',CHECKS='deploy-checks.jsonl',LIVE='live-tests.json',LIVE_LOG='live-test-notices.jsonl';
 const ID=/^[A-Za-z0-9_-]+$/;
@@ -107,34 +108,78 @@ function readDeploy(run){return run?readJson(lanes.taskFile(run,DEPLOY),null):nu
 // Once deploys are registered, every segment not yet passed has a smoke graph; without one a deploy has nothing to
 // record or check. A run that does not exist yet has passed nothing. A segment in progress when its run, opened before
 // v1.29.0, first registered deploys goes on as it was (Jay 2026-12-04 3A).
-function missingSmoke(run,segments,deploy){
+function missingSmoke(run,segments,deploy,inProgress=readDeploy(run)?.inProgress||[]){
   if(!deploy)return [];
-  const passed=run?lanes.passedSegments(run,segments):new Set(),asWas=new Set(readDeploy(run)?.inProgress||[]);
+  const passed=run?lanes.passedSegments(run,segments):new Set(),asWas=new Set(inProgress);
   return segments.filter(segment=>!segment.smoke&&!passed.has(segment.id)&&!asWas.has(segment.id)).map(segment=>segment.id);
 }
-function requireSmoke(run,segments,deploy){
-  const missing=missingSmoke(run,segments,deploy);
+function checkMissingSmoke(missing){
   need(!missing.length,'已登記部署，這些還沒通過的區段要寫 smoke（短測依賴圖）：'+missing.join('、'));
 }
-// The segments being worked on now: not passed, with a package in flight in any lane or a lane conversation of their own
-// still open.
-function inProgress(run,segments){
-  const passed=lanes.passedSegments(run,segments),open=new Set(lanes.open(lanes.taskRun(run)).map(lane=>lane.id));
-  const flying=new Set(lanes.all(run).flatMap(lane=>{
-    const binding=readJson(path.join(lane.run,'binding.json'),{});
-    return (readJson(path.join(lane.run,binding.dispatchAudit?.snapshot||'dispatch.json'),{})?.packages?.inFlight||[]).map(item=>item?.segment);
-  }));
-  return segments.filter(segment=>!passed.has(segment.id)&&(flying.has(segment.id)||open.has(segment.lane))).map(segment=>segment.id);
+function requireSmoke(run,segments,deploy){
+  checkMissingSmoke(missingSmoke(run,segments,deploy));
 }
-// A run opened before v1.29.0 registers here first: what is in progress now is kept and goes on without a smoke graph,
-// and the other segments not passed get theirs in the next segment table, which needs this entry (segments.cjs write).
-// Later registrations replace the entry and keep that list.
+function dispatchPackages(run){
+  const binding=readJson(path.join(run,'binding.json'),{});
+  return readJson(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),{})?.packages||{};
+}
+function dispatchAt(run,cutoff){
+  const {exactTime}=require('./contract-state.cjs');
+  let latest=null,latestAt=-Infinity;
+  for(const row of rows(run,'dispatch-history.jsonl')){
+    const at=exactTime(row?.at);
+    if(at!==null&&at<=cutoff&&at>=latestAt){latest=row;latestAt=at;}
+  }
+  return latest;
+}
+// Use only a package's owning segment and a dated collect, or the same in-flight attempt present at the cutoff.
+// Referencing another segment's criterion, or having only a ready package, says nothing about when that segment began.
+function inProgressAt(run,segments,cutoff,recovering){
+  const {exactTime}=require('./contract-state.cjs');
+  if(cutoff===null||cutoff>Date.now())return [];
+  const task=lanes.taskRun(run),passed=lanes.passedSegments(task,segments);
+  const taskDispatch=recovering?dispatchAt(task,cutoff):null;
+  const openCriteria=new Set(taskDispatch?.openCriteria||[]);
+  const started=new Set();
+  for(const lane of lanes.all(task)){
+    const packages=dispatchPackages(lane.run);
+    const historical=!recovering||lane.run===task?taskDispatch:dispatchAt(lane.run,cutoff);
+    const flight=historical?.inFlight||[];
+    for(const item of Object.values(packages).flat()){
+      if(!item?.segment)continue;
+      const collected=exactTime(item.collectedAt);
+      if(collected!==null&&collected<=cutoff||
+        recovering&&item.handle&&flight.some(at=>at.id===item.id&&at.handle===item.handle))started.add(item.segment);
+    }
+    if(!recovering)for(const item of packages.inFlight||[])if(item?.segment)started.add(item.segment);
+  }
+  const openLanes=new Set(lanes.open(task).filter(lane=>{
+    if(!recovering)return true;
+    const added=exactTime(lane.addedAt);
+    return added!==null&&added<=cutoff;
+  }).map(lane=>lane.id));
+  return segments.filter(segment=>!passed.has(segment.id)&&(!recovering||segment.criteria.some(id=>openCriteria.has(id)))&&
+    (started.has(segment.id)||openLanes.has(segment.lane)&&(!recovering||segment.id===segment.lane))).map(segment=>segment.id);
+}
+// First registration saves the list even when empty. A legacy record that omitted it may restore the list at its
+// original cutoff. Re-registering exactly the same settings can repair metadata while future segments still need smoke.
 function writeDeploy(run,input){
-  const deploy=validateDeploy(input),prior=readDeploy(run),segments=table(run);
-  const asWas=prior?prior.inProgress||[]:inProgress(run,segments);
-  if(prior)requireSmoke(run,segments,deploy);
-  save(lanes.taskFile(run,DEPLOY),{deploy,at:new Date().toISOString(),...(asWas.length?{inProgress:asWas}:{})});
-  return {deploy,inProgress:asWas,smokeMissing:missingSmoke(run,segments,deploy)};
+  const deploy=validateDeploy(input),task=lanes.taskRun(run);
+  return lanes.withTaskLock(task,'deploy-write.lock',()=>{
+    const file=lanes.taskFile(task,DEPLOY),segments=table(task);
+    let prior=null;
+    try{prior=JSON.parse(fs.readFileSync(file,'utf8'));need(prior&&Object.hasOwn(prior,'deploy'),'無法讀取原部署登記：'+file);}
+    catch(error){if(error.code!=='ENOENT')throw error;}
+    const recovering=prior&&!Object.hasOwn(prior,'inProgress'),unchanged=prior&&isDeepStrictEqual(prior.deploy,deploy);
+    const {exactTime}=require('./contract-state.cjs');
+    let asWas=prior?.inProgress||[];
+    if(!prior&&deploy)asWas=inProgressAt(task,segments,Date.now(),false);
+    if(recovering&&prior.deploy)asWas=inProgressAt(task,segments,exactTime(prior.at),true);
+    const smokeMissing=missingSmoke(task,segments,deploy,asWas);
+    if(prior&&!unchanged)checkMissingSmoke(smokeMissing);
+    if(!unchanged||recovering)save(file,{deploy,at:prior?prior.at:new Date().toISOString(),inProgress:asWas});
+    return {deploy,inProgress:asWas,smokeMissing};
+  });
 }
 function files(dir){
   const out=[],walk=folder=>{for(const entry of fs.readdirSync(folder,{withFileTypes:true})){const full=path.join(folder,entry.name);
@@ -251,9 +296,9 @@ function ancestor(repo,older,newer){try{execFileSync('git',['-C',repo,'merge-bas
 // chain in the latest run has an adopted fix inside this commit, or the supervisor deferred it in deploy.json.
 function deployCheck(run,input,now=Date.now()){
   require('./rework.cjs').mainlineOnly('登記部署前檢查');
-  const deploy=readDeploy(run)?.deploy;
+  const registered=readDeploy(run),deploy=registered?.deploy;
   need(deploy,'這個任務沒有登記部署指令（監督用 supervise.cjs deploy 登記）');
-  const segment=table(run).find(item=>item.id===input?.segment),asWas=(readDeploy(run)?.inProgress||[]).includes(segment?.id);
+  const segment=table(run).find(item=>item.id===input?.segment),asWas=(registered.inProgress||[]).includes(segment?.id);
   need(segment?.smoke||asWas,'segment 寫區段表裡有 smoke 的區段：'+JSON.stringify(input?.segment)+'（區段表裡這段還沒有 smoke 時，請監督用 supervise.cjs segments 補短測依賴圖）');
   need(text(input.commit),'commit 寫這次要部署的提交');
   const commit=input.commit.trim(),problems=[],runs=rows(run,RUNS).filter(row=>row.segment===segment.id);

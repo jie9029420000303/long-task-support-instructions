@@ -80,6 +80,51 @@ test('a run opened before v1.29.0 registers its deploys before its next segment 
   assert.deepEqual(tests.writeDeploy(run,{commands:['./deploy.sh'],minutes:8,repo}).inProgress,['S1','S2'],'a later registration keeps what was in progress at the first');
 });
 
+test('legacy deploy settings recover only owned work proven open at the first registration on both platforms',t=>{
+  for(const platform of [codex,claude]){
+    const scripts=require(path.join(platform,'segment-tests.cjs'));
+    const dir=root(t,'deploy-migration-'),run=path.join(dir,'run'),repo=repoAt(path.join(dir,'repo'));
+    const all=['before','at','after','cross','ready','undated','passed','thenPassed','inFlight','newAttempt'];
+    const segment=id=>({id,criteria:[id+'-criterion'],dependsOn:[]});
+    const pkg=(id,extra)=>({id:'wp-'+id,segment:id,...extra});
+    const settings={commands:['./deploy.sh'],minutes:5,repo,deferred:[]};
+    const cutoff=iso(20),file=path.join(run,'deploy.json');
+    save(path.join(run,'binding.json'),{executorId:'exec',supervisorId:'sup'});
+    save(path.join(run,'segments.json'),{segments:all.map(segment)});
+    save(path.join(run,'dispatch.json'),{
+      packages:{
+        returned:[pkg('before',{collectedAt:iso(30),acceptanceIds:['cross-criterion']})],
+        completed:[pkg('at',{collectedAt:cutoff}),pkg('after',{collectedAt:iso(19)}),
+          pkg('passed',{collectedAt:iso(30)}),pkg('thenPassed',{collectedAt:iso(30)}),pkg('undated',{at:iso(30)})],
+        ready:[pkg('ready',{})],
+        inFlight:[pkg('inFlight',{handle:'original'}),pkg('newAttempt',{handle:'retry'})],
+      },
+      acceptance:{items:all.map(id=>({id:id+'-criterion',status:id==='passed'?'PASS':'PENDING'}))},
+    });
+    const statuses=all.filter(id=>id!=='thenPassed').map(id=>id+'-criterion');
+    fs.writeFileSync(path.join(run,'dispatch-history.jsonl'),[
+      {at:cutoff,openCriteria:statuses,inFlight:[{id:'wp-inFlight',handle:'original'},{id:'wp-newAttempt',handle:'old-attempt'}]},
+      {at:iso(19),openCriteria:all.map(id=>id+'-criterion'),inFlight:[{id:'wp-newAttempt',handle:'retry'}]},
+    ].map(row=>JSON.stringify(row)).join('\n')+'\n');
+    save(file,{deploy:settings,at:cutoff});
+    const old=fs.readFileSync(file,'utf8');
+    assert.throws(()=>scripts.writeDeploy(run,{...settings,minutes:6}),/短測依賴圖/);
+    assert.equal(fs.readFileSync(file,'utf8'),old,'failure leaves the legacy file byte for byte');
+    const restored=scripts.writeDeploy(run,settings);
+    assert.deepEqual(restored.inProgress,['before','at','inFlight']);
+    assert.deepEqual(restored.smokeMissing,['after','cross','ready','undated','thenPassed','newAttempt']);
+    assert.equal(read(file).at,cutoff);
+    assert.deepEqual(scripts.writeDeploy(run,settings),restored,'re-registering the same settings is idempotent');
+    assert.throws(()=>scripts.deployCheck(run,{segment:'after',commit:'abc1234'}),/補短測依賴圖/);
+    assert.equal(scripts.deployCheck(run,{segment:'before',commit:'abc1234'}).inProgress,true);
+    save(file,{deploy:settings,at:cutoff,inProgress:[]});
+    assert.deepEqual(scripts.writeDeploy(run,settings).inProgress,[],'an explicit empty list is already settled');
+    save(file,{deploy:settings,at:'unknown'});
+    assert.deepEqual(scripts.writeDeploy(run,settings).inProgress,[],'a missing cutoff cannot be replaced by current activity');
+    assert.deepEqual(read(file).inProgress,[],'even an empty recovery is saved');
+  }
+});
+
 test('a sample file is scanned whole for secrets, and Jay hears of a live test 30 minutes before its slot',t=>{
   const dir=root(t,'v1291-scan-'),samples=path.join(dir,'samples'),run=path.join(dir,'run');
   fs.mkdirSync(samples);

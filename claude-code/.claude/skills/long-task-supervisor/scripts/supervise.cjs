@@ -139,7 +139,7 @@ function init() {
   if (inherited) for (const name of inherited.files) fs.copyFileSync(path.join(inherited.run, name), path.join(run, name));
   else save(path.join(run, 'contract.json'), contract);
   login.write(run, input.loginSites);
-  if (deploy !== undefined) save(path.join(run, 'deploy.json'), {deploy, at:new Date().toISOString()});
+  if (deploy !== undefined) save(path.join(run, 'deploy.json'), {deploy, at:new Date().toISOString(), inProgress:[]});
   if (priorArt) save(path.join(run, 'prior-art.json'), priorArt);
   if (intake) save(path.join(run, 'intake.json'), intake);
   // The number of lanes Jay settled in the interview (Jay 2026-12-02 2A); a run without it has the single lane main.
@@ -229,7 +229,7 @@ function segmentTable() {
   return {recorded:true, file:path.join(run, segments.FILE), segments:written.map(item => ({id:item.id, criteria:item.criteria.length, dependsOn:item.dependsOn}))};
 }
 // How the task deploys (segment-tests.cjs, v1.29.0): registered at init, and again here when the environment table
-// changes or the supervisor defers a blocking defect. Each call replaces the whole entry.
+// changes, the supervisor defers a blocking defect, or a legacy entry needs its in-progress segments restored.
 function deployTable() {
   const {binding} = load();
   contractState.supervisorOnly(binding);

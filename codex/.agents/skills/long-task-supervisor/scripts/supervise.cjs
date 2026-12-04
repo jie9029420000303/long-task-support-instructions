@@ -86,7 +86,7 @@ function init() {
   else write(path.join(run, 'contract.json'), input.contract);
   login.write(run, input.loginSites);
   if (hosts) write(path.join(run, 'production.json'), {hosts, at:now()});
-  if (deploy !== undefined) write(path.join(run, 'deploy.json'), {deploy, at:now()});
+  if (deploy !== undefined) write(path.join(run, 'deploy.json'), {deploy, at:now(), inProgress:[]});
   if (priorArt) write(path.join(run, 'prior-art.json'), priorArt);
   if (intake) write(path.join(run, 'intake.json'), intake);
   // The number of lanes Jay settled in the interview (Jay 2026-12-02 2A); a run without it has the single lane main.
@@ -330,7 +330,7 @@ function production() {
   return { run, production:hosts };
 }
 // How the task deploys (segment-tests.cjs, v1.29.0): registered at init, and again here when the environment table
-// changes or the supervisor defers a blocking defect. Each call replaces the whole entry.
+// changes, the supervisor defers a blocking defect, or a legacy entry needs its in-progress segments restored.
 function deployTable() {
   const {binding} = load();
   contractState.supervisorOnly(binding);
