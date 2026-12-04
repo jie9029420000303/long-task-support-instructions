@@ -429,12 +429,12 @@ async function sendAndRead(target, prompt, key, options = {}) {
   // The restore rides the delivery only once its route answers a probe (Jay 2026-11-27 decision 44).
   const carryRestore=fallback.modelPolicy(binding)==='automatic' && !options.model && due && (!activeRoute.restored || activeRoute.current===activeRoute.original&&!activeRoute.respondedAt) &&
     (await probes.probe(activeRoute.original,run)).ok;
-  if(carryRestore)options={model:activeRoute.original,thinking:activeRoute.effort};
+  if(carryRestore)options={model:activeRoute.original,thinking:catalog.mainlineEffort(activeRoute.original,role==='executor'?'high':activeRoute.effort)};
   // The supervisor reasons at xhigh where a case is judged (a submission, and its closing review) and at High for every
   // other event (Jay 2026-11-26 decision 2). An open-source supervisor stays at max, and a restore keeps its model.
   if(role==='supervisor'&&key.startsWith('review-')&&state.pending){
     const model=options.model||fallback.settingsOf(target)?.applied?.model||fallback.settingsOf(target)?.model;
-    if(model&&!model.startsWith('openrouter/'))options={model,thinking:state.pending.kind==='submission'?'xhigh':'high'};
+    if(model&&!model.startsWith('openrouter/'))options={model,thinking:catalog.mainlineEffort(model,state.pending.kind==='submission'?'xhigh':'high')};
   }
   const route=options.model?{model:options.model,...(options.thinking?{thinking:options.thinking}:{})}:{};
   state.inflight = {target,prompt,key,at:now(),phase:'sending',route};
@@ -1108,6 +1108,13 @@ function probeRefusal(result,role,threadId) {
 async function handleRateLimits({fresh=false}={}) {
   if (fallback.modelPolicy(binding)==='locked') return;
   let dirty=fallback.migrateLimits(state);
+  if(!isPaused()){
+    try{
+      if(fallback.applyApiRecovery(state,await probes.recheckApiRoutes(run,fallback.chainFor('executor'))))dirty=true;
+    }catch(error){
+      console.error('API recheck could not persist its result:',error.code||error.name);
+    }
+  }
   if(fallback.syncApiMonth(state,run))dirty=true;
   if(fallback.syncUnsupported(state,run))dirty=true;
   // A new reading is published even when the decision stays, so model-fallback.json shows the current share and
@@ -1130,7 +1137,7 @@ async function handleRateLimits({fresh=false}={}) {
   if(!ownsSupervisor&&state.routeWaiting?.[binding.supervisorId]){delete state.routeWaiting[binding.supervisorId];dirty=true;}
   const awaitingOutput=Object.values(state.modelSwitch||{}).filter(record=>!record.restored&&!record.respondedAt);
   const subagents = pace.agentRuns(binding).map(item => ({role:'subagent',threadId:item.id,path:item.path,file:item.sourceFile}));
-  const hits = fallback.scan(state,[...(ownsSupervisor?[{role:'supervisor',threadId:binding.supervisorId}]:[]),{role:'executor',threadId:binding.executorId},...subagents]);
+  const hits = fallback.scan(state,[...(ownsSupervisor?[{role:'supervisor',threadId:binding.supervisorId}]:[]),{role:'executor',threadId:binding.executorId},...subagents]).filter(hit=>!fallback.oldApiRefusal(state,hit.billing?fallback.billingAccount(hit.model):hit.model,hit.at));
   // A switch has taken once a turn that started after it runs the new model, as the chat's own turn_context says. A
   // turn that started after the switch on the model it left means the chat did not take it: the switch is sent again
   // while the chat is idle, once for each such turn and at most three times. Nothing is judged by elapsed time (Jay
@@ -1190,6 +1197,7 @@ async function handleRateLimits({fresh=false}={}) {
     // (2026-12-01: with the Claude API balance used up, each Sonnet API worker would have sent its idle mainline a
     // switch to the Opus it already ran). Of the rest, keep the one for the model the chat runs.
     for(const hit of state.switchQueue){
+      if(fallback.oldApiRefusal(state,hit.billing?fallback.billingAccount(hit.model):hit.model,hit.at))continue;
       const runs=setModel(hit.threadId);
       if(hit.role!=='subagent'&&runs&&hit.model!==runs)continue;
       if(waiting[hit.threadId]?.model!==runs)waiting[hit.threadId]=hit;
@@ -1214,8 +1222,16 @@ async function handleRateLimits({fresh=false}={}) {
     setModel(id)&&(fallback.held(state,setModel(id),role)||fallback.cannotDispatch(state,setModel(id),role))).map(([id])=>id);
   for(const id of Object.keys(state.strandedNotice||{}))if(!strandedIds.includes(id)){delete state.strandedNotice[id];dirty=true;}
   if(hits.length||refined||back||dirty){fallback.publish(run,state,Date.now(),binding.fourthExecutorModel);checkpoint();}
-  if(!active.length && !Object.keys(waiting).length && !strandedIds.length && !heldIds.length)return;
-  const ids=new Set([...Object.keys(waiting),...active.map(([id])=>id),...strandedIds,...heldIds].filter(id=>ownsSupervisor||id!==binding.supervisorId));
+  const apiReturnIds=isPaused()||!Object.keys(state.apiRecovered||{}).length?[]:mainlines.filter(id=>{
+    const role=id===binding.executorId?'executor':'supervisor',model=setModel(id);
+    if(!model||waiting[id]||state.modelSwitch?.[id]&&!state.modelSwitch[id].restored)return false;
+    const order=[...fallback.chainFor(role),...fallback.openRoutes(role,binding.fourthExecutorModel).map(item=>item.model)];
+    const target=fallback.preferredRoute(order,role,state,Date.now(),candidate=>probes.failedRecently(candidate,run));
+    const check=state.apiRecovered[fallback.billingAccount(target)];
+    return check?.model===target&&target!==model;
+  });
+  if(!active.length && !Object.keys(waiting).length && !strandedIds.length && !heldIds.length && !apiReturnIds.length)return;
+  const ids=new Set([...Object.keys(waiting),...active.map(([id])=>id),...strandedIds,...heldIds,...apiReturnIds].filter(id=>ownsSupervisor||id!==binding.supervisorId));
   for(const id of ids){
     if(state.inflight)return;
     const hit=waiting[id], record=state.modelSwitch?.[id], switched=record&&!record.restored;
@@ -1300,9 +1316,9 @@ async function handleRateLimits({fresh=false}={}) {
     // Back at the first stop the record closes: nothing is left above it to come back to.
     const restored=target===original;
     const settings=fallback.settingsOf(id)||{};
-    // Leaving open source (always max) a stranded mainline takes its role's usual effort: xhigh for both (decisions 1-2).
+    // An executor's automatic switch takes the High default. OpenRouter fixes its available effort at max.
     const effort=(switched?record.effort:stranded?'xhigh':settings.effort)||null;
-    const targetEffort=target.startsWith('openrouter/')?'max':effort;
+    const targetEffort=target.startsWith('openrouter/')?'max':catalog.mainlineEffort(target,role==='executor'?'high':effort);
     const until=state.rateLimits?.[fallback.limitKey(role,original)]?.until || time;
     let prompt=isPaused()?'本對話切換至 '+target+'。任務維持暫停，等原恢復指示。':stranded?'模型順位由背景程式切換：'+observed+' 不在本角色的順位上（開源模型只在前面順位都不能用時使用）。本對話改用 '+target+'，從已確認的進度接續。':restored&&(switched||target===current) ? (hit?'額度限速恢復時間已過。':'LONG_TASK_MODEL_RESTORED：'+fallback.restoreReason(state.rateLimits?.[fallback.limitKey(role,original)]))+'本對話用 '+target+' 從中斷處接續原工作。':
       floor?'OpenAI 訂閱留給 Jay 自己用（'+quota.describeOpenAI(reading)+'）：本對話改用 '+target+'，從已確認的進度接續。':

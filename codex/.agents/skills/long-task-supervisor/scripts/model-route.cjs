@@ -3,13 +3,13 @@
 // determine the role, model and supported reasoning level.
 const fs=require('node:fs');
 const {keyOf,billingAccount,subscriptionOpenAI,stopIndex,MAINLINE_STOPS,SUBAGENT_STOPS,standardRoute,prioritizeRoute}=require('./model-fallback.cjs');
-const {efforts,identity,available,latest,installed,workerBaseline}=require('./model-catalog.cjs');
+const {efforts,identity,available,latest,installed,workerBaseline,mainlineEffort}=require('./model-catalog.cjs');
 const openrouter=()=>require('./openrouter-route.cjs');
-// The executor plans, dispatches and judges the work: it runs at xhigh (Jay 2026-11-26 decision 1). Workers start at
+// The executor plans, dispatches and judges the work: it defaults to high (Jay 2026-12-04). Workers start at
 // Medium on every closed model now that the mainline is stronger (decision 9, replacing 2026-11-23's Sonnet High);
 // interface work keeps Low, and Sol and Terra start one step higher (model-catalog workerBaseline). Open-source routes
 // are pinned at max by OpenCodex.
-const roles={executor:'xhigh',general:'medium',ui:'low'};
+const roles={executor:'high',general:'medium',ui:'low'};
 const baseline=(role,model)=>workerBaseline(role,model)||roles[role];
 // Unsuccessful deliveries of one criterion, counted without reset (Jay 2026-11-26 decision 33; rework.cjs keeps the
 // count): the 1st and 3rd go back to the subagent that delivered, at the same model and effort (followup_task keeps
@@ -121,7 +121,7 @@ function resolve(input) {
       const want=Math.min(rank(prior)+2,rank(CEILING));
       effort=supported.filter(e=>rank(e)<=want).at(-1)||prior;
       if(rank(effort)<=rank(prior))extra.effortAtCeiling=true;
-    }else effort=baseline(role,selected.id);
+    }else effort=worker?baseline(role,selected.id):mainlineEffort(selected.id,roles.executor);
     if(open&&step===RAISE_AT&&selected.id===input.previousModel)extra.effortAtCeiling=true;
     if(!supported.includes(effort)){unavailable('The selected model does not support '+effort);continue;}
     result.roles[role]={status:'ready',model:selected.id,effort,basis,...(worker?{newAgent:true}:{}),...extra,...(research?{research:true}:{}),...(restoreAfter?{restoreAfter}:{})};

@@ -182,7 +182,7 @@ class CodexDispatchContractTests(unittest.TestCase):
         self.assertIn("介面子代理需具備所需瀏覽器", skill)
         self.assertIn("Goal 續跑／恢復沿用已鎖定模型", skill)
         for row in (
-            "| 主線 | | xhigh |",
+            "| 主線 | | High |",
             "| A 視覺查核 | | Medium（開源 max） |",
             "| B 技術實作 | | Medium（開源 max） |",
             "| 介面操作 | | Low |",

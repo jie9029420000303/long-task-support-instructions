@@ -119,7 +119,8 @@ function supervisorOwner(run,supervisorId,now=Date.now()){
 }
 function syncApiMonth(state,run,now=Date.now()){
   let shared=null;try{shared=JSON.parse(fs.readFileSync(apiMonthFile(run),'utf8'));}catch{}
-  const best=[state.apiMonth,shared].filter(item=>item&&item.until>now).sort((a,b)=>b.until-a.until)[0]||null;
+  const best=[state.apiMonth,shared].filter(item=>item&&item.until>now&&
+    !oldApiRefusal(state,'anthropic-apikey/',item.at)).sort((a,b)=>b.until-a.until)[0]||null;
   const changed=(state.apiMonth?.until||null)!==(best?.until||null);
   if(best)state.apiMonth=best;else delete state.apiMonth;
   return changed;
@@ -145,7 +146,7 @@ function recordUnsupported(run,route,since,until,basis=UNSUPPORTED_BASIS){
 function syncUnsupported(state,run,now=Date.now()){
   let changed=false;
   for(const [route,item] of Object.entries(readUnsupported(run))){
-    if(!(item.until>now)||state.routeOk?.[route]>item.since)continue;
+    if(!(item.until>now)||oldApiRefusal(state,route,item.since)||state.routeOk?.[route]>item.since)continue;
     for(const side of ['supervisor','executor']){
       const key=side+'|'+route,known=state.rateLimits?.[key];
       if(known?.until>now)continue;
@@ -156,6 +157,31 @@ function syncUnsupported(state,run,now=Date.now()){
   }
   return changed;
 }
+function oldApiRefusal(state,model,at){
+  const account=billingAccount(model), check=state.apiRecovered?.[account];
+  return Boolean(check&&(model===account||model===check.model)&&(at??0)<check.at);
+}
+
+function applyApiRecovery(state,successes){
+  let changed=false;
+  for(const [account,check] of Object.entries(successes)){
+    if((state.apiRecovered?.[account]?.at||0)>=check.at)continue;
+    (state.apiRecovered||={})[account]=check;
+    changed=true;
+  }
+  for(const [key,item] of Object.entries(state.rateLimits||{})){
+    if(item.basis!==FAILURE_BASIS&&oldApiRefusal(state,plainKey(key),item.since)){
+      delete state.rateLimits[key];changed=true;
+    }
+  }
+  for(const [id,item] of Object.entries(state.routeWaiting||{})){
+    if(!item.waitingOnly&&oldApiRefusal(state,item.billing?billingAccount(item.model):item.model,item.at)){
+      delete state.routeWaiting[id];changed=true;
+    }
+  }
+  return changed;
+}
+
 // Legacy bindings used false both for manual selection and for an explicit lock.
 // Preserve their restriction until the owner authorizes migrating that run.
 function modelPolicy(binding){
@@ -568,5 +594,5 @@ function restoreReason(limit){
 module.exports={applyOpenRouterCredit,CREDIT_BASIS,keyLimit,FALLBACK_MS,FAILURE_COOLDOWN_MS,OPENROUTER_COOLDOWN_MS,FAILURE_BASIS,OPENROUTER_BASIS,UNSUPPORTED_BASIS,BILLING_BASIS,OPENROUTER_ACCOUNT,
   billingAccount,subscriptionWorker,cannotDispatch,supervisorOwner,sharedFile,
   modelPolicy,finalReviewer,solRoutes,MAINLINE_STOPS,SUBAGENT_STOPS,stopIndex,floorIndex,ladderOf,hashId,keyOf,sideOf,limitKey,plainKey,subscriptionClaude,subscriptionOpenAI,held,refused,migrateLimits,syncApiMonth,recordApiMonth,
-  recordUnsupported,syncUnsupported,
+  recordUnsupported,syncUnsupported,oldApiRefusal,applyApiRecovery,
   chainFor,openRoutes,limited,standardRoute,prioritizeRoute,preferredRoute,next,availableFourth,retryAt,errorReset,resetFor,refine,recovered,isFailure,scan,settingsOf,fullAccess,publish,switchReason,restoreReason};
