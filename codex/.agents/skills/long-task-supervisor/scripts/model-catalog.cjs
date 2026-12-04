@@ -49,4 +49,5 @@ function workerBaseline(role,model){
   if(!base)return null;
   return ['sol','terra'].includes(identity(model)?.tier)?efforts[efforts.indexOf(base)+1]:base;
 }
-module.exports={tiers,efforts,identity,available,latest,installed,workerBaseline};
+function mainlineEffort(model,otherwise){return identity(model)?.tier==='sol'?'high':otherwise;}
+module.exports={tiers,efforts,identity,available,latest,installed,workerBaseline,mainlineEffort};

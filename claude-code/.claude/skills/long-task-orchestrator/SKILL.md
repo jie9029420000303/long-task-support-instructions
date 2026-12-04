@@ -113,7 +113,7 @@ argument-hint: "[目標描述 | 續接 | 狀態]"
 
 | 角色 | 模型 | 基準 → 第 2 次不合格研究後（升兩檔）；研究 | Agent 定義（`subagent_type`） |
 |---|---|---|---|
-| 主線 | 使用者選定的 session 模型；受監督時與監督同型（預設 Opus） | session effort（建議 `xhigh`） | — |
+| 主線 | 使用者選定的 session 模型；受監督時與監督同型（預設 Opus） | session effort（預設建議 `high`） | — |
 | 一般子代理：A 視覺查核 | `sonnet` | medium → xhigh；研究交回後最高 max | `lt-visual-checker-medium` / `-high` / `-xhigh` / `-max` |
 | 一般子代理：B 技術實作 | `sonnet` | medium → xhigh；研究交回後最高 max | `lt-tech-worker-medium` / `-high` / `-xhigh` / `-max` |
 | 研究子代理（不合格查因） | 主線的模型（Agent 的 `model` 參數） | 主線的 effort | `lt-researcher-<主線 effort>` |

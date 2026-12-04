@@ -4,7 +4,7 @@
 // whose balance was used up, and fell to DeepSeek only after their own turns were refused there; the 15:46 test told
 // the same answer in 2.6 seconds (HTTP 200 stream, response.failed, credit_balance_exhausted). One answer per model is
 // kept for a minute in a file every run on this Mac reads, so three runs switching at once send one request.
-const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const PROBE_TTL_MS=60000,PROBE_TIMEOUT_MS=45000;
 const home=()=>process.env.OPENCODEX_HOME||path.join(os.homedir(),'.opencodex');
 function endpoint(){
@@ -41,10 +41,10 @@ async function request(model){
   }catch(error){return {ok:false,status:null,code:error.name==='TimeoutError'?'timeout':'unreachable',message:String(error.message||error).slice(0,200)};}
 }
 // A run under the system temp directory is a test: it never asks the real OpenCodex unless a probe URL is named.
-async function probe(model,run,now=Date.now()){
+async function probe(model,run,now=Date.now(),{fresh=false}={}){
   if(!process.env.LONG_TASK_PROBE_URL&&run&&require('./claude-quota.cjs').temporary(run))return {model,ok:true,at:now,skipped:true};
   const known=readCache(run)[model];
-  if(known&&now-known.at<PROBE_TTL_MS)return known;
+  if(!fresh&&known&&now-known.at<PROBE_TTL_MS)return known;
   const result={model,...await request(model),at:now};
   writeCache(run,model,result,now);
   return result;
@@ -54,4 +54,57 @@ function failedRecently(model,run,now=Date.now()){
   const known=readCache(run)[model];
   return Boolean(known&&!known.ok&&now-known.at<PROBE_TTL_MS);
 }
-module.exports={PROBE_TTL_MS,PROBE_TIMEOUT_MS,endpoint,errorOf,probe,failedRecently};
+// Only API credential changes invalidate old probe results. Labels and unrelated settings do not.
+function credentials(){
+  let providers;
+  try{providers=JSON.parse(fs.readFileSync(path.join(home(),'config.json'),'utf8')).providers;}catch{return {};}
+  return Object.fromEntries(['anthropic-apikey','openai-apikey'].flatMap(provider=>{
+    const config=providers?.[provider];
+    const pool=Array.isArray(config?.apiKeyPool)?config.apiKeyPool.map(({id,key})=>[id,key]):[];
+    if(!config||config.disabled||!(config.apiKey||pool.length))return [];
+    const revision=crypto.createHash('sha256').update(JSON.stringify([config.apiKey,pool,config.apiKeySelectionRevision])).digest('hex');
+    return [[provider,revision]];
+  }));
+}
+
+function readCheck(file){
+  try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return {};}
+}
+
+// A successful completed stream supersedes earlier refusals even in other runs. The lock deduplicates the
+// paid probe and the atomic receipt lets a restarted watcher reuse the evidence.
+async function recheckApiRoutes(run,models){
+  const {sharedFile,billingAccount}=require('./model-fallback.cjs');
+  const successes={};
+  for(const [provider,revision] of Object.entries(credentials())){
+    const file=sharedFile(run,'api-recheck-'+provider+'.json');
+    const prior=readCheck(file);
+    if(prior.success)successes[provider+'/']=prior.success;
+    const model=models.find(id=>billingAccount(id)===provider+'/');
+    if(!model||prior.revision===revision)continue;
+    const lock=file+'.lock';
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    try{fs.writeFileSync(lock,String(process.pid),{flag:'wx'});}
+    catch(error){
+      if(error.code!=='EEXIST')throw error;
+      // Recover a lock left by a dead watcher on the next pass.
+      let owner;try{owner=Number(fs.readFileSync(lock,'utf8'));}catch{continue;}
+      if(require('./process-probe.cjs').probe(owner)===false)fs.rmSync(lock,{force:true});
+      continue;
+    }
+    try{
+      const saved=readCheck(file);
+      if(saved.success)successes[provider+'/']=saved.success;
+      if(saved.revision===revision)continue;
+      const result=await probe(model,run,Date.now(),{fresh:true});
+      if(result.skipped||credentials()[provider]!==revision)continue;
+      const success=result.ok?{model,at:result.at}:saved.success;
+      const temp=file+'.'+process.pid+'.tmp';
+      fs.writeFileSync(temp,JSON.stringify({revision,checkedAt:result.at,ok:result.ok,success})+'\n',{mode:0o600});
+      fs.renameSync(temp,file);
+      if(success)successes[provider+'/']=success;
+    }finally{fs.rmSync(lock,{force:true});}
+  }
+  return successes;
+}
+module.exports={PROBE_TTL_MS,PROBE_TIMEOUT_MS,endpoint,errorOf,probe,failedRecently,recheckApiRoutes};

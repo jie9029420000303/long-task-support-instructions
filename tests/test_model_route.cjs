@@ -12,10 +12,10 @@ function published(t,body){
 }
 // Jay 2026-11-26 decisions 1 and 9: the mainline plans, dispatches and judges, so it runs Opus at xhigh; with a stronger
 // mainline the general worker goes back to Medium, and interface work keeps Low.
-test('the executor starts on subscription Opus at xhigh and workers on subscription Sonnet at Medium',()=>{
- assert.deepEqual(pick(resolve(base())),{executor:[opus,'xhigh'],general:[sonnet,'medium'],ui:[sonnet,'low']});
+test('the executor starts on subscription Opus at High and workers on subscription Sonnet at Medium',()=>{
+ assert.deepEqual(pick(resolve(base())),{executor:[opus,'high'],general:[sonnet,'medium'],ui:[sonnet,'low']});
  // Whoever supervises, the executor and its workers keep their own orders (decisions 19-20).
- for(const supervisorModel of [sonnet,'gpt-6.1-sol'])assert.deepEqual(pick(resolve({...base(),supervisorModel})),{executor:[opus,'xhigh'],general:[sonnet,'medium'],ui:[sonnet,'low']});
+ for(const supervisorModel of [sonnet,'gpt-6.1-sol'])assert.deepEqual(pick(resolve({...base(),supervisorModel})),{executor:[opus,'high'],general:[sonnet,'medium'],ui:[sonnet,'low']});
 });
 // Decision 33: the count of one criterion never restarts. The 1st, 3rd and 5th go back to the subagent that delivered
 // (followup keeps its context but cannot change its effort); the 2nd and 4th go to research and then to a new subagent,
@@ -48,7 +48,7 @@ test('the six-step rework loop: same subagent, research, two steps up, mainline-
 });
 test('the executor can use Claude API while an ordinary worker uses the Terra subscription',()=>{
  const r=resolve({supervisorModel:opus,roles:['executor','general'],catalogs:{executor:[item(apiOpus),item(sol)],subagent:[item(apiSonnet),item(terra)]}});
- assert.deepEqual(pick(r),{executor:[apiOpus,'xhigh'],general:[terra,'high']});
+ assert.deepEqual(pick(r),{executor:[apiOpus,'high'],general:[terra,'high']});
 });
 // Decision 20: workers follow their own order whatever the mainline runs, except under a mainline on the ChatGPT
 // subscription, which can only hand work to the subscription Terra (2026-11-27 decision 37).
@@ -69,7 +69,7 @@ test('separate creation and subagent inventories cannot claim a model supported 
  assert.equal(resolve(input).roles.general.status,'unavailable');
 });
 test('unsupported effort is not reported as applied or silently downgraded',()=>{
- const input=base();input.catalogs.subagent=[{id:sonnet,efforts:['high']}];input.catalogs.executor=[{id:opus,efforts:['high']}];
+ const input=base();input.catalogs.subagent=[{id:sonnet,efforts:['high']}];input.catalogs.executor=[{id:opus,efforts:['medium']}];
  for(const role of ['executor','general','ui'])assert.equal(resolve(input).roles[role].status,'unavailable',role);
 });
 test('a refused stop moves the role down and says when the front stop returns',t=>{
@@ -82,7 +82,7 @@ test('a refused stop moves the role down and says when the front stop returns',t
 test('the quota ladder skips the front stops of each role, never past its last serving stop',t=>{
  const catalogs={executor:[item(opus),item(apiOpus),item(sol),item(apiSol)],subagent:[item(sonnet),item(apiSonnet),item(terra),item(apiTerra)]};
  const r=resolve({supervisorModel:opus,roles:['executor','general'],catalogs,fallback:published(t,{limits:{},ladder:{floors:{executor:2,subagent:3}}})});
- assert.deepEqual(pick(r),{executor:[apiOpus,'xhigh'],general:[terra,'high']},'Terra workers start one step above Medium (Jay 2026-11-28)');
+ assert.deepEqual(pick(r),{executor:[apiOpus,'high'],general:[terra,'high']},'Terra workers start one step above Medium (Jay 2026-11-28)');
  assert.equal(r.roles.general.basis,'quota-ladder');
  const deep=resolve({supervisorModel:opus,roles:['general'],catalogs:{subagent:[item(sonnet)]},fallback:published(t,{limits:{},ladder:{floors:{subagent:9}}})});
  assert.equal(deep.roles.general.model,sonnet,'the bottom of the order stays usable');
