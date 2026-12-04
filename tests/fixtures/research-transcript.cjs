@@ -36,4 +36,13 @@ function researchTranscript({t,root,scripts,agent='research_c1',steps,startAt=Da
   fs.writeFileSync(path.join(dir,'rollout-'+stamp+'-'+id+'.jsonl'),[meta,...rows].map(row=>JSON.stringify(row)).join('\n')+'\n');
   return '/root/'+agent;
 }
-module.exports={researchTranscript};
+function countercheckFixture(t,root,qaRoot=path.join(root,'qa')){
+  const prior=process.env.LONG_TASK_QA_ROOT;
+  process.env.LONG_TASK_QA_ROOT=qaRoot;
+  t.after(()=>{if(prior===undefined)delete process.env.LONG_TASK_QA_ROOT;else process.env.LONG_TASK_QA_ROOT=prior;});
+  fs.mkdirSync(qaRoot,{recursive:true});
+  const record=path.join(qaRoot,'2026-12-04_腦殘專家_'+crypto.randomUUID()+'.md');
+  fs.writeFileSync(record,'# 2026-12-04 腦殘專家 調查\n\n## 提問包原文\n\n領域：腦殘專家，協答\n\n## 回答全文\n\n版本已核對，下一步比對原始回執。\n');
+  return {qaRecords:[record],countercheck:{record,verifiedPremises:['版本已核對'],nextPremise:'比對原始回執'}};
+}
+module.exports={researchTranscript,countercheckFixture};

@@ -14,7 +14,7 @@ const os=require('node:os');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {spawnSync}=require('node:child_process');
-const {researchTranscript}=require('./fixtures/research-transcript.cjs');
+const {researchTranscript,countercheckFixture}=require('./fixtures/research-transcript.cjs');
 const CODEX=path.resolve(__dirname,'../codex/.agents/skills/long-task-supervisor/scripts');
 const CLAUDE=path.resolve(__dirname,'../claude-code/.claude/skills/long-task-supervisor/scripts');
 delete process.env.CODEX_THREAD_ID;delete process.env.CODEX_SESSION_ID;delete process.env.CLAUDE_SESSION_ID;
@@ -62,8 +62,10 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   test(platform+': research that asked the experts registers with their records and needs no search of its own',t=>{
     const f=fixture(t,platform,scripts);
     const file=f.record('2026-11-30_AI應用技術_讀單分批.md',f.answer(URL_A,URL_B));
-    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[{text:'專家回答：分批讀。問答紀錄：'+file}]});
-    const r=f.register({...f.base,researchAgent,qaRecords:[file]});
+    const counter=countercheckFixture(t,f.root,path.dirname(f.qa));
+    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[{text:'專家回答：分批讀。問答紀錄：'+file+' '+counter.countercheck.record}]});
+    assert.match(f.register({...f.base,researchAgent,qaRecords:[file]}).stderr,/countercheck/);
+    const r=f.register({...f.base,...counter,researchAgent,qaRecords:[file,...counter.qaRecords]});
     assert.equal(r.status,0,r.stderr);
     const row=f.history().find(item=>item.kind==='reset');
     assert.deepEqual(row.sources.map(item=>item.qaRecord),[file,file],'each source is traced to the record that names it');
@@ -94,13 +96,15 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   test(platform+': a confirming experiment that failed sends the same failure back to the experts once more',t=>{
     const f=fixture(t,platform,scripts);
     const file=f.record('2026-11-30_AI應用技術_讀單分批.md',f.answer(URL_A,URL_B));
-    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[{text:'問答紀錄：'+file}]});
-    assert.equal(f.register({...f.base,researchAgent,qaRecords:[file]}).status,0);
+    const counter=countercheckFixture(t,f.root,path.dirname(f.qa));
+    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[{text:'問答紀錄：'+file+' '+counter.countercheck.record}]});
+    assert.equal(f.register({...f.base,...counter,researchAgent,qaRecords:[file,...counter.qaRecords]}).status,0);
     let r=f.register({...f.base,researchAgent,qaRecords:[file]});
     assert.equal(r.status,1);assert.match(r.stderr,/這次已登記過/);
     const second=f.record('2026-11-30_AI應用技術_讀單分批_2.md',f.answer(URL_A,URL_B));
-    const again=researchTranscript({t,root:f.root,scripts,agent:'research_c1_again',steps:[{text:'再問，問答紀錄：'+second}],startAt:Date.now()+3000});
-    r=f.register({...f.base,researchAgent:again,qaRecords:[second],directCauses:[],innerRounds:1,experimentFailure:'evidence/C1-experiment.log：分批後記憶體超過 8 GB'});
+    const next=countercheckFixture(t,f.root,path.dirname(f.qa));
+    const again=researchTranscript({t,root:f.root,scripts,agent:'research_c1_again',steps:[{text:'再問，問答紀錄：'+second+' '+next.countercheck.record}],startAt:Date.now()+3000});
+    r=f.register({...f.base,...next,researchAgent:again,qaRecords:[second,...next.qaRecords],directCauses:[],innerRounds:1,experimentFailure:'evidence/C1-experiment.log：分批後記憶體超過 8 GB'});
     assert.equal(r.status,0,r.stderr);
     const rows=f.history().filter(item=>item.kind==='reset');
     assert.deepEqual(rows.map(item=>item.failureCount),[2,2]);assert.match(rows[1].experimentFailure,/記憶體/);
