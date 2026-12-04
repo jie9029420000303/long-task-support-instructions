@@ -207,9 +207,22 @@ function availableFourth(config){
   const routes=require('./openrouter-route.cjs').routes(config);
   return config?routes.find(r=>r.model===config.model && r.effort===config.effort)||null:routes[0]||null;
 }
+// Keep the ordinary ladder pick unless it would use open source or has no candidate (Jay 2026-12-04, option B).
+// Only a direct API may come back from before the ladder floor, and only if its own route can serve.
+function apiBeforeOpenSource(available,first){
+  if(first&&!first.startsWith('openrouter/'))return first;
+  return available.find(billingAccount)||first||null;
+}
+function preferredRoute(order,role,state,now,excluded=()=>false){
+  const available=order.filter(model=>!excluded(model)&&!refused(state,model,now,role)&&!cannotDispatch(state,model,role,now)&&
+    !(subscriptionOpenAI(model)&&require('./claude-quota.cjs').openaiHeld(state)));
+  const floor=floorIndex(state,role,now);
+  const first=available.find(model=>(stopIndex(model,role)??floor)>=floor);
+  return apiBeforeOpenSource(available,first);
+}
 function next(current,role,state,now=Date.now(),fourth=null){
-  const candidates=[...chainFor(role),...openRoutes(role,fourth).map(r=>r.model)];
-  return candidates.find(model=>model!==current&&!limited(state,model,now,role))||null;
+  const order=[...chainFor(role),...openRoutes(role,fourth).map(r=>r.model)];
+  return preferredRoute(order,role,state,now,model=>model===current);
 }
 // The refused turn's own error names the reset: "You've hit your usage limit. Try again at 11:40 PM.", or for a later day
 // "Try again at Nov 10th, 2026 9:32 AM." (local time). WEB 2026-11-08 23:14: the error said 11:40 PM, the watcher assumed
@@ -498,7 +511,7 @@ function ladderOf(state,now=Date.now(),fourth=null){
   const roles={};
   for(const role of ['subagent','supervisor','executor']){
     const order=[...chainFor(role),...openRoutes(role,fourth).map(r=>r.model)],floor=floorIndex(state,role,now);
-    roles[role]={order,floor,first:order.find(model=>!limited(state,model,now,role))||null};
+    roles[role]={order,floor,first:preferredRoute(order,role,state,now)};
   }
   return {step:quota.step(state),available:reading?.available??null,thresholds:quota.LADDER,fiveHourStep:reading?.fiveHourStep===true,roles};
 }
@@ -521,7 +534,7 @@ function publish(run,state,now=Date.now(),fourth=null){
     ...(!crossFamily&&subscriptionWorker()?{subscriptionMainlineWorker:subscriptionWorker()}:{}),
     ...(openRoutes('executor',fourth).length?{}:{openSourceWarning:'開源備援目前沒有可用模型（OpenCodex 設定或價格上限未通過）'}),
     ...(fourth?{fourthExecutorModel:fourth}:{}),
-    rule:'監督與執行主線用同一條順位，子代理用自己的順位（chain）。各角色在自己被拒或降級階梯（ladder）讓它離開前面幾站時往下換：階數每多一階子代理退一站，監督晚兩階、執行主線再晚兩階才開始退；ladder.first 是各角色目前能用的第一站。OpenAI 訂閱到停用線或只剩 2% 以下時所有角色跳過訂閱 GPT。'+(crossFamily?'子代理不論主線用哪一家都照子代理順位派（plaintextAgentMessages 開著）。':
+    rule:'監督與執行主線用同一條順位，子代理用自己的順位（chain）。各角色在自己被拒或降級階梯（ladder）讓它離開前面幾站時往下換：階數每多一階子代理退一站，監督晚兩階、執行主線再晚兩階才開始退；階梯算出的候選是開源或沒有候選時，按原順位補查可用的 Claude／OpenAI API。ladder.first 是套用這條規則後各角色的第一站。OpenAI 訂閱到停用線或只剩 2% 以下時所有角色跳過訂閱 GPT。'+(crossFamily?'子代理不論主線用哪一家都照子代理順位派（plaintextAgentMessages 開著）。':
       '執行主線在 OpenAI 訂閱（Sol、Terra）上時，子代理一律派 subscriptionMainlineWorker（Terra 訂閱），不看子代理降級階梯；它不能用時背景程式先把主線換到下一站（plaintextAgentMessages 沒有開著）。'),
     updatedAt:new Date(now).toISOString()};
   const file=path.join(run,'model-fallback.json');
@@ -553,4 +566,4 @@ module.exports={applyOpenRouterCredit,CREDIT_BASIS,keyLimit,FALLBACK_MS,FAILURE_
   billingAccount,subscriptionWorker,cannotDispatch,supervisorOwner,sharedFile,
   modelPolicy,finalReviewer,solRoutes,MAINLINE_STOPS,SUBAGENT_STOPS,stopIndex,floorIndex,ladderOf,hashId,keyOf,sideOf,limitKey,plainKey,subscriptionClaude,subscriptionOpenAI,held,refused,migrateLimits,syncApiMonth,recordApiMonth,
   recordUnsupported,syncUnsupported,
-  chainFor,openRoutes,limited,next,availableFourth,retryAt,errorReset,resetFor,refine,recovered,isFailure,scan,settingsOf,fullAccess,publish,switchReason,restoreReason};
+  chainFor,openRoutes,limited,apiBeforeOpenSource,preferredRoute,next,availableFourth,retryAt,errorReset,resetFor,refine,recovered,isFailure,scan,settingsOf,fullAccess,publish,switchReason,restoreReason};

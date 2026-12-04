@@ -26,7 +26,15 @@ function delegatedLines(delegated=[],closing=false){
 // an interim supervisor wrote that wait for a high-tier review.
 function modelLines(binding,state,now){
   const lines=[];
-  if(state.claudeQuota)lines.push('- 訂閱額度降級階梯：'+require('./claude-quota.cjs').describe(state.claudeQuota));
+  if(state.claudeQuota){
+    lines.push('- 訂閱額度降級階梯：'+require('./claude-quota.cjs').describe(state.claudeQuota));
+    const routing=require('./model-fallback.cjs');
+    const ladder=routing.ladderOf(state,now,binding.fourthExecutorModel);
+    const labels={subagent:'子代理',supervisor:'監督',executor:'執行主線'};
+    const apiFallbacks=Object.entries(ladder.roles).filter(([role,{first,floor}])=>
+      routing.billingAccount(first)&&routing.stopIndex(first,role)<floor);
+    if(apiFallbacks.length)lines.push('- 開源前補查 API：'+apiFallbacks.map(([role,{first}])=>labels[role]+'候選 '+first).join('、'));
+  }
   if(state.claudeQuota?.openai)lines.push('- OpenAI 訂閱額度：'+require('./claude-quota.cjs').describeOpenAI(state.claudeQuota));
   if(state.apiMonth?.until>now)lines.push('- Claude API：本月額度已用完，'+clock(state.apiMonth.until)+' 前所有任務的各角色都跳過這一站');
   let open=null;try{open=require('./openrouter-route.cjs').routes(binding.fourthExecutorModel||null).length;}catch{}
