@@ -162,6 +162,19 @@ for(const [platform, directory] of platforms){
     assert.equal(recorded.components[0].gap,gap);
     assert.equal(recorded.qaRecords.length,2);
     assert.equal(recorded.assessment,cfg.priorArt.assessment);
+    const carry={...cfg,inheritFrom:run};
+    delete carry.contract;delete carry.priorArt;delete carry.intake;
+    const nextRun=path.join(root,'continued');
+    const migrate=(dest,input)=>{save(f,input);return spawnSync(process.execPath,[path.join(scripts,'supervise.cjs'),'init',dest,f],{env,encoding:'utf8',timeout:15000});};
+    assert.notEqual(migrate(nextRun,{...carry,contract:cfg.contract}).status,0,'a new contract cannot borrow another task’s research');
+    assert.equal(fs.existsSync(nextRun),false);
+    const next=migrate(nextRun,carry);assert.equal(next.status,0,next.stderr);
+    for(const file of ['contract.json','intake.json','prior-art.json'])
+      assert.deepEqual(fs.readFileSync(path.join(nextRun,file)),fs.readFileSync(path.join(run,file)),'same task inherits the original '+file+' without another interview');
+    fs.appendFileSync(source,' changed after locking');
+    const refused=path.join(root,'invalid-continuation');
+    assert.match(migrate(refused,carry).stderr,/cannot inherit|source missing or changed/i);
+    assert.equal(fs.existsSync(refused),false);
   });
 }
 for(const [platform, directory] of platforms){

@@ -52,4 +52,4 @@
 - `lanes` 寫 Jay 確認的最多同時執行對話數（含整合線，至少 1；一個區段一個對話），分支 `lanes` 只能用 `source` 或 `jay` 定。init 把它記成 `RUN/lanes.json`，同時在做的對話不能超過它。
 - `confirmed` 與各 `settledBy: "jay"` 分支，照錄本案監督對話中真人的原話和原始時間（含時區）。程式讀回原訊息及時間；監督判讀其語意，最終確認須在研究判讀後。外部答覆可加 `external: {source, author, locator, review}` 指定本案契約已登記的來源檔、回答人、位置與監督判讀。原件為圖像時另附可比對的 `transcript` 絕對路徑；原件採其他時間格式可填 `timestamp` 原文。
 
-通過後寫成 `RUN/intake.json`，續接的 run 會一起帶過去。
+開案通過後保存 `RUN/prior-art.json`（研究原件）和 `RUN/intake.json`（決策與真人確認）。同一任務用 `inheritFrom` 續接時原樣帶過兩份紀錄。
