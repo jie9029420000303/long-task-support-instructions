@@ -301,11 +301,14 @@ function deployCheck(run,input,now=Date.now()){
   const segment=table(run).find(item=>item.id===input?.segment),asWas=(registered.inProgress||[]).includes(segment?.id);
   need(segment?.smoke||asWas,'segment 寫區段表裡有 smoke 的區段：'+JSON.stringify(input?.segment)+'（區段表裡這段還沒有 smoke 時，請監督用 supervise.cjs segments 補短測依賴圖）');
   need(text(input.commit),'commit 寫這次要部署的提交');
-  const commit=input.commit.trim(),problems=[],runs=rows(run,RUNS).filter(row=>row.segment===segment.id);
+  const commit=input.commit.trim(),runs=rows(run,RUNS).filter(row=>row.segment===segment.id);
+  const ids=input.criteria||segment.criteria;
+  need(Array.isArray(ids)&&ids.length&&ids.every(id=>segment.criteria.includes(id)),'部署範圍須列本段有效條文');
+  const problems=require('./segment-actions.cjs').blockers(run,segment.id,'sharedTest',ids).map(i=>'共用實測前置尚缺 '+i.reason.join('、'));
   // A segment in progress before its run registered deploys has no smoke graph to check against: the check only lets
   // this one deploy through (Jay 2026-12-04 3A).
   if(!segment.smoke){
-    const row={at:new Date(now).toISOString(),segment:segment.id,lane:laneId(run),commit,ok:true,problems:[],inProgress:true};
+    const row={at:new Date(now).toISOString(),segment:segment.id,lane:laneId(run),commit,ok:!problems.length,problems,inProgress:true};
     append(run,CHECKS,[row]);
     return row;
   }

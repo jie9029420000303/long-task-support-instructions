@@ -36,7 +36,8 @@ test('event context keeps operational reviews small and retains source-backed au
     assert.equal(JSON.stringify(context).includes('UNIQUE_FULL_CRITERION'),false);
     assert.equal(context.detail,undefined);assert.equal(context.brief.pending.text,undefined);
     assert.throws(()=>cli('context',run,'stale-1'));
-    const submission={id:'submit-1',kind:'submission',revision:'sha256:'+sha(source),manifest:source};save(path.join(run,'daemon-state.json'),{pending:submission,messages:[],phase:'awaiting_decision'});
+    const manifest=path.join(run,'manifest.json');save(manifest,{files:[{path:source,sha256:sha(source)}]});
+    const submission={id:'submit-1',kind:'submission',revision:'sha256:'+sha(manifest),manifest};save(path.join(run,'daemon-state.json'),{pending:submission,messages:[],phase:'awaiting_decision'});
     assert.deepEqual(cli('context',run,submission.id).contract,contract,'submission still loads all acceptance criteria');
     fs.writeFileSync(source,'changed human instruction');assert.throws(()=>cli('authorization',run));
   }finally{fs.rmSync(run,{recursive:true,force:true});}

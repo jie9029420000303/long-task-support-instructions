@@ -137,11 +137,12 @@ function changeImpact(run,change,rows,packages,contract){
   need(!missing.length,'這次換版改到條文 '+[...touched].join('、')+' 的檔案，這些跑過的案例要列進 affectedCaseIds 或 requiredRegressionCaseIds：'+missing.join('、'));
   return touched;
 }
-function checkSubmission(run,binding,snapshot,source){
+function checkSubmission(run,binding,snapshot,source,scope=null){
   const rows=history(run);
   if(!source&&!rows.some(row=>row.outcome==='PASS'||row.status==='PASS'))return;
   const contract=require('./contract-state.cjs').effective(run,binding);
-  const active=new Set(contract.criteria.map(item=>item.id));
+  const evaluated=id=>!scope||scope.criteria.includes(id)&&scope.intent[id]==='pass';
+  const active=new Set(contract.criteria.map(item=>item.id).filter(evaluated));
   const prior=rows.filter(row=>active.has(row.criterionId)&&(row.kind==='attempt'&&row.outcome==='PASS'||row.kind==='status'&&row.status==='PASS'));
   if(!source&&!prior.length)return;
   need(source&&typeof source==='object'&&!Array.isArray(source),'送審：已有 PASS，候選清單須綁定實際版本（--source <產品 Git 路徑> <提交>，非 Git 專案用 --not-git <本次版本>）');
@@ -184,14 +185,68 @@ function checkSubmission(run,binding,snapshot,source){
       !fresh.some(test=>test.criterionId===row.criterionId&&test.caseId===row.caseId))
       missing.add(row.criterionId+'/'+row.caseId);
   }
-  for(const id of change.requiredRegressionCaseIds)
+  for(const id of change.requiredRegressionCaseIds){
+    if(scope){
+      const owners=new Set(rows.filter(row=>row.kind==='attempt'&&row.caseId===id).map(row=>row.criterionId));
+      if(owners.size&&![...owners].some(evaluated))continue;
+    }
     if(!fresh.some(row=>row.caseId===id))missing.add(id);
+  }
   for(const id of touched){
     const before=prior.filter(row=>row.criterionId===id&&row.revision!==progress.revision);
     if(before.some(row=>row.kind==='status')&&!before.some(row=>row.kind==='attempt')&&
       !fresh.some(row=>row.criterionId===id))missing.add(id+'（先前只有條文 PASS，補登本輪實測）');
   }
   need(!missing.size,'送審：這一版須先補驗受影響的舊 PASS：'+[...missing].join('、'));
+}
+// An older result may arrive after the released candidate changed. A change impacting this item
+// cannot be accepted on the old result. For an unaffected item, retain the original version and
+// require the supervisor's explicit comparison with the version that is being adopted.
+function checkDecisionVersion(run,binding,snapshot,manifest,passed,decision,event){
+  if(!passed.length||!snapshot)return;
+  const change=snapshot.acceptance?.change, tested=manifest.source?.commit||manifest.source?.revision;
+  const newer=entriesForDecision(run,snapshot,event,passed);
+  const changedRevision=Boolean(change&&change.toRevision===snapshot.acceptance.revision&&tested!==change.toRevision);
+  const contract=require('./contract-state.cjs').effective(run,binding);
+  const historyRows=history(run);
+  for(const id of passed){
+    const current=newer.get(id)||(changedRevision?change.toRevision:null);
+    if(!current||current===tested)continue;
+    need(tested,id+'：舊版原件缺少實跑版本，不能採認到其他版本');
+    const affectedCases=new Set([...(change?.affectedCaseIds||[]),...(change?.requiredRegressionCaseIds||[])]);
+    const affected=changedRevision&&((change.affectedCriterionIds||[]).includes(id)||
+      historyRows.some(r=>r.criterionId===id&&affectedCases.has(r.caseId)));
+    need(!affected,id+'：此條受換版影響，先補新版實測再採認');
+    if(manifest.source?.repo&&/^[a-f0-9]{7,64}$/.test(current)){
+      const changed=git(manifest.source.repo,['diff','--no-renames','--name-only','-z',tested,current,'--']).split('\0').filter(Boolean);
+      const patterns=[...(contract.criteria.find(item=>item.id===id)?.verificationPlan?.sharedPaths||[]),
+        ...Object.values(snapshot.packages||{}).flat().filter(pkg=>pkg.acceptanceIds?.includes(id)).flatMap(pkg=>pkg.editable||[])];
+      need(!patterns.some(pattern=>changed.some(file=>covers(pattern,file,manifest.source.repo))),id+'：兩個版本間有已知相關程式差異，補新版證據');
+    }
+    const reuse=decision.evidenceReuse?.[id];
+    need(reuse?.from===tested&&reuse?.to===current&&text(reuse.reason)&&Array.isArray(reuse.evidence)&&reuse.evidence.length,
+      id+'：舊版原件須註明 evidenceReuse 的 from、to、未受影響理由及比對原件');
+    for(const proof of reuse.evidence)require('./submission-review.cjs').proof(binding,proof,id);
+  }
+}
+function entriesForDecision(run,snapshot,event,passed){
+  const {registrationTime}=require('./submission-review.cjs');
+  const packages=Object.values(snapshot.packages||{}).flat();
+  const submittedTime=pkg=>registrationTime(run,pkg.submission?.revision)||Date.parse(pkg.submittedAt);
+  const start=registrationTime(run,event.revision)||submittedTime(packages.find(pkg=>pkg.submission?.revision===event.revision)||{});
+  const result=new Map(),latest=new Map();
+  for(const pkg of packages){
+    const ids=pkg.submission?.criteria||pkg.acceptanceIds||[];
+    if(!pkg.submission?.manifest||pkg.submission.revision===event.revision||!ids.some(id=>passed.includes(id)))continue;
+    const at=submittedTime(pkg);
+    if(!(at>start)||!fs.existsSync(pkg.submission.manifest))continue;
+    const next=JSON.parse(fs.readFileSync(pkg.submission.manifest,'utf8'));
+    const version=next.source?.commit||next.source?.revision;
+    for(const id of ids)if(version&&passed.includes(id)&&at>(latest.get(id)||0)){
+      latest.set(id,at);result.set(id,version);
+    }
+  }
+  return result;
 }
 function record(run,progress,snapshotFile=path.join(run,'dispatch.json'),packages=null,contract=null){
   const previous=fs.existsSync(snapshotFile)?JSON.parse(fs.readFileSync(snapshotFile,'utf8')).acceptance:null;
@@ -277,14 +332,13 @@ function summarize(run,progress,details=false){
 function submissionDue(run,snapshot,now=Date.now()){
   if(!snapshot?.acceptance)return [];
   const {DUE_MS}=require('./segment-tests.cjs'),packages=Object.entries(snapshot.packages||{}).flatMap(([list,items])=>(items||[]).map(item=>({list,item})));
-  const owner=new Map((require('./segments.cjs').read(run)||[]).flatMap(segment=>segment.criteria.map(id=>[id,segment.id])));
-  let handoffs=[];try{handoffs=fs.readFileSync(require('./lanes.cjs').taskFile(run,'lane-handoffs.jsonl'),'utf8').split('\n').filter(Boolean).map(line=>JSON.parse(line));}catch{}
+  const received=require('./lane-delivery.cjs').receiptLookup(run);
   return snapshot.acceptance.items.filter(criterion=>{
     if(['PASS','EXCLUDED'].includes(criterion.status))return false;
     const covering=packages.filter(({item})=>(item.acceptanceIds||[]).includes(criterion.id)),collected=covering.map(({item})=>Date.parse(item.collectedAt));
     if(!covering.length||covering.some(({list})=>!['returned','completed'].includes(list))||!collected.every(Number.isFinite))return false;
     const last=Math.max(...collected);
-    return now-last>=DUE_MS&&!covering.some(({item})=>Date.parse(item.submittedAt)>=last)&&!handoffs.some(row=>row.segment===owner.get(criterion.id)&&Date.parse(row.at)>=last);
+    return now-last>=DUE_MS&&!received(criterion.id,last);
   }).map(criterion=>criterion.id);
 }
 function issues(run,progress){
@@ -310,4 +364,4 @@ function issues(run,progress){
   }
   return result;
 }
-module.exports={validate,validateFailureBasis,record,summarize,issues,submissionDue,checkSubmission};
+module.exports={validate,validateFailureBasis,record,summarize,issues,submissionDue,checkSubmission,checkDecisionVersion};

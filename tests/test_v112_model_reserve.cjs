@@ -204,7 +204,7 @@ test('a supervisor failure pause ends once its route has been quiet for 10 minut
 function fixture({executorModel=opus,supervisorModel=opus,quotaData=null,env:extra={}}={}){
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'codex-v112-')));
   const home=path.join(root,'codex-home'),source=path.join(root,'source.txt');fs.writeFileSync(source,'Keep the work moving\n');
-  const contract={goal:'Finish',authorization:'Isolated QA',criteria:[{id:'A1',requirement:'Keep work moving',source:'source.txt:1',verify:'Replay'}],sources:[{path:source,sha256:sha(source)}]};
+  const contract={goal:'Finish',authorization:'Isolated QA',criteria:[{id:'A1',requirement:'Keep work moving',source:'source.txt:1',verify:'Replay',verificationPlan:{checkAt:'criterion'}}],sources:[{path:source,sha256:sha(source)}]};
   const run=path.join(root,'run');fs.mkdirSync(run);save(path.join(run,'contract.json'),contract);
   const binding={platform:'codex',projectRoot:root,allowedRoots:[root,run],supervisorId:'supervisor-qa',executorId:'executor-qa',callerTurnId:'supervisor-turn',
     contractSha256:sha(path.join(run,'contract.json')),createdAt:iso(Date.now()-60000),modelPolicy:'automatic'};
@@ -270,7 +270,8 @@ test('an acceptance from an interim open-source supervisor is kept and sent agai
     final:'QA result submitted.\nLONG_TASK_EVENT '+JSON.stringify({kind:'submission',revision:'sha256:'+sha(manifest),manifest})});
   const submit=()=>{
     const event=read(f.statePath).pending,file=path.join(f.run,'draft-decision-'+event.id+'.json');
-    save(file,{eventId:event.id,disposition:'accept',revision:event.revision,
+    const humanQA=require('./fixtures/human-final.cjs')({scripts,run:f.run,env:f.env,log:f.log('supervisor-qa'),revision:event.revision,script:path.join(f.root,'source.txt'),result:keep,expected:'alpha LF beta LF',actual:fs.readFileSync(keep,'utf8')});
+    save(file,{eventId:event.id,disposition:'accept',revision:event.revision,humanQA,
       results:[{id:'A1',status:'PASS',method:'Read exact bytes',expected:'alpha LF beta LF',actual:'alpha LF beta LF',evidence:[{path:keep,sha256:sha(keep)}]}]});
     return JSON.parse(execFileSync(process.execPath,[path.join(scripts,'supervise.cjs'),'decision',f.run,file],{env:f.env,encoding:'utf8'}));
   };

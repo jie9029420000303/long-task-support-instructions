@@ -76,6 +76,7 @@ function validateContract(contract, context = {}) {
     need(typeof item.requirement === 'string' && item.requirement.trim(), 'Missing criterion requirement');
     need(typeof item.source === 'string' && item.source.trim(), 'Missing criterion source');
     need(typeof item.verify === 'string' && item.verify.trim(), 'Missing criterion verification');
+    if(item.verificationPlan?.checkAt!==undefined)need(['criterion','eachSubmission','final'].includes(item.verificationPlan.checkAt),'Invalid verificationPlan.checkAt: '+item.id);
     if(item.verificationPlan?.sharedPaths!==undefined)
       need(Array.isArray(item.verificationPlan.sharedPaths)&&item.verificationPlan.sharedPaths.every(file=>
         typeof file==='string'&&file.trim()&&!file.split('/').includes('..')), 'Invalid verificationPlan.sharedPaths: '+item.id);
@@ -89,7 +90,7 @@ function validateContract(contract, context = {}) {
   }
   return contract;
 }
-function validateDecision(config, contract, event, decision) {
+function validateDecision(config, contract, event, decision, run) {
   need(decision && decision.eventId === event.id, 'Decision belongs to another event');
   need(['accept', 'reject', 'reply', 'needs_user', 'observe'].includes(decision.disposition), 'Unknown disposition');
   // What waits on Jay lives in the run's pending-decision ledger (pending-decisions.cjs); a decision carrying the old
@@ -154,6 +155,7 @@ function validateDecision(config, contract, event, decision) {
       }
     }
     need(rows.size === contract.criteria.length, 'Unknown acceptance criterion');
+    if(run)require('./submission-review.cjs').closeReview(config,contract,decision,manifest,run);
   } else if (decision.disposition === 'reject' || decision.disposition === 'reply') {
     need(typeof decision.reply === 'string' && decision.reply.trim(), 'Missing specific reply');
     if (decision.instruction !== undefined) {

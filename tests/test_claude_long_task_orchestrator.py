@@ -1035,6 +1035,7 @@ class SharedSpecTests(unittest.TestCase):
         # v1.4.0（使用者 2026-11-11）：WebRPA 中途版本仍整場重跑閘門；最終整套改由監督在自己的工作區親自跑、
         # 不沿用執行端結果。v1.4.1 同日補正：中途版本監督只看主線報告、不重跑；新規則由 test_v140_test_split.cjs 釘住。
         # v1.16.0（使用者 2026-11-25）：改成區段驗收，結案只重測聯動範圍並交付真人QA驗收腳本，不再有最終整套與分功能段落全套驗收。
+        # V7 的結案分工改為整合線跑、監督審證、真人與 AI 做最終驗收。
         spec = (REPOSITORY / "SPEC.md").read_text(encoding="utf-8")
         for marker in (
             "執行端只重驗受影響範圍、其連帶範圍及既定必要回歸",
@@ -1043,7 +1044,8 @@ class SharedSpecTests(unittest.TestCase):
             "改到共用基礎",
             "判斷不出影響時，重驗該功能段落",
             "所有區段通過後只重測有聯動到的範圍",
-            "突變抽查",
+            "整合線跑跨段測試、保存原件",
+            "契約明定獨立實跑、突變抽查",
             "主機讀回",
             "scripts/pixel-diff.js",
             "再交付真人QA驗收腳本",
@@ -1065,13 +1067,13 @@ class SharedSpecTests(unittest.TestCase):
             self.assertTrue((orchestrator / "scripts" / "pixel-diff.js").is_file(), orchestrator.name)
         for supervisor in (claude / "long-task-supervisor", codex / "long-task-supervisor"):
             acceptance = (supervisor / "references" / "acceptance.md").read_text(encoding="utf-8")
-            for marker in ("未受影響案例的舊證據預設沿用", "影響清單漏追連帶範圍就退件", "needsReverify", "沿用項不必重開瀏覽器重驗", "交付真人QA驗收腳本", "突變抽查"):
+            for marker in ("未受影響的案例沿用原證據", "記下來源版本、核對依據及適用條文", "needsReverify", "少列就拒收", "定向重驗舊 PASS", "真人QA驗收腳本", "契約指定結案同版全套、獨立實跑或突變抽查"):
                 self.assertIn(marker, acceptance, f"{supervisor}: {marker}")
             review = (supervisor / "references" / "event-review.md").read_text(encoding="utf-8")
             self.assertIn("換版沿用的項目查影響清單", review, str(supervisor))
-            self.assertIn("結案由監督重測聯動範圍並交付真人QA驗收腳本", review, str(supervisor))
+            self.assertIn("結案由監督審查聯動範圍的實測原件並交付真人QA驗收腳本", review, str(supervisor))
             skill = (supervisor / "SKILL.md").read_text(encoding="utf-8")
-            self.assertIn("重測有聯動到的範圍並交付真人QA驗收腳本", skill, str(supervisor))
+            self.assertIn("監督審查聯動範圍的實測原件並交付真人QA驗收腳本", skill, str(supervisor))
             self.assertNotIn("分功能段落全套驗收", skill, str(supervisor))
             self.assertNotIn("最終放行前須有完整同版回歸", skill, str(supervisor))
         for effort in ("medium", "high", "xhigh"):

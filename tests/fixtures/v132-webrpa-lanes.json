@@ -1,0 +1,344 @@
+{
+  "source": "WebRPA 學習模式 run-20261201",
+  "segmentTableSha256": "6058d19b3fc4cf4fda42ed8558fc5d35cba6b183e3cf7b117a2baa11b8a065a9",
+  "segments": [
+    {
+      "id": "S0",
+      "criteria": [
+        "N1",
+        "N2",
+        "N3",
+        "N4",
+        "N5",
+        "N6",
+        "N7",
+        "N8",
+        "ENV-DEV",
+        "ENV-PROD",
+        "ENV-USE",
+        "ENV-WORKER",
+        "ENV-NET"
+      ],
+      "dependsOn": []
+    },
+    {
+      "id": "S1",
+      "criteria": [
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+        "H5",
+        "O1",
+        "O2",
+        "O3",
+        "O4",
+        "O5",
+        "O6"
+      ],
+      "dependsOn": []
+    },
+    {
+      "id": "S2A",
+      "criteria": [
+        "B1",
+        "B12",
+        "B13",
+        "B18",
+        "B24"
+      ],
+      "dependsOn": [
+        "S1"
+      ]
+    },
+    {
+      "id": "S2B",
+      "criteria": [
+        "B2",
+        "B4",
+        "B14",
+        "B21",
+        "B22",
+        "B23",
+        "B25"
+      ],
+      "dependsOn": [
+        "S1"
+      ]
+    },
+    {
+      "id": "S2C",
+      "criteria": [
+        "B6",
+        "B7",
+        "B8",
+        "B9",
+        "B10",
+        "B11"
+      ],
+      "dependsOn": [
+        "S2A"
+      ]
+    },
+    {
+      "id": "S2D",
+      "criteria": [
+        "B5",
+        "B15",
+        "B19",
+        "B20"
+      ],
+      "dependsOn": [
+        "S2A"
+      ]
+    },
+    {
+      "id": "S2E",
+      "criteria": [
+        "B3",
+        "B16",
+        "B17"
+      ],
+      "dependsOn": [
+        "S2A"
+      ]
+    },
+    {
+      "id": "S3",
+      "criteria": [
+        "C1",
+        "C2",
+        "C3",
+        "C4",
+        "C5",
+        "C6",
+        "K1",
+        "K2",
+        "K3",
+        "K4",
+        "K5",
+        "K6",
+        "K7",
+        "K8",
+        "K9",
+        "K10",
+        "Q1",
+        "Q2",
+        "Q3",
+        "Q4"
+      ],
+      "dependsOn": [
+        "S2A"
+      ],
+      "lane": "b"
+    },
+    {
+      "id": "S4",
+      "criteria": [
+        "D1",
+        "D2",
+        "D3",
+        "D4",
+        "D5",
+        "D6",
+        "D7",
+        "D8",
+        "D9",
+        "D10",
+        "D11",
+        "D12",
+        "D13",
+        "D14",
+        "D15",
+        "D16",
+        "D17"
+      ],
+      "dependsOn": [
+        "S0",
+        "S2A"
+      ],
+      "lane": "c"
+    },
+    {
+      "id": "S5",
+      "criteria": [
+        "E1",
+        "E2",
+        "E3",
+        "E4",
+        "E5",
+        "E6",
+        "E7",
+        "F1",
+        "F2",
+        "F3",
+        "F4",
+        "F5",
+        "F6",
+        "F7",
+        "F8"
+      ],
+      "dependsOn": [
+        "S2A"
+      ],
+      "lane": "b"
+    },
+    {
+      "id": "S6",
+      "criteria": [
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "G5",
+        "G6",
+        "G7",
+        "G8",
+        "G9",
+        "G10"
+      ],
+      "dependsOn": [
+        "S5"
+      ],
+      "lane": "b"
+    },
+    {
+      "id": "S7",
+      "criteria": [
+        "I1",
+        "I2",
+        "I3",
+        "I4",
+        "I5",
+        "I6",
+        "I7"
+      ],
+      "dependsOn": [
+        "S3",
+        "S4"
+      ]
+    },
+    {
+      "id": "S8",
+      "criteria": [
+        "A1",
+        "A2",
+        "A3",
+        "A4",
+        "A5",
+        "J1",
+        "J2",
+        "J3",
+        "J4",
+        "J5"
+      ],
+      "dependsOn": [
+        "S3",
+        "S4",
+        "S5",
+        "S6",
+        "S7"
+      ]
+    },
+    {
+      "id": "S9",
+      "criteria": [
+        "P1",
+        "P2",
+        "P3",
+        "P4"
+      ],
+      "dependsOn": [
+        "S8"
+      ]
+    },
+    {
+      "id": "S10",
+      "criteria": [
+        "L1",
+        "L2",
+        "L3",
+        "L4",
+        "L5"
+      ],
+      "dependsOn": [
+        "S8"
+      ]
+    }
+  ],
+  "lanes": {
+    "b": {
+      "file": "lanes/b/dispatch.json",
+      "sha256": "5ce0fd5e0b65672e69e628c23d28a2f2026a37d556f18751126ed8b31b512728",
+      "activity": "waiting",
+      "packages": {
+        "ready": [],
+        "inFlight": [
+          {
+            "id": "WP-S5-RUNLIST3",
+            "segment": "S5"
+          },
+          {
+            "id": "WP-S5-VERIFY",
+            "segment": "S5"
+          },
+          {
+            "id": "WP-S6-KO-DISPUTE",
+            "segment": "S6"
+          },
+          {
+            "id": "WP-S6-S5MERGE6",
+            "segment": "S6"
+          }
+        ],
+        "returned": [],
+        "blocked": [
+          {
+            "id": "WP-S3-BOOT-WINTEST",
+            "segment": "S3",
+            "kind": "external",
+            "waitFor": "部分交件（evidence/WP-S3-BOOT-WINTEST，兩題 gap）"
+          },
+          {
+            "id": "WP-S5-FIRST",
+            "segment": "S5",
+            "kind": "external",
+            "waitFor": "整合線的共同基底"
+          },
+          {
+            "id": "WP-S5-WPOLICY-A2",
+            "segment": "S5",
+            "kind": "external",
+            "waitFor": "等監督確認 A-2 是否納入本次交付（本次不做真實送出，M 節、決策 24；若不納入，留到"
+          },
+          {
+            "id": "WP-S6-LEAKSCAN",
+            "segment": "S6",
+            "kind": "dependency",
+            "waitFor": "候選版全量掃描（真實日誌、證據目錄、資料庫文字欄位）要等最終日誌格式穩定"
+          }
+        ],
+        "completed": []
+      }
+    },
+    "c": {
+      "file": "lanes/c/dispatch.json",
+      "sha256": "dba461ed48be1eef5b8e452398137b8aba9a12385579df5d02f9ee6817fe4ec6",
+      "activity": "waiting",
+      "packages": {
+        "ready": [],
+        "inFlight": [],
+        "returned": [],
+        "blocked": [
+          {
+            "id": "WP-S4C-WT-E4",
+            "segment": "S4",
+            "kind": "external",
+            "waitFor": "整合線 S4 實跑（win-2 斷網）"
+          }
+        ],
+        "completed": []
+      }
+    }
+  }
+}

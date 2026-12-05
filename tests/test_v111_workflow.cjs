@@ -23,8 +23,8 @@ function isolated(t) {
   fs.writeFileSync(source, 'Run the browser in the office Windows test environment.');
   const contract = {goal:'Validate browser login', authorization:'Isolated local tests only',
     sources:[{path:source,sha256:sha(source)}], criteria:[
-      {id:'E1',requirement:'Record the target host inventory',source:'scope.txt:1',verify:'Read the inventory'},
-      {id:'E2',requirement:'Run login',source:'scope.txt:1',verify:'Read the target host receipt'}]};
+      {id:'E1',requirement:'Record the target host inventory',source:'scope.txt:1',verify:'Read the inventory',verificationPlan:{checkAt:'criterion'}},
+      {id:'E2',requirement:'Run login',source:'scope.txt:1',verify:'Read the target host receipt',verificationPlan:{checkAt:'criterion'}}]};
   const contractFile = path.join(run, 'contract.json');
   write(contractFile, contract);
   const binding = {platform:'codex', projectRoot:root, allowedRoots:[root], executorId:'executor', supervisorId:'supervisor',
@@ -388,7 +388,7 @@ test('a submission registers its version on the named packages in the same step,
   const manifest=path.join(f.root,'submit-1.json'),result=f.call('candidate.cjs',f.run,f.root,'WP-S',manifest,f.source);ok(result);
   const event=JSON.parse(result.stdout.trim().slice('LONG_TASK_EVENT '.length));
   assert.equal(event.kind,'submission');assert.equal(event.revision,'sha256:'+sha(manifest));assert.equal(event.manifest,manifest);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8').match(/^\[狀態\] (.*)$/m)[1]).submission,{revision:event.revision,manifest});
+  assert.deepEqual(JSON.parse(fs.readFileSync(file,'utf8').match(/^\[狀態\] (.*)$/m)[1]).submission,{revision:event.revision,manifest,criteria:['E1','E2']});
   assert.equal(read(f.snapshot).packages.inFlight.find(p=>p.id==='WP-S').submission.revision,event.revision);
   const second=path.join(f.root,'submit-2.json'),late=f.call('candidate.cjs',f.run,f.root,'WP-DONE',second,f.source);
   refused(late);assert.match(late.stderr,/已是 completed/);assert.equal(fs.existsSync(second),false,'no manifest is left for a submission that was not registered');

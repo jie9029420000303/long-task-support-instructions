@@ -107,9 +107,9 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     const own=lanes.add(run,{id:'c',environment:'ENV-B'},criteria,{...executorOf(platform),executorId:platform==='claude'?'33333333-3333-3333-3333-333333333333':'exec-c'});
     const ready={id:'e2',kind:'lane_ready',segment:'S2',branch:'lane/b',commit:'abc123',text:'done'};
     const step=lanes.route(plain.run,json(path.join(plain.run,'binding.json')),ready);
-    assert.equal(step.target,EXECUTOR[platform]);
-    assert.deepEqual(step.handoff,{lane:'b',segment:'S2',branch:'lane/b',commit:'abc123'});
-    assert.match(step.prompt,/lane\/b/);
+    assert.equal(step.target,LANE_EXECUTOR[platform],'a historic plain marker keeps the section in control until both reports are registered');
+    assert.equal(step.handoff,undefined);
+    assert.match(step.prompt,/lane-delivery/);
     const submitted=lanes.route(plain.run,json(path.join(plain.run,'binding.json')),{id:'e3',kind:'submission',text:'x'});
     assert.equal(submitted.target,LANE_EXECUTOR[platform]);
     assert.match(submitted.prompt,/lane_ready/);
@@ -136,7 +136,8 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   test(platform+': writers of the shared ledger wait for each other and take over a dead writer\'s lock',t=>{
     const {run}=fixture(t,platform);
     const lock=lanes.taskFile(run,'pending-decisions.lock');
-    fs.writeFileSync(lock,JSON.stringify({pid:1,at:Date.now()-120000})+'\n');
+    const exited=require('node:child_process').spawnSync(process.execPath,['-e','process.exit(0)']);
+    fs.writeFileSync(lock,JSON.stringify({pid:exited.pid,at:Date.now()-120000})+'\n');
     assert.equal(lanes.withTaskLock(run,'pending-decisions.lock',()=>lanes.withTaskLock(run,'pending-decisions.lock',()=>'inner')),'inner');
     assert.ok(!fs.existsSync(lock));
   });

@@ -44,6 +44,10 @@ function isolated(t,scripts){
   write(path.join(run,'deploy.json'),{deploy:null,at:new Date().toISOString()});
   const env={...process.env,CODEX_HOME:root,LONG_TASK_REGISTER:'0'};delete env.CODEX_THREAD_ID;delete env.CLAUDE_SESSION_ID;
   const call=(script,...args)=>spawnSync(process.execPath,[path.join(scripts,script),...args],{encoding:'utf8',timeout:10000,env});
+  // The original v1.16 contract predates verification timing. Migrate it through the supervisor's public command.
+  const timing=path.join(root,'timing.json');
+  write(timing,{criteria:contract.criteria.map(c=>({id:c.id,checkAt:'criterion',sourceQuote:c.requirement}))});
+  ok(call('supervise.cjs','verification-plan',run,timing));
   const base=path.join(root,'base.json');write(base,{capacity:{verified:2,evidence:['isolated fixture']}});
   const makeWP=(id,segment,status)=>fs.writeFileSync(path.join(wp,id+'.md'),
     ['[工作包] id='+id+'；類型=B 實作','[驗收條目] E1 E2',...(segment?['[區段] '+segment]:[]),'[狀態] '+JSON.stringify(status)].join('\n')+'\n');

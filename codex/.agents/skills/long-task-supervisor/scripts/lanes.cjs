@@ -43,7 +43,20 @@ function passedSegments(run,table=require('./segments.cjs').read(run)){
 const FINISHED='segment passed';
 function finish(run){
   const lane=laneOf(run);
-  if(!lane||!passedSegments(run).has(lane.id))return false;
+  if(!lane)return false;
+  const table=require('./segments.cjs').read(run)||[],assigned=table.filter(s=>s.lane===lane.id),passed=passedSegments(run,table);
+  if(!assigned.length)return false;
+  const legacy=assigned.length>1&&assigned.some(s=>s.id!==lane.id);
+  const task=taskRun(run),main=read(path.join(task,'binding.json'),{});
+  const items=read(path.join(task,main.dispatchAudit?.snapshot||'dispatch.json'),{})?.acceptance?.items||[];
+  const accepted=new Set(items.filter(i=>['PASS','EXCLUDED'].includes(i.status)).map(i=>i.id));
+  if(!assigned.every(s=>passed.has(s.id)||legacy&&s.criteria.every(id=>accepted.has(id)||require('./lane-delivery.cjs').transferred(run,s.id,id))))return false;
+  const reservation=registry(task).lanes.find(l=>l.id===lane.id)?.seat;
+  if(reservation?.state==='reserved'||reservation?.requests?.length)return false;
+  const pending=require('./lane-delivery.cjs').pending(run);
+  if(pending.actionable.length||pending.waiting.length||require('./lane-coordination.cjs').open(run).some(i=>i.owner===lane.id))return false;
+  const binding=read(path.join(run,'binding.json'),{}),packages=read(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),{})?.packages||{};
+  if(packages.ready?.length||packages.inFlight?.length||packages.returned?.some(p=>!p.integrated))return false;
   fs.writeFileSync(path.join(run,'STOP'),new Date().toISOString()+' '+FINISHED+': '+lane.id+'\n');
   return true;
 }
@@ -52,13 +65,13 @@ function reopen(laneRun){
   try{if(fs.readFileSync(path.join(laneRun,'STOP'),'utf8').includes(FINISHED))fs.unlinkSync(path.join(laneRun,'STOP'));}catch{}
 }
 // Lanes still working: the seats Jay confirmed count only these.
-function open(task){return registry(task).lanes.filter(lane=>!fs.existsSync(path.join(lane.run,'STOP')));}
-// Segments to open now: no conversation yet, every segment they depend on has passed, and a seat is free (limit counts
-// the integrating lane). The dispatch audit of main tells the supervisor, who opens one conversation for each.
+function open(task){return registry(task).lanes.filter(l=>l.seat?.state!=='yielded'&&!fs.existsSync(path.join(l.run,'STOP')));}
 function readySegments(run){
-  const task=taskRun(run),value=registry(task),passed=passedSegments(run),free=Math.max(0,value.limit-1-open(task).length);
-  const ready=(require('./segments.cjs').read(run)||[]).filter(segment=>!segment.lane&&!passed.has(segment.id)&&segment.dependsOn.every(id=>passed.has(id))).map(segment=>segment.id);
-  return {segments:ready,free};
+  const task=taskRun(run),value=registry(task),schedule=require('./lane-schedule.cjs');
+  const free=schedule.available(task,value),table=require('./segments.cjs').read(run)||[];
+  if(!table.length||schedule.holds(task))return {segments:[],free};
+  const state=require('./segment-actions.cjs').view(task,table);
+  return {segments:schedule.freshSegments(task,table,state),free};
 }
 // Every lane of the task with its folder and executor, main first.
 function all(run){
@@ -75,7 +88,11 @@ function withTaskLock(run,name,work){
     catch(error){
       if(error.code!=='EEXIST')throw error;
       const owner=read(file,null);
-      if(!owner||Date.now()-owner.at>60000){try{fs.unlinkSync(file);}catch{}continue;}
+      let stamp;try{stamp=fs.statSync(file).mtimeMs;}catch(error){if(error.code==='ENOENT')continue;throw error;}
+      if(Date.now()-(owner?.at||stamp)>60000){
+        let alive=false;if(owner?.pid)try{process.kill(owner.pid,0);alive=true;}catch(e){alive=e.code!=='ESRCH';}
+        if(!alive){try{fs.unlinkSync(file);}catch{}continue;}
+      }
       need(Date.now()<until,'Another writer holds '+file);
       Atomics.wait(sleeper,0,0,50);
     }
@@ -84,7 +101,8 @@ function withTaskLock(run,name,work){
   try{return work();}finally{held.delete(file);try{fs.unlinkSync(file);}catch{}}
 }
 // How many lanes Jay confirmed (Jay 2026-12-02 2A): at the opening interview, or later for a running task (4A).
-function confirm(run,input){
+function confirm(run,input){return withTaskLock(taskRun(run),'lane-schedule.lock',()=>confirmLocked(run,input));}
+function confirmLocked(run,input){
   const task=taskRun(run),value=registry(task);
   need(Number.isInteger(input?.limit)&&input.limit>=1,'limit 寫 Jay 確認的並行線數（含整合線，至少 1）');
   need(typeof input.quote==='string'&&input.quote.trim()&&!Number.isNaN(Date.parse(input.at||'')),'寫 Jay 確認線數的原話（quote）與時間（at）');
@@ -98,7 +116,8 @@ function confirm(run,input){
 // watcher needs: the executor's binding fields (given the lane folder), the watcher's first state and the files it checks
 // there. environment names the ENV- criterion of the test environment this lane has to itself (Jay 2026-12-02 2B);
 // without one the lane hands its work to main.
-function add(run,input,criterionIds,executor){
+function add(run,input,criterionIds,executor){return withTaskLock(taskRun(run),'lane-schedule.lock',()=>addLocked(run,input,criterionIds,executor));}
+function addLocked(run,input,criterionIds,executor){
   const task=taskRun(run),value=registry(task),main=read(path.join(task,'binding.json'),null),segments=require('./segments.cjs'),table=segments.read(run)||[];
   need(main&&!main.lane,'Add lanes from the task run');
   const segment=table.find(item=>item.id===input?.id);
@@ -107,6 +126,10 @@ function add(run,input,criterionIds,executor){
   need(typeof executor.executorId==='string'&&executor.executorId&&!others.includes(executor.executorId),'executorId 要是這條線自己的執行對話，不能跟其他線或監督相同');
   need(open(task).length+2<=value.limit,'Jay 確認的線數是 '+value.limit+'，已經有 '+(open(task).length+1)+' 條在做；等區段通過空出位置，或先用 supervise.cjs lanes 記下 Jay 確認的新線數');
   need(input.environment===undefined||input.environment===null||(/^ENV-/.test(input.environment)&&criterionIds.includes(input.environment)),'environment 寫契約環境表裡這條線專用測試環境的條文 ID（ENV- 開頭）');
+  if(segment.actions||segment.dependsOn?.length){
+    const state=require('./segment-actions.cjs').view(task,table);
+    need(require('./lane-schedule.cjs').freshSegments(task,[segment],state).length,'區段尚無具備前置的已授權開工項');
+  }
   const dir=path.join(task,'lanes',input.id);
   need(!fs.existsSync(dir),'Lane folder exists: '+dir);
   fs.mkdirSync(dir,{recursive:true});
@@ -136,15 +159,35 @@ function targets(run,binding){
 function route(run,binding,event){
   const lane=binding.lane;
   if(event.kind==='lane_ready'){
+    if(!lane&&event.deliveryId&&event.resultId){
+      let result;
+      try{result=require('./lane-delivery.cjs').route(run,event);}catch(err){return {target:binding.executorId,key:'lane-result-invalid-'+event.id,prompt:err.message};}
+      const target=all(run).find(line=>line.id===result.lane)?.executorId;
+      if(!target)return {target:binding.executorId,key:'lane-result-owner-'+event.id,prompt:'代測原線資料缺漏，讀原線的交接紀錄'};
+      return {target,key:'lane-result-'+result.id+'-'+result.resultId,prompt:'LONG_TASK_LANE_RESULT：區段提交 '+result.commit+' 的條文 '+result.criterion+' 有代測回執。以 lane-delivery.cjs status 查看實跑版與原件，核對實跑行為、設定及依賴，再於原線 ack（id '+result.id+'、resultId '+result.resultId+'、applicability）。只在組合後發生或來源未明的問題由整合線定位。'};
+    }
     if(!lane)return {target:binding.executorId,key:'lane-main-'+event.id,
       prompt:'LONG_TASK_LANE：你是整合線，不送 lane_ready。合併各線交來的分支後，照區段送驗。'};
-    return {target:lane.integratorId,key:'lane-ready-'+event.id,handoff:{lane:lane.id,segment:event.segment,branch:event.branch,commit:event.commit},
-      prompt:'LONG_TASK_LANE_READY：線 '+lane.id+' 的區段 '+event.segment+' 證據齊了，請合併分支 '+event.branch+'（提交 '+event.commit+'），'+
-        '組成區段候選、部署到測試環境、跑該輪完整測試後送驗。合併有衝突時派子代理解。線 '+lane.id+' 的交件說明：\n'+event.text};
+    const delivery=require('./lane-delivery.cjs');
+    let item;
+    try{item=delivery.route(run,event);}catch(err){return {target:binding.executorId,key:'lane-invalid-'+event.id,prompt:'LONG_TASK_LANE：'+err.message};}
+    if(lane.environment&&item.type==='delivery')return {target:binding.executorId,key:'lane-own-'+item.id,
+      prompt:'LONG_TASK_LANE：這條線有專用環境；照既有授權與部署檢查自行送驗。'};
+    const prompt=item.type==='shared'?'只接指定共用環境測項，原區段仍持有程式。照既有授權與部署檢查組代測版本，測完用 result 記錄來源及實跑版、原件，通知原線。':
+      '接手本批條文的送驗待辦，合併後做跨段與受影響的測試，依有效條文分批送審。';
+    return {target:lane.integratorId,key:'lane-ready-'+item.id,handoff:item,
+      prompt:'LONG_TASK_LANE_READY：'+item.lane+' / '+item.segment+'，分支 '+item.branch+'，提交 '+item.commit+'，條文 '+item.criteria.join('、')+
+        '。先由整合線執行 lane-delivery.cjs take 整合線RUN JSON（{"id":"'+item.id+'"}）確認接手。'+prompt};
   }
-  if(event.kind==='submission'&&lane&&!lane.environment)return {target:binding.executorId,key:'lane-submit-'+event.id,
-    prompt:'LONG_TASK_LANE：這條線（'+lane.id+'）沒有自己的測試環境，部署和送驗由整合線做。區段證據齊了就改送 '+
-      'LONG_TASK_EVENT {"kind":"lane_ready","segment":"<區段>","branch":"<分支>","commit":"<提交編號>"}，交件說明寫在事件前面。'};
+  if(event.kind==='submission'&&lane&&!lane.environment){
+    if(event.manifest){
+      try{
+        const manifest=JSON.parse(fs.readFileSync(event.manifest,'utf8'));
+        if(manifest.review?.evidenceOnly===true){require('./lane-delivery.cjs').assertSubmission(run,manifest,event.criteria);return null;}
+      }catch(err){return {target:binding.executorId,key:'lane-evidence-'+event.id,prompt:'LONG_TASK_LANE：'+err.message};}
+    }
+    return {target:binding.executorId,key:'lane-submit-'+event.id,prompt:'LONG_TASK_LANE：請用 lane-delivery.cjs ready 產生 lane_ready，由整合線接手正式送驗；已有確證的失敗或未受影響的合格原件可單送 evidenceOnly。'};
+  }
   return null;
 }
 // After a ruling, the lanes that own criteria it failed (逐包裁決的 failed), so they get the ruling too.

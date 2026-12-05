@@ -37,7 +37,7 @@
 
 `deploy` 必填（使用者 2026-12-03 選 7A′）：照環境表寫主線部署到測試環境時下的指令 `commands`（寫指令開頭即可，例如 `["ssh staging-host ./deploy.sh"]`。每通過一次部署前檢查只放行一次部署，一次部署要打好幾個指令時，只登記真正啟動部署的那一個）、一次部署大約幾分鐘 `minutes`、部署的提交所在的 git repo 絕對路徑 `repo`；沒有部署驗證的任務寫 `null`。init 寫成 `RUN/deploy.json`。登記了部署時，區段表每個還沒通過的區段都要有短測依賴圖 `smoke`（見 acceptance「候選版與定版」第 2 點），否則 init、segments 與 deploy 都拒收。續接舊 run 沒填時沿用舊 run 的登記，舊 run 沒有就要填；v1.29.0 前開的 run 沒有這個檔，寫下一份區段表之前（`supervise.cjs segments`，開新的線也會寫區段表）要先用 `supervise.cjs deploy RUN <檔>` 登記，程式拒收沒登記的（使用者 2026-12-04 選 3A）。第一次登記時，程式把尚未通過且已開工的區段記進 `inProgress`。開工證據包括區段自己的在途工作包、已收件工作包或已開的區段專線。這些區段照舊做完，部署前檢查仍須登記，每筆只放行一次。舊登記缺 `inProgress` 時，監督用原設定重登，程式只按首次登記時間與當時的紀錄補算。時間、區段歸屬或當時未通過的證據不足時，仍要補短測圖。其他還沒通過的區段由 `smokeMissing` 列出。原設定以外的重登仍須先補齊應有的短測圖。進行中用 `supervise.cjs deploy RUN <檔>` 整份重登，同一格式另可加 `deferred:[{"defect":"缺陷代號","reason":"為什麼可以先部署"}]`，登記監督決定延後修的擋鏈缺陷。
 
-`priorArt` 新開的 run 必填（使用者 2026-11-28，開案研究見 SKILL「開案五項與環境」；續接舊 run 沿用第一個 run 的開案研究，可省略）：`{"documented":true|false,"researchAgent":"監督派出的研究子代理代號","environment":"環境評估結論：每條驗收條文在哪一層環境驗、需要的服務、硬體、資料與套件版本","references":[{"url":"…","license":"…","maintenance":"…","fit":"…"}]}`。`documented` 寫需求文件原本有沒有這些內容（true＝這次驗證，false＝這次補做）；真的沒有可沿用的參考時 `references` 留空並寫 `notFound`。研究問了專家時，`qaRecords` 寫各專家問答紀錄的絕對路徑，程式核對它們在問答紀錄資料夾、回答不是「作答中」、路徑出現在研究子代理的紀錄裡，參考的網址出現在問答紀錄裡就算讀過。init 讀研究子代理的紀錄，沒有網路搜尋或參考網址沒出現在搜尋之後就拒絕，通過後寫成 `RUN/prior-art.json`（含搜尋紀錄與每項參考的查閱時間）。
+`priorArt` 新開的 run 必填（使用者 2026-11-28，開案研究見 SKILL「開案五項與環境」；續接舊 run 沿用第一個 run 的開案研究，可省略）。研究、元件選型、監督判斷與 Jay 確認的必要欄位見[開案追問](intake.md)。開案另登記 `documented`、`researchAgent`、`environment` 及 `references`（每項寫 url、license、maintenance 與 fit，沒有可用參考則寫 notFound），並附反證專家摘要 `countercheck:{record,verifiedPremises,nextPremise}`。
 
 `intake` 新開的 run 必填（使用者 2026-12-02 選 11A；續接舊 run 可省略）：開案追問的決策樹，格式與檢查見[開案追問](intake.md#寫進-init)。有分支沒定、樹根不是用 Jay 的原文或回答定，或沒有 Jay 確認理解一致的原話，init 就拒絕，通過後寫成 `RUN/intake.json`。
 
@@ -73,14 +73,36 @@ node <installed-skill>/scripts/supervise.cjs stop RUN "<使用者原話>"
 
 - **線數**：開案追問依區段依賴推薦最多同時開幾個執行對話（含整合線），Jay 確認後寫在 intake 的 `lanes`，init 記成 `RUN/lanes.json`。進行中的任務要加時，監督把數字和理由寫成題目問 Jay，Jay 確認後跑 `supervise.cjs lanes RUN <檔>`（`{"limit":3,"quote":"Jay 原話","at":"<ISO 時間>"}`，原話要是本回合收到的）。數字不自動減，只算還在做的對話。
 - **整合線**：run 目錄本身是線 `main`，它的執行主線是整合線，只做合併、部署、送驗，不做區段（Jay 2026-12-03 2A）。
-- **一個區段一個對話**：區段的依賴都通過、又有空位時，背景程式送 `dispatch_review` 的 `segment_ready`（affected 是可以開的區段，detail 的 `freeConversations` 是空位數）。監督照上方一次性啟動為每個區段建一個新的執行對話，prompt 只給這個區段的簡報、共同規則與契約，RUN 寫 `RUN/lanes/<區段 ID>`，派工快照、事件與送驗都在那裡。再用 `supervise.cjs lane RUN <檔>` 綁定，檔案 `{"id":"<區段 ID>","executorId":"<執行對話 id>","environment":"ENV-B"}`，綁既有對話時另加 `executorCursor` 與 `executorBaselineTurnId`。id 必須是區段表裡還沒有對話的區段，程式會在區段表記下 `lane`，不用另跑 segments。照它印出的 `next` 在本對話用 `run-watch.cjs` 啟動這個目錄的背景監看。
-- **區段通過**：這個區段的條文在任務的驗收進度（整合線派工快照）全部 PASS 或 EXCLUDED 時，背景程式停掉這個對話的背景監看，空出位置。對話不封存，任務完成前都留著供監督翻閱（Jay 2026-12-03）。已通過區段的條文之後又被判不合格時，判定照樣送回這個對話，程式解除它的停止，監督對它的目錄重跑 `run-watch.cjs`。
+- **一個區段一個對話**：有空位、這段至少一個已授權動作具備前置時，背景程式送 `dispatch_review` 的 `segment_ready`（affected 是可以開的區段，detail 的 `freeConversations` 是空位數）。監督照上方一次性啟動為每個區段建一個新的執行對話，prompt 只給這個區段的簡報、共同規則與契約，RUN 寫 `RUN/lanes/<區段 ID>`，派工快照、事件與送驗都在那裡。再用 `supervise.cjs lane RUN <檔>` 綁定，檔案 `{"id":"<區段 ID>","executorId":"<執行對話 id>","environment":"ENV-B"}`，綁既有對話時另加 `executorCursor` 與 `executorBaselineTurnId`。id 必須是區段表裡還沒有對話的區段，程式會在區段表記下 `lane`，不用另跑 segments。照它印出的 `next` 在本對話用 `run-watch.cjs` 啟動這個目錄的背景監看。
+- **區段通過**：新線的條文全部 PASS 或 EXCLUDED 才結束區段。舊案同線多段，還須核對所有段的工作與交付責任已完成或已有原件的接手回執。對話保留到整案結束。之後正式退件，原線仍主責；取得席位才叫回原對話，若其監看已結束，監督用該線原 RUN 續掛監看。
 - **共用與各自**：契約、修訂、待決帳、區段表、效率預期、驗收紀錄、不合格計數、正式機清單、部署登記、短測與部署前檢查紀錄和即時測試約定全任務只有一份，放在 run 目錄，各線讀寫同一份。每條線的背景監看狀態、送訊紀錄、派工快照和模型路線放在自己的目錄。
-- **部署與送驗**：契約環境表有給這條線專用測試環境的 ENV- 條文時，開線寫在 `environment`，這條線自己部署、送驗。沒有的，區段證據齊了送 `lane_ready`（帶區段、分支、commit）。背景程式把它轉給整合線，由整合線合併、部署、跑該輪測試、送驗，不叫醒監督。沒有自己環境的線送 submission 時，背景程式提醒它改送 lane_ready。監督對整合線送驗的判定裡，逐包裁決 failed 的條文屬於其他線的區段時，背景程式把判定也送給那條線。轉交記在 `RUN/lane-handoffs.jsonl`。
+- **區段程式交付**：固定本批提交後，同時派本區段測試、跨包獨立審碼兩個工作包。原線收齊同版兩份結果、判斷可以交付，才交給整合線。單純異味記入改善；有阻擋留在區段修。契約授權的專用環境可自行送監督。只有共用環境必測的單項可提前委託，部署與還原仍依原有授權。監督只審送來的逐條證據，退件回給主責線。
+
+單線純文件工作包若列出可修改的文件範圍，可附產品 Git 提交供追溯，照既有逐條驗收。程式實作仍須收齊測試與審碼回執。
+
+**區段交接命令**：以下各動作用 `node scripts/lane-delivery.cjs 動作 RUN 輸入JSON絕對路徑`。原線以自己的 RUN 操作，整合線用整案 RUN。用 `status RUN` 讀回現有編號和原件。
+
+| 動作與負責人 | 輸入與結果 |
+|---|---|
+| 原線固定範圍 `open` | `{segment,branch,commit,criteria,repo?}`。repo 可指向專案內真正的 Git 工作樹，未指定時先用已登記的部署 repo。取回批次 id，再派兩包。單線舊案無區段表時 segment 用 main。 |
+| 原線收件 `report` | 收件時保留兩個工作包的 `deliveryRole`（test、review）、commit、實際子代理 handle 與報告原件。呼叫 `{id,kind,file}`，file 是該子代理交回的 JSON 絕對路徑，列 `{packageId,agent,commit,criteria,blocked,evidence}`，blocked 是阻擋條文陣列，evidence 列可讀原件路徑。兩位作者不同，審碼者獨立於實作者。同版補證沿用已涵蓋範圍的回執；前後版本無影響的項目可附 `reuseFrom,applicability,diffEvidence` 指明來源與原因，受影響項另測、審。 |
+| 原線正式交付 `ready`，整合線接手 `take` | 原線送 `{id,decision:"deliver"}`，將輸出的 event 放在 LONG_TASK_EVENT 標記中。整合線收到後用 `take {id}` 登記接手，再合併、定向測試、按環境授權送驗。相同交接重送讀回原回執。單線或專用環境可依原授權自行送驗。補證時以實際版本與條文為準；需要補件或等前置，以 `wait {id,criterion,missing,resumeWhen}` 保留送件待辦，條件成就再 `resume {id,criterion}`。 |
+| 原線申請共用代測 `shared` | `{id,criterion,environment,reason,expectedEvidence}` 指明原線無法驗的原因，只轉送輸出的代測 event。整合線 `take` 的 id 用代測 id。原線繼續能做的事，保留正式交付責任。 |
+| 整合線回交 `result`，原線核對 `ack` | `{id,environment,outcome:"tested",testedCommit,evidence,behavior,dependencies,restoredCommit?}`。若為 failed 加 `origin:section、integration 或 unknown`；若為 blocked 則寫 `missing,resumeWhen`。將輸出的 result event 送回原對話，原線 `ack {id,resultId,usable,applicability}` 核對實跑行為及依賴。環境受阻保留待辦，組合才失敗或責任未明由整合線查；舊版回執留原版。 |
+| 單送證據及收件 | `candidate.cjs --review` 的資料可寫 `evidenceOnly:true`，逐條附 pass/fail 及原件；送出已確認的失敗或未受影響的合格證據，程式交接繼續等雙件。整合後提交不同時，review.integration 對應條文記 sectionCommit、testedCommit、impact 及該 manifest 所附的 evidence。監督開啟當前 submission 的 context 才記實收，逐條結束已收條文的正式送件待辦。 |
+
+Codex 的背景程式將已登記的通知送至對應執行對話。檢查與接手狀態在整案 lane-delivery.json，歷史訊息傳送在 lane-handoffs.jsonl。
 - **停止與暫停**：在 run 目錄跑 stop、pause、resume 會作用到每條線；在某條線的目錄跑 stop 只停那條線。整個任務通過時，其他線一起停。
 - **查看**：`status RUN` 列出每條線；要看某條線的背景監看，對那條線的目錄跑 status。儀表板列出各線與區段所屬的線。
 - **續接舊 run**：新 run 從單線開始，要多線照上面加線。
-- **v1.29.0 前開的線**：一條線分到好幾段的，照舊做完、不會因區段通過被停。整合線已經開工的區段，區段表寫 `"lane":"main"` 由整合線做完；還沒開工、也沒寫 lane 的區段改開新對話。
+- **既有多段同線**：按區段表的 lane 逐段查完再讓席或結束。整合線已開工的段落仍由 main 主責，未開線的新段依動作前提另開對話。
+
+**按動作登記前置。** 監督用既有 `supervise.cjs segments RUN FILE` 寫區段表。在段內以 `actions` 分列 `develop`（開發／準備）、`sharedTest`（共用環境實跑）、`accept`（採認），每項填 `id,kind,criteria,requires,authorization`；需要綁定版本時加 `commit`。例如準備動作 `{"id":"prep","kind":"develop","criteria":["C1"],"requires":[],"authorization":"依契約 ENV-TEST 可先準備"}`；id 用英數字、底線或連字號。requires 的條文 ID 等正式通過，`S2/prep` 等另一動作有可讀完成原件。契約要求整段完成的前置列 `hardDependsOn`，舊資料未細分時沿用原 `dependsOn`。有效動作完成由主責線用 `supervise.cjs segment-action RUN FILE` 登記 `{"action":"S2/prep","commit":"實際提交","evidence":["原件絕對路徑"]}`。同條文有數個可能動作時，工作包填 `[區段動作] prep`。程式於派工、部署檢查、採認分別核對前置；硬性前置不能靠重開對話解除。
+
+**只等結果的線讓席。** 各線在派工快照填實際工作與具體等待項、所屬段及恢復條件。滿席且有另一段可做，程式逐線核對待派、在途、待收、跨線和區段交件，確認閒置才暫讓。整合席固定保留。原線有交件、退件或前置就緒時，背景程式先在任務帳保留空位，再通知原對話。用 `supervise.cjs lane-seat RUN FILE` 讀或回報，FILE 為 `{"action":"status"}` 或 `{"action":"ack","receipt":"通知所附回執"}`。只有原線能確認接手。Claude Code 的監督依派工檢查 `lane_delivery_due` 裡的原桌面對話與訊息，用既有桌面傳送工具移交，原線回相同收件回執。暫停不分派；依本人本回合恢復授權另讀回各線監看狀態，有失聯循既有故障處理。
+
+**跨線問題。** 整合線以 `supervise.cjs cross-lane RUN FILE` 登記 `operation:"report"`，附 `criterionId, commit, premise, input, expected, actual, mergeDiff, affected`（區段 ID 列表）及可讀 `evidence` 檔。區段可在表內登記主責 `interfaces`；問題若指定其中的 `interface`，用其既有歸屬。重複回報保留同一主責、合併不同輸入與條文。歸屬衝突由監督 `assign`（key, owner）。已知原因由原線定向修復；不確定時依研究流程。升監督 `escalate` 要列影響標準 `impact`、`authority`、理由與證據；需主管判定的技術選擇依全案專家流程。區段 `fix` 交修正 commit、reason、evidence；整合線 `close` 逐案例回驗，提供 key、原 input（重名填 caseKey）、整合 commit、mergeDiff、reason、evidence 與 regression JSON 原件。回執記 `criterionId, input, expected, outcome:"PASS", fixCommit, commit, environment, affected, evidence`。同案各輸入都要有實跑據，原失敗或修正本身的證據不能作通過原件。某個輸入通過後，同候選又收到該輸入的新失敗原件或結果，整合線只重驗那一項。其餘輸入沿用既有結果；重送已處理的失敗原件與結果不重開，也不能拿失敗前的通過紀錄再結案。
+
 
 ## 執行對話的事件
 

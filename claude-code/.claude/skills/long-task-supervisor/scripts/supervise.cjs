@@ -122,7 +122,8 @@ function init() {
   const priorArt = require('./rework.cjs').openingResearch(run, { executorId: path.basename(supervisorLog, '.jsonl'), executorLog: supervisorLog, platform: 'claude' },
     input.priorArt, { inherited: Boolean(inherited) });
   // The opening interview's decision tree (Jay 2026-12-02 11A): every branch settled, the two roots by Jay, and his confirmation.
-  const intake = require('./rework.cjs').openingIntake(run, input.intake, { inherited: Boolean(inherited) });
+  const intake = require('./rework.cjs').openingIntake(run, input.intake, { inherited: Boolean(inherited), priorArt,
+    binding: {platform: 'claude', supervisorId: visible.id, supervisorLog, allowedRoots: input.allowedRoots, sources: contract.sources} });
   const executorId = input.executorId;
   need(executorId !== visible.id && /^[a-f0-9-]{36}$/.test(executorId), 'Invalid executor session ID');
   const existingLog = transcript(executorId);
@@ -322,6 +323,7 @@ function context() {
   // Lanes (Jay 2026-12-02 2B): a lane's finished segment goes to the integrating mainline, and a lane without its own test
   // environment is told to hand over instead of submitting. The watcher cannot send, so the supervisor sends this message.
   const step = lanes.route(run, binding, event);
+  if(event.kind==='submission'&&!step)require('./lane-delivery.cjs').receiveSubmission(run,event);
   const laneRoute = !step ? null : step.target === binding.executorId
     ? {reply:step.prompt, record:'寫 disposition reply，reply 照抄這段，照一般 reply 預檢、送給這條線並記 delivery'}
     : {executorDesktopId:lanes.all(run).find(lane => lane.executorId === step.target)?.executorDesktopId, message:'LONG_TASK_DELIVERY:' + event.id + '\n' + step.prompt,
@@ -355,7 +357,8 @@ function decisionPreflight() {
   need(eventSha256 === expectedEvent, 'Pending event content changed; refresh context');
   need(['reply','reject'].includes(input.disposition), 'Preflight is only for reply or reject');
   need(!Object.prototype.hasOwnProperty.call(input, 'delivery'), 'Draft must not contain a delivery receipt');
-  const value = validateDecision(binding, contract, event, input);
+  require('./lane-delivery.cjs').requireReceived(run,event);
+  const value = validateDecision(binding, contract, event, input, run);
   require('./rework.cjs').scope(run,binding,event,value);
   if (event.kind === 'progress_review') need(state.progressReviewPreflight === event.id, 'Run progress-preflight first');
   const parallel=event.kind==='progress_review'?parallelPreflight(binding,state,event):null;
@@ -376,11 +379,13 @@ function decision() {
   const event=state.pending?.id===input.eventId?state.pending:resolved?.event;
   need(event,'No matching pending or processed event');
   if (resolved) need(hash(inputArgument)===resolved.decisionSha256,'Processed decision changed');
+  if (resolved && input.disposition === 'accept') return {eventId:event.id,disposition:'accept',valid:true,processed:true};
   // A decision processed before v0.25.1 may carry pendingApprovals; it stays valid as recorded.
   const {pendingApprovals:_legacy, ...current} = input;
-  const value=validateDecision(binding,contract,event,resolved ? current : input);
+  const value=validateDecision(binding,contract,event,resolved ? current : input,run);
   if (resolved) return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:true};
   const rework=require('./rework.cjs');
+  require('./lane-delivery.cjs').requireReceived(run,event);
   rework.scope(run,binding,event,value);
   if (event.kind==='progress_review') need(state.progressReviewPreflight===event.id,'Progress review requires current preflight before delivery');
   const queue = value.disposition==='accept' ? executorQueue() : [];
@@ -414,7 +419,7 @@ function decision() {
       sentAt:Date.now(), deadlineMs:(given?.deadlineMinutes || INSTRUCTION_DEADLINE_MS / 60000) * 60000, misses:0, ...(given?.done?{done:given.done}:{})};
   }
   checkedWait.remember(state,value,binding);
-  (state.resolved ||= {})[event.id]={event,decision:input,decisionSha256:hash(inputArgument)};
+  (state.resolved ||= {})[event.id]={event,decision:input,decisionSha256:hash(inputArgument),resolvedAt:now()};
   state.seen.push(event.id);state.pending=null;
   if (event.kind==='progress_review') {state.progressReviewPreflight=null;state.lastProgressReviewAt=Date.now();state.failedCommands={};}
   // A ruled review of a deploy run without a check ends it; another one needs another note and another repeat.
@@ -436,10 +441,13 @@ function decision() {
   rework.recordRuling(run,event,value);
   // The task is accepted: every other lane stops with it.
   if (state.phase==='accepted') for (const lane of lanes.all(run)) if (lane.run!==run) fs.writeFileSync(path.join(lane.run,'STOP'),now()+'\n');
-  if (handedOver) fs.appendFileSync(lanes.taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff,messageId:input.laneDelivery.messageId})+'\n');
+  if (handedOver && laneStep.handoff) fs.appendFileSync(lanes.taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff,messageId:input.laneDelivery.messageId})+'\n');
   // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
-  const laneRework = lanes.reworkTargets(run,binding,value).map(lane => (lanes.reopen(lane.run), {...lane, executorDesktopId:lanes.all(run).find(item => item.id===lane.id)?.executorDesktopId,
-    message:'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。照判定修正，證據齊了再送 lane_ready。判定全文：\n'+value.reply}));
+  const laneRework = lanes.reworkTargets(run,binding,value).flatMap(lane=>{
+    const message='LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）。請依判定處理。\n'+value.reply;
+    if(require('./lane-schedule.cjs').rework(lane.run,event.id,message))return [];
+    return [{...lane,executorDesktopId:lanes.all(run).find(item=>item.id===lane.id)?.executorDesktopId,message}];
+  });
   return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:true,
     ...require('./knowledge-recovery.cjs').closing(run,state),
     ...(queue.length ? {closedWithAcceptance:queue.map(({id, kind}) => ({id, kind}))} : {}),
@@ -478,12 +486,18 @@ function pause() {
   return {run, paused:true};
 }
 function resume() {
-  load();
-  const file = path.join(run, 'PAUSED.json');
+  const {binding}=load(),file=path.join(run,'PAUSED.json');
   if (!fs.existsSync(file)) return {run, paused:false};
-  fs.appendFileSync(lanes.taskFile(run, 'pause-history.jsonl'), JSON.stringify({...read(file), resumedAt:now(), resumeQuote:inputArgument || null}) + '\n');
-  lanes.clearSwitch(run, 'PAUSED.json');
-  return {run, paused:false, resumed:true};
+  contractState.supervisorOnly(binding);freshQuote(binding,'Resume',inputArgument);
+  const task=lanes.taskRun(run);
+  fs.appendFileSync(lanes.taskFile(run,'pause-history.jsonl'),JSON.stringify({...read(file),resumedAt:now(),resumeQuote:inputArgument})+'\n');
+  lanes.clearSwitch(run,'PAUSED.json');
+  const reservations=require('./lane-schedule.cjs').reconcile(task);
+  const watchers=lanes.all(task).map(l=>{
+    const health=require('./watch-health.cjs').outageOf(l.run);
+    return {id:l.id,phase:health.state?.phase,health:health.ended?'ended':health.kind||(health.processUnknown?'unknown':'observed'),detail:health.detail||null};
+  });
+  return {run,paused:fs.existsSync(path.join(task,'PAUSED.json')),resumed:true,watchers,reserved:reservations.map(l=>l.id)};
 }
 // Lanes (Jay 2026-12-02 4A): a running task gets more lanes only after Jay confirmed the number this turn.
 function laneLimit() {
@@ -548,7 +562,7 @@ function relocateSources() {
   validateContract(contract, {run, binding});
   return {run, relocated:manifest.entries.length, manifest:path.join(run, 'source-relocations.json')};
 }
-function attachDispatch(){const {binding}=load();binding.dispatchAudit={enabled:true,snapshot:'dispatch.json',attachedAt:now()};save(path.join(run,'binding.json'),binding);fs.writeFileSync(path.join(run,'DISPATCH_AUDIT'),now()+'\n');return {run,dispatchAudit:true,snapshot:path.join(run,'dispatch.json')};}
+function attachDispatch(){const {binding}=load();binding.dispatchAudit={snapshot:'dispatch.json',attachedAt:now(),...binding.dispatchAudit,enabled:true};save(path.join(run,'binding.json'),binding);fs.writeFileSync(path.join(run,'DISPATCH_AUDIT'),now()+'\n');return {run,dispatchAudit:true,snapshot:path.join(run,'dispatch.json')};}
 function dispatchPreflight(){
   const {binding}=load(),state=read(path.join(run,'daemon-state.json'));
   need(state.pending?.id===inputArgument&&state.pending.kind==='dispatch_review','No matching pending dispatch review');
@@ -565,7 +579,14 @@ function progressPreflight(){const {binding}=load(),state=read(path.join(run,'da
   const current=!fs.existsSync(path.join(run,'STOP'))&&!(onlyParallel&&parallel?.status==='cleared')&&(!quietReview(state.pending)||fs.statSync(binding.executorLog).size===state.executorOffset&&Date.now()-Math.max(state.lastExecutorActivityAt,subagentActivityAt(binding),processAt,state.lastProgressReviewAt||0,state.lastDecisionAt||0)>=PROGRESS_REVIEW_MS);if(current)state.progressReviewPreflight=state.pending.id;else{(state.resolved||={})[state.pending.id]={event:state.pending,obsolete:true};state.seen.push(state.pending.id);state.pending=null;state.progressReviewPreflight=null;state.phase='watching';}save(path.join(run,'daemon-state.json'),state);return {eventId:inputArgument,current,...(parallel?{parallelTestReview:parallel}:{})};}
 (async()=>{
   try {
-    const value=command==='attach-acceptance'?contractState.attachAcceptance(run,load().binding,read(inputArgument))
+    const value=command === 'lane-seat' ? (load(),require('./lane-schedule.cjs').command(run,read(inputArgument)))
+    : command === 'verification-plan' || command === 'human-qa' ? (()=>{
+      const {binding,contract}=load();
+      return require('./acceptance-protocol.cjs')[command==='human-qa'?'prepare':'inventory'](run,binding,contract,read(inputArgument));
+    })()
+    : command === 'segment-action' ? (load(),require('./segment-actions.cjs').record(run,read(inputArgument)))
+    : command === 'cross-lane' ? (load(),require('./lane-coordination.cjs').update(run,read(inputArgument)))
+    : command==='attach-acceptance'?contractState.attachAcceptance(run,load().binding,read(inputArgument))
       :command==='amend'?pending.amend(run,load().binding,read(inputArgument))
       :command==='effective-contract'?contractState.effective(run,load().binding)
       :command==='init'?init():command==='status'?(inputArgument==='--wait-active'?waitActive(Number(process.argv[5])||10):status())

@@ -6,7 +6,7 @@ const acceptance=require('./acceptance-audit.cjs');
 const machine=require('./machine.cjs');
 const activityCorrelation=require('./activity-correlation.cjs');
 
-const kinds=['ready_capacity','segment_ready','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn',
+const kinds=['ready_capacity','segment_ready','lane_delivery_due','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn',
   'self_work','agent_untracked','agent_finished_inflight','wp_mismatch','wp_source_unknown','planning_review','dependency_ready_review',
   'submission_due','deploy_due','smoke_ungated','deploy_unchecked','live_test_unscheduled','knowledge_recovery'];
 // Document time budget (Jay 2026-10-15: document work takes at most 1.5x the development time).
@@ -115,6 +115,10 @@ function derive(snapshot,binding,run){
   if(['working','waiting','integrating'].includes(snapshot.activity)&&free>0&&eligible.length)issues.push(issue('ready_capacity',eligible,{freeCapacity:free,exclusiveConflictGroups}));
   // Segments ready for a conversation of their own and a free seat (Jay 2026-12-03), told on main only.
   if(run&&!binding?.lane){const ready=require('./lanes.cjs').readySegments(run);if(ready.free>0&&ready.segments.length)issues.push(issue('segment_ready',ready.segments,{freeConversations:ready.free}));}
+  if(run&&!binding?.lane&&!require('./lane-schedule.cjs').holds(run)){
+    const schedule=require('./lane-schedule.cjs'),grants=require('./lanes.cjs').all(run).filter(l=>l.seat?.state==='reserved').map(l=>({...l,...l.seat}));
+    for(const message of schedule.messages(run,grants))issues.push(issue('lane_delivery_due',[message.key],{target:message.executorDesktopId,run:message.run,prompt:message.prompt}));
+  }
   const returned=p.returned.filter(item=>!item.integrated).map(item=>item.id).sort();
   if(['working','waiting'].includes(snapshot.activity)&&returned.length)issues.push(issue('returned_unintegrated',returned,{}));
   if(binding?.contractSha256){const review=planReview(snapshot,binding,run);

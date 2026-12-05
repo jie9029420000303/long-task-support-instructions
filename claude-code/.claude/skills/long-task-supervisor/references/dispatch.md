@@ -62,7 +62,7 @@ node "<skill>/scripts/dispatch.cjs" write "<RUN>" "<完整快照輸入 JSON 絕�
 
 `ready_capacity` 的 affected 清單表示待檢查機會，不代表可全數同批派出；若待派包彼此共用排他資源，detail 的 `exclusiveConflictGroups` 會列出群組，仍須過既有並行派工閘。
 
-`segment_ready` 只出現在整合線所在的 run：這些區段的依賴都通過、又有空位，可以各開一個新的執行對話，做法見 runtime「多條執行主線」。
+`segment_ready` 只出現在整合線所在的 run：這些區段有可先做的授權動作與空位，可以各開一個新的執行對話，做法見 runtime「多條執行主線」。
 
 派工檢查另標出下面幾種（使用者 2026-12-03 選 3A、7A′）：
 

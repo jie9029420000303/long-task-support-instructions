@@ -11,7 +11,7 @@ const os=require('node:os');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {spawnSync}=require('node:child_process');
-const {researchTranscript,countercheckFixture}=require('./fixtures/research-transcript.cjs');
+const {researchTranscript,domainConsultation}=require('./fixtures/research-transcript.cjs');
 const ROOT=path.resolve(__dirname,'..');
 const CODEX=path.join(ROOT,'codex/.agents/skills/long-task-supervisor/scripts');
 const CLAUDE=path.join(ROOT,'claude-code/.claude/skills/long-task-supervisor/scripts');
@@ -75,9 +75,9 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   });
   test(platform+': registered research keeps the searches, when each source was seen and the chosen candidate',t=>{
     const f=fixture(t,platform,scripts);
-    const counter=countercheckFixture(t,f.root);
+    const counter=domainConsultation(t,f.root);
     const start=Date.now()+1000;
-    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...(platform==='codex'?[{terra:'ocr tiles slow batch'},...searched.slice(1)]:searched),{text:counter.countercheck.record}],startAt:start});
+    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...(platform==='codex'?[{terra:'ocr tiles slow batch'},...searched.slice(1)]:searched),{text:counter.qaRecords.join(" ")}],startAt:start});
     assert.match(f.register({...f.base,researchAgent}).stderr,/countercheck/);
     const r=f.register({...f.base,...counter,researchAgent});
     assert.equal(r.status,0,r.stderr);
@@ -93,16 +93,24 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   // registered, and the criterion waits for the supervisor.
   test(platform+': research without confidence registers only after two more rounds and then waits for the supervisor',t=>{
     const f=fixture(t,platform,scripts);
-    const counter=countercheckFixture(t,f.root);
-    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...searched,{text:counter.countercheck.record}]});
+    const counter=domainConsultation(t,f.root);
+    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...searched,{text:counter.qaRecords.join(" ")}]});
     const {candidates,selected,selectionReason,workPackage,...rest}=f.base;
     const reason='issue 42 and the docs only cover ocr 4, we run 3.1';
     let r=f.register({...rest,...counter,researchAgent,confidence:'none',innerRounds:1,noConfidenceReason:reason});
     assert.equal(r.status,1);assert.match(r.stderr,/最多再問 2 輪/);
     r=f.register({...rest,...counter,researchAgent,confidence:'none',innerRounds:2,noConfidenceReason:reason});
+    assert.equal(r.status,1,'a claimed count is not two recorded rounds');
+    for(let round=0;round<=2;round++){
+      const consult=domainConsultation(t,f.root),agent=researchTranscript({t,root:f.root,scripts,agent:'round'+round,steps:[...searched,{text:consult.qaRecords.join(' ')}]});
+      r=f.register({...rest,...consult,researchAgent:agent,confidence:'none',innerRounds:round,noConfidenceReason:reason,
+        ...(round<2?{followup:{question:'does upstream support the local environment?',previousFinding:'version gap persists',nextEvidence:'upstream comparison '+round}}:{})});
+      assert.equal(r.status,0,r.stderr);
+    }
     assert.equal(r.status,0,r.stderr);
     assert.match(JSON.parse(r.stdout).next,/等監督/);
     const row=f.history().find(item=>item.kind==='reset');
+    assert.equal(f.history().filter(item=>item.kind==='research-round').length,2);
     assert.match(row.solution,/^沒有信心/);assert.deepEqual([row.confidence,row.innerRounds,row.candidates],['none',2,[]]);
   });
   test(platform+': researchAgent has to be a subagent of this execution mainline',t=>{

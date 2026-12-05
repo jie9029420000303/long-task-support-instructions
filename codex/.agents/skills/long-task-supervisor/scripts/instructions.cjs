@@ -29,11 +29,9 @@ const jsonl=file=>{try{return fs.readFileSync(file,'utf8').split('\n').filter(Bo
 // Whether every action happened after sentAt, read from the snapshot and the task's own records.
 function met(run,instruction,snapshot){
   const lanes=require('./lanes.cjs'),since=instruction.sentAt,entries=Object.entries(snapshot?.packages||{}).flatMap(([list,items])=>(items||[]).map(item=>({list,item})));
-  const owner=new Map((require('./segments.cjs').read(run)||[]).flatMap(segment=>segment.criteria.map(id=>[id,segment.id])));
-  const handoffs=jsonl(lanes.taskFile(run,'lane-handoffs.jsonl')).filter(row=>Date.parse(row.at)>=since);
+  const received=require('./lane-delivery.cjs').receiptLookup(run);
   return instruction.done.every(action=>{
-    if(action.submitted)return action.submitted.every(id=>entries.some(({item})=>(item.acceptanceIds||[]).includes(id)&&Date.parse(item.submittedAt)>=since)||
-      handoffs.some(row=>row.segment===owner.get(id)));
+    if(action.submitted)return action.submitted.every(id=>received(id,since));
     if(action.package)return entries.some(({list,item})=>item.id===action.package&&list===action.list);
     if(action.file){try{return fs.statSync(action.file).mtimeMs>=since;}catch{return false;}}
     return jsonl(lanes.taskFile(run,'smoke-runs.jsonl')).some(row=>row.segment===action.smoke&&Date.parse(row.at)>=since);

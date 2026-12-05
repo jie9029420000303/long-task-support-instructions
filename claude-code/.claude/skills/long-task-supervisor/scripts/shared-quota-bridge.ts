@@ -1,0 +1,70 @@
+// Run the shared-account portion of a watcher tick under one host-wide lock.
+// The explicit per-account quota readers do not need to resume the routing slot.
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { createRequire } from 'node:module';
+
+const [packageRoot, file, interval, run, parentPid] = process.argv.slice(2);
+const require = createRequire(import.meta.url);
+const quota = require('./shared-account-quota.cjs');
+const { createOAuthFileLock, credentialGeneration, getAccountSet } =
+  await import(packageRoot + '/src/oauth/store.ts');
+const { probeAnthropicUsageQuota } = await import(packageRoot + '/src/providers/claude-cli-usage.ts');
+const eligible = () => {
+  if (process.ppid !== Number(parentPid)) return false;
+  return quota.activeRun(run);
+};
+
+type Slot = {provider:string; id:string};
+const {loadConfig} = await import(packageRoot + '/src/config.ts');
+function pauseRevision(account:Slot):string|undefined {
+  if(account.provider==='anthropic')return getAccountSet('anthropic')?.accounts.find((row:any)=>row.id===account.id)?.pauseRevision;
+  return loadConfig().codexAccountPauseState?.[account.id]?.revision;
+}
+async function probe(account:Slot) {
+  if (account.provider === 'anthropic') {
+    const find = () => getAccountSet('anthropic')?.accounts.find((row: any) => row.id === account.id);
+    const before = find();
+    if (!eligible() || !before?.paused || before.needsReauth || before.pauseDetails ||
+        before.credential.expires <= Date.now() + 60_000) return null;
+    const generation = credentialGeneration(before.credential);
+    const result = await probeAnthropicUsageQuota(before.credential.access);
+    const after = find();
+    if (!after?.paused || after.needsReauth || after.pauseDetails ||
+        after.pauseRevision !== before.pauseRevision || credentialGeneration(after.credential) !== generation) return null;
+    return result.quota;
+  }
+  if (account.provider === 'openai' && account.id !== '__main__' && eligible()) {
+    const { isCodexAccountPaused } = await import(packageRoot + '/src/codex/account-pause.ts');
+    const { fetchPoolAccountQuota } = await import(packageRoot + '/src/codex/auth-api/pool-quota-probe.ts');
+    const before = loadConfig();
+    const token = before.codexAccountPauseState?.[account.id];
+    if (!isCodexAccountPaused(before, account.id) || token?.details) return null;
+    const {isCodexAccountGenerationLive} = await import(packageRoot + '/src/codex/account-store.ts');
+    const result = await fetchPoolAccountQuota(account.id, true, undefined, undefined, false, undefined, undefined, true);
+    const after = loadConfig();
+    if (!isCodexAccountPaused(after, account.id) ||
+        after.codexAccountPauseState?.[account.id]?.revision !== token?.revision || result.needsReauth ||
+        result.freshCredentialGeneration === undefined || !isCodexAccountGenerationLive(account.id, result.freshCredentialGeneration)) return null;
+    return result.freshQuota ?? null;
+  }
+  return null;
+}
+
+mkdirSync(dirname(file), {recursive:true, mode:0o700});
+const requestedAt=Date.now();
+const guard=await createOAuthFileLock({path:file+'.lock', staleAfterMs:310_000, waitTimeoutMs:1000}).acquire()
+  .catch((error:Error)=>{
+    if(!error.message.startsWith('Timed out after '))throw error;
+    return null; // Another watcher owns this reading. A permission or storage error must still surface.
+  });
+try {
+  if (!guard || !eligible()) {
+    console.log(JSON.stringify({skipped:true}));
+  } else {
+    const result = await quota.sharedCycle(file, Number(interval), probe, eligible, pauseRevision, requestedAt);
+    console.log(JSON.stringify(result));
+  }
+} finally {
+  guard?.release();
+}

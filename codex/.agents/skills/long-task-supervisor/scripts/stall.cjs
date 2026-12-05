@@ -24,18 +24,42 @@ function vedaThread(run){
   try{return JSON.parse(fs.readFileSync(notify.configFile(),'utf8')).stallNotifyThread||null;}catch{return null;}
 }
 // The stall as it stands, or null when anything can still move.
+function readRecord(dir,name){try{return JSON.parse(fs.readFileSync(path.join(dir,name),'utf8'));}catch{return null;}}
 function check(run,binding,state,{now=Date.now(),paused=false}={}){
-  if(paused||state.pending||state.inflight||['accepted','stopped'].includes(state.phase)||executorBusy(state))return null;
-  const since=quietSince(state);
-  if(!since||now-since<STALL_MS())return null;
+  const lanes=require('./lanes.cjs'),sched=require('./lane-schedule.cjs');
+  if(paused||binding.lane||sched.holds(run))return null;
   let open;try{open=questions.load(run).items.filter(item=>item.status==='open');}catch{return null;}
   if(!open.length)return null;
-  let snapshot=null;try{snapshot=JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8'));}catch{}
-  const packages=snapshot?.packages||{};
-  if(packages.ready?.length)return null;
-  const stuck=[...(packages.blocked||[]).map(item=>item.id+(item.blockedReason?'：'+clip(item.blockedReason,120):'')),
-    ...(packages.inFlight||[]).map(item=>item.id+'（在途，10 分鐘沒有活動）')];
-  if(!stuck.length)stuck.push(...(snapshot?.acceptance?.items||[]).filter(item=>!['PASS','EXCLUDED'].includes(item.status)).map(item=>'驗收條文 '+item.id));
+  const all=lanes.all(run);
+  if(all.length>1){
+    const ready=lanes.readySegments(run);
+    if((ready.free>0&&ready.segments.length)||require('./lane-coordination.cjs').open(run).length)return null;
+  }
+  let since=0;const stuck=[];
+  for(const lane of all){
+    if(lane.id!=='main'&&fs.existsSync(path.join(lane.run,'STOP'))&&!lane.seat?.requests?.length)continue;
+    const local=lane.id==='main'?state:readRecord(lane.run,'daemon-state.json');
+    const bind=lane.id==='main'?binding:readRecord(lane.run,'binding.json');
+    if(!local||!bind||local.pending||local.inflight||local.eventQueue?.length||['accepted','stopped','error'].includes(local.phase)||executorBusy(local)||lane.seat?.state==='reserved'||lane.seat?.requests?.length)return null;
+    const stamp=quietSince(local);
+    if(!stamp||now-stamp<STALL_MS())return null;
+    since=Math.max(since,stamp);
+    const snapshot=readRecord(lane.run,bind.dispatchAudit?.snapshot||'dispatch.json');
+    if(!snapshot)return null;
+    const packages=snapshot.packages||{};
+    if(packages.ready?.length||packages.inFlight?.length||packages.returned?.some(i=>!i.integrated))return null;
+    const handoff=require('./lane-delivery.cjs').pending(lane.run);
+    if(handoff.actionable.length||handoff.waiting.length)return null;
+    const blocked=packages.blocked||[];
+    if(!blocked.length&&local.checkedWait?.kind!=='user_approval')return null;
+    if(sched.activeWorker(bind))return null;
+    for(const item of blocked){
+      const reason=item.waitFor||item.blockedReason||'';
+      const linked=open.some(q=>q.key===item.pendingKey||item.pendingKeys?.includes(q.key));
+      if(!linked&&local.checkedWait?.kind!=='user_approval'&&(!/(Jay|使用者|人工核准|真人)/i.test(reason)||item.kind==='external'))return null;
+      stuck.push((lane.id==='main'?'':lane.id+'／')+item.id+(reason?'：'+clip(reason,120):''));
+    }
+  }
   return {since,open,stuck};
 }
 // Whether this stall still has to be told: a new stall, a question not yet told, or a failed notice due again.

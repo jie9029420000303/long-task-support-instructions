@@ -135,6 +135,7 @@ function packagesFrom(stateDir,overrides){
     const record={id:packageId(text,file),...extra,evidence:[file,...(extra.evidence||[])]};
     // [區段] names the segment the package works for (Jay 2026-11-25); the status JSON wins when it names one too.
     const segment=tagLine(text,'區段');if(segment&&record.segment===undefined)record.segment=segment;
+    if(tagLine(text,'區段動作'))record.segmentAction=tagLine(text,'區段動作');
     // [缺陷] names the smoke-test defects a fix package fixes (segment-tests.cjs deployCheck, v1.29.0).
     const defects=listOf(tagLine(text,'缺陷'));if(defects.length)record.defects=defects;
     const editable=editableOf(text);if(editable.length)record.editable=editable;
@@ -241,6 +242,7 @@ function save(run,binding,value){
   if(workerStart){workerStart.fill(value,previous,binding,run);parse(value,binding);}
   validateGlmAdoptions(value,previous,binding);
   review?.validateSnapshot(value,previous,run,binding);
+  require('./segment-actions.cjs').dispatchCheck(run,value,previous);
   formal.dispatchCheck(run,value,previous);
   rework.dispatchCheck(run,value,previous);
   require('./efficiency.cjs').dispatchCheck(run,value,previous);
@@ -289,6 +291,7 @@ try{
     if(starting){staggeredMs=machine.staggerWait(run);if(staggeredMs>0)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,staggeredMs);}
     acquire(run);
     const overrides=[],updates=[],counted=[],submittedSegments=[];
+    const reviewScope=require('./submission-review.cjs');
     const priorSnapshot=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
     const previous=fs.existsSync(priorSnapshot)?JSON.parse(fs.readFileSync(priorSnapshot,'utf8')):null;
     if(command==='resume-observed'){
@@ -313,6 +316,11 @@ try{
     // 送審 (Jay 2026-11-23「2A」): candidate.cjs registers the submitted version on its packages in the same step.
     const submission=command==='submit'?(()=>{const manifest=positional[3];
       return {revision:'sha256:'+require('./guard.cjs').hash(manifest),manifest};})():null;
+    const priorEvent=submission&&reviewScope.replay(run,submission,positional.slice(4));
+    if(priorEvent){
+      console.log(JSON.stringify({written:false,replayed:true,event:'LONG_TASK_EVENT '+JSON.stringify(priorEvent)}));
+      return;
+    }
     if(command==='mark'||command==='collect'||command==='submit'){
       const dir=path.join(stateDir,'wp');
       const pairs=command==='collect'?positional.slice(3):command==='submit'?positional.slice(4).flatMap(id=>[id,null]):[positional[3],positional[4]];
@@ -327,7 +335,10 @@ try{
         const tracked=Object.values(previous?.packages||{}).flat().find(item=>item.id===id);
         if(submission){
           if(['completed','archived'].includes(before.list))throw Error('送審：'+id+' 已是 '+before.list+'，不能登記送審版本；改登記仍在進行的工作包，或先開新的工作包');
-          result.state={...before,submission,submittedAt:new Date().toISOString()};submittedSegments.push(before.segment||tagLine(text,'區段'));
+          const requested=JSON.parse(fs.readFileSync(submission.manifest,'utf8')).review;
+          const criteria=requested?.packageCriteria?.[id]||before.acceptanceIds||listOf(tagLine(text,'驗收條目'));
+          result.state={...before,submission:{...submission,criteria},submittedAt:before.submission?.revision===submission.revision?before.submittedAt:new Date().toISOString()};
+          submittedSegments.push(before.segment||tagLine(text,'區段'));
         }
         if(result.state.appliedRulings && JSON.stringify(result.state.appliedRulings)!==JSON.stringify(before.appliedRulings))throw Error('Use collect with the delivered ruling');
         if(before.appliedRulings)result.state.appliedRulings=before.appliedRulings;
@@ -343,14 +354,21 @@ try{
         if(result.state.list==='archived' && (before.submission || before.answers?.some(row=>row.gap)))throw Error('Resolve open evidence or submission before archiving '+id);
         if(result.state.answers?.some(row=>row?.gap) && result.updates.some(u=>u.status==='PASS' && (before.acceptanceIds||listOf(tagLine(text,'驗收條目'))).includes(u.id)))throw Error('An unresolved answer cannot pass acceptance');
         if(result.ruling){
-          if(!review)throw Error('A Codex ruling requires a bound Codex run');
-          review.apply(run,binding,id,before,result);
+          require('./package-review.cjs').apply(run,binding,id,before,result);
         }
         // Every collect records when (submission_due waits 30 minutes from the last one, v1.29.0); a replayed delivery is no
         // new collection. An adopted fix package records the commit it delivered, which deploy-check looks for inside the
         // deployed commit.
         if(command==='collect'&&!result.replayed){
           result.state.collectedAt=new Date().toISOString();
+          // Preserve the actual assignee and candidate named at dispatch across intake, so a code author cannot later
+          // appear to be its independent reviewer. The returned report must also be named among the package evidence.
+          if(before.handle&&(before.deliveryRole||result.commit))result.state.handle=before.handle;
+          if(before.deliveryRole){
+            if(!['test','review'].includes(before.deliveryRole)||!before.commit)throw Error('派測與獨立審碼的工作包須先登記 deliveryRole 及 commit');
+            if(result.commit&&before.commit!==result.commit)throw Error('派工候選與收回候選不符');
+            result.state.deliveryRole=before.deliveryRole;result.state.commit=before.commit;
+          }
           const defects=listOf(tagLine(text,'缺陷')),commit=typeof result.commit==='string'&&result.commit.trim();
           if(defects.length&&['returned','completed'].includes(result.state.list)&&!['fail','external'].includes(result.verdict?.kind)&&!commit)
             throw Error('收件 '+id+'：修正包（[缺陷] '+defects.join('、')+'）採用時，結果檔要寫 "commit":"交件的提交"');
@@ -381,7 +399,9 @@ try{
       if(table){const named=[...new Set(submittedSegments)];
         if(named.length!==1||!named[0])throw Error('送審：有區段表時一次只送一個區段，每個工作包都要有同一個 [區段] 行（這次是 '+JSON.stringify(named)+'）');
         const segment=table.find(item=>item.id===named[0]);if(!segment)throw Error('送審：區段 '+named[0]+' 不在 segments.json');
-        segmentOf={segment:segment.id,criteria:segment.criteria};}}
+        const criteria=[...new Set(overrides.flatMap(row=>row.state.submission.criteria))];
+        if(criteria.some(id=>!segment.criteria.includes(id)))throw Error('工作包的送審條文不屬於這次區段');
+        segmentOf={segment:segment.id,criteria};}}
     // Validate the whole snapshot before touching any package file, so a rejected change leaves everything as it was.
     const draft=build(run,binding,stateDir,options,overrides,packageDir);applyAcceptance(draft,updates);reviewed(run,draft,binding,flag('reviewed'));
     const notes=review && command==='collect'?require('./review-followup.cjs').collectionNotes(run).filter(n=>!draft.readCollectionNotes?.includes(n.eventId)):[];
@@ -390,10 +410,20 @@ try{
     const value=checked(run,binding,draft);
     validateGlmAdoptions(value,previous,binding);
     review?.validateSnapshot(value,previous,run,binding);
-    formal.dispatchCheck(run,value,previous);
+    require('./segment-actions.cjs').dispatchCheck(run,value,previous);
+  formal.dispatchCheck(run,value,previous);
+    rework.dispatchCheck(run,value,previous);
+    require('./efficiency.cjs').dispatchCheck(run,value,previous);
+    let sectionBatches;
     if(submission){
       const manifest=JSON.parse(fs.readFileSync(submission.manifest,'utf8'));
-      acceptance.checkSubmission(run,binding,value,manifest.source);
+      const ids=positional.slice(4), criteria=segmentOf?.criteria||[...new Set(overrides.flatMap(row=>row.state.submission.criteria))];
+      if(manifest.review){
+        const scoped=reviewScope.scopeOf(value.packages,ids,manifest.review);
+        reviewScope.checkManifest(run,binding,manifest,scoped);
+      }
+      sectionBatches=require('./lane-delivery.cjs').assertSubmission(run,manifest,criteria,value.packages);
+      acceptance.checkSubmission(run,binding,value,manifest.source,manifest.review?{criteria,intent:manifest.review.intent}:null);
     }
     for(const override of overrides){
       if(override.state.list!=='inFlight'||override.state.baseline)continue;
@@ -406,6 +436,10 @@ try{
     for(const item of overrides){const temporary=item.file+'.tmp-'+process.pid;fs.writeFileSync(temporary,item.text,{flag:'wx'});fs.renameSync(temporary,item.file);}
     const counts=Object.fromEntries(LISTS.map(name=>[name,value.packages[name].length]));
     const written=save(run,binding,value);if(starting)machine.recordStart(run);
+    if(submission){
+      const manifest=JSON.parse(fs.readFileSync(submission.manifest,'utf8'));
+      if(manifest.review)reviewScope.record(run,submission,manifest.review,sectionBatches);
+    }
     if(counted.length)fs.appendFileSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl'),counted.map(row=>JSON.stringify(row)).join('\n')+'\n');
     const rework_=counted.length?rework.status(run).filter(row=>counted.some(c=>c.criterionId===row.criterionId)):[];
     console.log(JSON.stringify({written:true,path:written,planningRevision:value.planningRevision,activity:value.activity,packages:counts,reconciliation:planReview(value,binding,run),

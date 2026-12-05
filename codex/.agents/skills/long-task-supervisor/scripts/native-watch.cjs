@@ -494,7 +494,7 @@ function extractEvent(turn, message) {
     ...(item.kind==='submission'&&typeof item.segment==='string'?{segment:item.segment,criteria:Array.isArray(item.criteria)?item.criteria:[]}:{}),
     // A question says whether it asks for a technical choice and carries the experts' records (rework.cjs questionGate).
     ...(item.kind==='question'?{declaredQuestion:true,technical:item.technical,qaRecords:item.qaRecords}:{}),
-    ...(item.kind==='lane_ready'?{segment:item.segment.trim(),branch:item.branch.trim(),commit:item.commit.trim()}:{}),
+    ...(item.kind==='lane_ready'?{segment:item.segment.trim(),branch:item.branch.trim(),commit:item.commit.trim(),...(item.deliveryId?{deliveryId:item.deliveryId}:{}),...(item.resultId?{resultId:item.resultId}:{})}:{}),
     waitMinutes:Number.isFinite(item.waitMinutes)?item.waitMinutes:null,
     ...(Array.isArray(item.waitFor)?{waitFor:item.waitFor}:{}),text,at:now()};
 }
@@ -708,7 +708,7 @@ async function pendingDecision() {
   let decision;
   let submitted;
   try { submitted = require('./decision-commit.cjs').load(run,binding,contract,event);
-    decision = validateDecision(binding,contract,event,submitted.decision,state.eventQueue);
+    decision = validateDecision(binding,contract,event,submitted.decision,state.eventQueue,run);
     for(const row of decision.packageRulings||[])if(row.failed?.length)
       require('./acceptance-audit.cjs').validateFailureBasis(contract,row.failed,row.failureBasis,row.id); }
   catch (error) { await refuseDecision(event,file,error); return; }
@@ -780,7 +780,7 @@ async function pendingDecision() {
     }
     state.lastProgressReviewAt=Date.now();ruled(event);
     if(event.kind==='progress_review')state.failedCommands={};
-    (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256};
+    (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256,resolvedAt:now()};
     if(event.kind==='progress_review')require('./parallel-test.cjs').clear(state,event);
     state.seen.push(event.id); state.pending = null;
     state.phase = 'watching'; checkpoint(); return;
@@ -793,16 +793,16 @@ async function pendingDecision() {
     state.eventQueue = [];
     // The task is accepted: every other lane stops with it.
     for (const lane of require('./lanes.cjs').all(run)) if (lane.run !== run) fs.writeFileSync(path.join(lane.run,'STOP'), now() + '\n');
-    (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256};
+    (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256,resolvedAt:now()};
     state.seen.push(event.id); state.pending = null;
     state.phase = 'accepted'; state.acceptedAt = now(); checkpoint(); return;
   }
   await sendAndRead(binding.executorId,decision.reply,'answer-' + event.id);
   // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
   for (const lane of require('./lanes.cjs').reworkTargets(run,binding,decision)){
-    require('./lanes.cjs').reopen(lane.run);
-    await sendAndRead(lane.executorId,'LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）的區段。'+
-      '照判定修正，證據齊了再送 lane_ready。判定全文：\n'+decision.reply,'lane-rework-'+lane.id+'-'+event.id);
+    const message='LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）。請依判定處理。\n'+decision.reply;
+    if(!require('./lane-schedule.cjs').rework(lane.run,event.id,message))
+      await sendAndRead(lane.executorId,message,'lane-rework-'+lane.id+'-'+event.id);
   }
   ruled(event);
   // Every instruction is tracked against a deadline; the clock wakes the supervisor if nothing acts on it.
@@ -811,7 +811,7 @@ async function pendingDecision() {
     sentAt:Date.now(),deadlineMs:(given?.deadlineMinutes || 30)*60000,misses:0,...(given?.done?{done:given.done}:{})};
   state.coveredOverdue=require('./review-followup.cjs').coverage(clock.snapshotOf(run,binding),event,given?.coveredOverdue,state.instruction.sentAt+state.instruction.deadlineMs);
   if(event.kind==='progress_review'){state.lastProgressReviewAt=Date.now();state.failedCommands={};}
-  (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256};
+  (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256,resolvedAt:now()};
   if(event.kind==='progress_review')require('./parallel-test.cjs').clear(state,event);
   state.seen.push(event.id); state.pending = null;
   state.phase = 'watching'; checkpoint();
@@ -1123,7 +1123,7 @@ async function handleRateLimits({fresh=false}={}) {
   // A new reading is published even when the decision stays, so model-fallback.json shows the current share and
   // thresholds (after v1.21.1 it kept the old thresholds' text until a step changed).
   const readBefore=state.claudeQuota?.at;
-  if(await quota.refresh(state,Date.now(),run)||state.claudeQuota?.at!==readBefore)dirty=true;
+  if(await quota.refresh(state,Date.now(),run,{manageShared:!isPaused()})||state.claudeQuota?.at!==readBefore)dirty=true;
   if(fallback.applyOpenRouterCredit(state,state.claudeQuota?.openrouter))dirty=true;
   // The supervisor hears once when OpenCodex's plaintextV2AgentMessages is read off, and once when it is back on
   // (Jay 2026-11-28「背景程式加檢查 plaintext 設定還開著」). A shared supervisor hears it from its owner watcher only.
@@ -1307,7 +1307,7 @@ async function handleRateLimits({fresh=false}={}) {
     // The quota is read again right before the switch, and the switch is decided again on that reading, so a reset
     // nobody announced counts (Jay 2026-11-27 decision 45:「掃模型的排程只是多做一個即時確認剩餘額度」).
     if(!fresh && Date.now()-(state.claudeQuota?.at||0)>=QUOTA_FRESH_MS){
-      await quota.refresh(state,Date.now(),run,{force:true});
+      await quota.refresh(state,Date.now(),run,{force:true,manageShared:!isPaused()});
       fallback.publish(run,state,Date.now(),binding.fourthExecutorModel);checkpoint();
       return handleRateLimits({fresh:true});
     }
@@ -1401,6 +1401,12 @@ async function watch() {
   state.phase = state.pending ? 'awaiting_decision' : 'watching';
   checkpoint();
   while (!fs.existsSync(path.join(run,'STOP'))) {
+    const laneSchedule=require('./lane-schedule.cjs');
+    if(!binding.lane&&!isPaused()&&!state.inflight&&!state.pending){
+      const grants=laneSchedule.reconcile(run);
+      for(const delivery of laneSchedule.messages(run,grants))await sendAndRead(delivery.executorId,delivery.prompt,delivery.key);
+    }
+    if(binding.lane&&laneSchedule.pausedLane(run)){await sleep(2000);continue;}
     // A segment's conversation ends when the segment has passed (lanes.finish); the conversation itself stays.
     if (binding.lane && require('./lanes.cjs').finish(run)) continue;
     state.deployCommands = segmentTests.deployCommands(run);

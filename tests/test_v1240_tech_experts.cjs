@@ -104,7 +104,23 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     const second=f.record('2026-11-30_AI應用技術_讀單分批_2.md',f.answer(URL_A,URL_B));
     const next=countercheckFixture(t,f.root,path.dirname(f.qa));
     const again=researchTranscript({t,root:f.root,scripts,agent:'research_c1_again',steps:[{text:'再問，問答紀錄：'+second+' '+next.countercheck.record}],startAt:Date.now()+3000});
-    r=f.register({...f.base,...next,researchAgent:again,qaRecords:[second,...next.qaRecords],directCauses:[],innerRounds:1,experimentFailure:'evidence/C1-experiment.log：分批後記憶體超過 8 GB'});
+    const actual='分批後記憶體超過 8 GB';
+    const retry={...f.base,...next,researchAgent:again,qaRecords:[second,...next.qaRecords],directCauses:[],innerRounds:1,experimentFailure:actual};
+    r=f.register(retry);
+    assert.equal(r.status,1,'a model diagnosis alone cannot turn a successful study into a new round');
+    assert.match(r.stderr,/rework\.cjs experiment.*原件/);
+    const study=f.history().find(row=>row.kind==='reset'),handle='/root/batch-trial',commit='a'.repeat(40);
+    const dispatch=JSON.parse(fs.readFileSync(f.p('dispatch.json')));
+    const worker=dispatch.packages.ready.shift();
+    dispatch.packages.inFlight.push({...worker,handle,commit,researchStep:'experiment'});save(f.p('dispatch.json'),dispatch);
+    fs.writeFileSync(f.p('observed.log'),actual);
+    save(f.p('receipt.json'),{criterionId:'C1',issueId:study.issueId,workPackage:worker.id,handle,commit,
+      ranAt:new Date().toISOString(),outcome:'fail',expected:'8 GB or less',actual,evidence:f.p('observed.log'),sha256:sha(f.p('observed.log'))});
+    save(f.p('experiment.json'),{receipt:f.p('receipt.json')});
+    const receipt=spawnSync(process.execPath,[path.join(scripts,'rework.cjs'),'experiment',f.root,f.p('experiment.json')],{encoding:'utf8',timeout:15000});
+    assert.equal(receipt.status,0,receipt.stderr);
+    dispatch.packages.inFlight=[];dispatch.packages.ready.push({id:'P9-retry'});save(f.p('dispatch.json'),dispatch);
+    r=f.register({...retry,workPackage:'P9-retry'});
     assert.equal(r.status,0,r.stderr);
     const rows=f.history().filter(item=>item.kind==='reset');
     assert.deepEqual(rows.map(item=>item.failureCount),[2,2]);assert.match(rows[1].experimentFailure,/記憶體/);

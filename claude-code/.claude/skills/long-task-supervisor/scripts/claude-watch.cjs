@@ -114,7 +114,7 @@ function eventOf(text,id){
   return {id:value.id||id,kind:value.kind,revision:value.revision||null,manifest:value.manifest||null,
     ...(value.protocolReason?{protocolReason:value.protocolReason}:{}),
     ...(value.kind==='submission'&&typeof value.segment==='string'?{segment:value.segment,criteria:Array.isArray(value.criteria)?value.criteria:[]}:{}),
-    ...(value.kind==='lane_ready'?{segment:value.segment.trim(),branch:value.branch.trim(),commit:value.commit.trim()}:{}),
+    ...(value.kind==='lane_ready'?{segment:value.segment.trim(),branch:value.branch.trim(),commit:value.commit.trim(),...(value.deliveryId?{deliveryId:value.deliveryId}:{}),...(value.resultId?{resultId:value.resultId}:{})}:{}),
     nextAction:value.nextAction||null,waitMinutes:Number.isFinite(value.waitMinutes)?value.waitMinutes:null,
     ...(Array.isArray(value.waitFor)?{waitFor:value.waitFor}:{}),
     ...(uuidExecutionWatch(value.executionWatch)?{executionWatch:value.executionWatch}:{}),
@@ -568,7 +568,11 @@ async function watch(){
     wake(event);
     return true;
   }
+  let sharedQuotaCheckAt=0;
   while(!stopped()){
+    const laneSchedule=require('./lane-schedule.cjs');
+    if(!binding.lane)laneSchedule.reconcile(run);
+    if(binding.lane&&laneSchedule.pausedLane(run)){await waitChange();continue;}
     // A segment's conversation ends when the segment has passed (lanes.finish); the conversation itself stays.
     if(binding.lane&&require('./lanes.cjs').finish(run))continue;
     state.deployCommands=segmentTests.deployCommands(run);
@@ -627,6 +631,19 @@ async function watch(){
     // for nothing (2026-10-07: the first event of the GDB run); the snapshot is due once the executor knows the run.
     // Jay's pause stops every model wake; a real executor event still reaches the supervisor.
     const isPaused=paused();
+    if(!isPaused&&Date.now()>=sharedQuotaCheckAt&&!state.pending&&!finalized){
+      const quota=require('./shared-account-quota.cjs');
+      sharedQuotaCheckAt=Date.now()+quota.READ_EVERY_MS;
+      try {
+        const cycle=await quota.runSharedCycle(run,quota.READ_EVERY_MS);
+        if(!cycle.skipped)state.sharedQuota={at:Date.now(),actions:cycle.actions};
+        if(cycle.retry)sharedQuotaCheckAt=Date.now()+quota.RETRY_MS;
+      } catch(error){
+        state.sharedQuota={at:Date.now(),error:error.message};
+        sharedQuotaCheckAt=Date.now()+quota.RETRY_MS;
+      }
+      checkpoint();
+    }
     // Unpausing restarts the work clock; a platform error or rate limit still open keeps its own clock from now on.
     if(state.pausedSeen&&!isPaused){const at=Date.now();settlePlatformErrors();for(const item of [state.rateLimit,state.platformError])if(item)item.rearmedAt=at;
       state.lastRealEventAt=at;state.lastExecutorWorkAt=at;state.lastProgressReviewAt=at;state.unplanned={};}

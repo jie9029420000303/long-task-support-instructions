@@ -1,0 +1,374 @@
+{
+  "julie": {
+    "partial": {
+      "eventId": "01a23c90-4a32-71f1-99df-84b2ceb96927",
+      "snapshotSha256": "f5f9b7a335ef587dfec8dd4549736ba2e606bb84e281eceea49f5bc7cbd82f12",
+      "commit": "80ec10f",
+      "packageRulings": [
+        {
+          "id": "WP-SEG4BS410PARTSUB",
+          "accepted": [
+            "S4-10"
+          ],
+          "failed": [],
+          "remaining": []
+        },
+        {
+          "id": "WP-SEG4BS45PARTSUB",
+          "accepted": [],
+          "failed": [],
+          "remaining": [
+            "S4-5"
+          ]
+        },
+        {
+          "id": "WP-SEG4BS42PARTSUB",
+          "accepted": [],
+          "failed": [],
+          "remaining": [
+            "S4-2"
+          ]
+        }
+      ]
+    },
+    "failure": {
+      "eventId": "01a24126-6053-7262-8d6f-7f9e6b1eaad3",
+      "snapshotSha256": "318e73607238b25ecfcc204759faa993908e66c6fe5b8cd730caaf44e198a933",
+      "commit": "e7e7e1b",
+      "criterion": "S4-5",
+      "package": "WP-SEG4BS45RETESTV2SUB",
+      "found": 25,
+      "accepted": 5,
+      "thresholdPercent": 90,
+      "reportSha256": "95be8004c4fc0998b17eeeddabb990b2f1c67431fbddc2cf31c8ebc508a1ccc5"
+    },
+    "seg3a": [
+      {
+        "commit": "1b46361",
+        "eventId": "01a23433-ea34-7132-a79b-e92b85778bf4",
+        "snapshotSha256": "568a68ded608658e80efa5fead243097529173360d3ffabefad6746a21d72abd",
+        "accepted": [
+          "S3-1"
+        ],
+        "remaining": [
+          "S3-2"
+        ]
+      },
+      {
+        "commit": "5cdac1a",
+        "eventId": "01a234be-23c3-7602-aa9d-309d0d1f6a75",
+        "snapshotSha256": "d024b595b08ad7a6e7869a5b4943e35f99b561858ab6a7801369981a051c10f9",
+        "accepted": [
+          "S3-1"
+        ],
+        "remaining": [
+          "S3-2"
+        ]
+      },
+      {
+        "commit": "9f105c5",
+        "eventId": "01a23507-80a6-7d33-bbae-198d97d5c053",
+        "snapshotSha256": "41406fb4abafda0fc7c8b7477aaabf34fb05cae16cfb51fe159bdb5cb2005a5b",
+        "accepted": [
+          "S3-1",
+          "S3-2"
+        ],
+        "remaining": []
+      }
+    ],
+    "timing": {
+      "planSha256": "86108f4e77116586ff99206086ebb4b5d1ff9a722003a76571586940a5f12cb5",
+      "contractSha256": "943b23e0cadf0a34b920348acc094aef10451089000292765bde9a099b436ae3",
+      "stateSha256": "300f23cdf5128115d1a50464e1ba582ef7b5b901575acb22c0586da24b1b7018",
+      "stages": {
+        "criterion": [
+          "ENV-DEV",
+          "ENV-TEST",
+          "ENV-PROD",
+          "T0-1",
+          "T0-2",
+          "T0-3",
+          "T0-4",
+          "S1-1",
+          "S1-2",
+          "S1-3",
+          "S1-4",
+          "S1-5",
+          "S1-6",
+          "S2-1",
+          "S2-2",
+          "S2-3",
+          "S2-4",
+          "S2-5",
+          "S2-6",
+          "S2-7",
+          "S2-8",
+          "S2-9",
+          "S2-10",
+          "S2-11",
+          "S2-12",
+          "S2-13",
+          "S2-14",
+          "S3-1",
+          "S3-2",
+          "S3-3",
+          "S3-4",
+          "S3-5",
+          "S3-6",
+          "S3-7",
+          "S3-8",
+          "S3-9",
+          "S3-10",
+          "S3-11",
+          "S3-12",
+          "S3-13",
+          "S3-14",
+          "S3-15",
+          "S3-16",
+          "S3-17",
+          "S3-18",
+          "S3-19",
+          "S3-20",
+          "S3-21",
+          "S3-22",
+          "S3-23",
+          "S3-24",
+          "S4-1",
+          "S4-2",
+          "S4-3",
+          "S4-4",
+          "S4-5",
+          "S4-6",
+          "S4-7",
+          "S4-8",
+          "S4-10",
+          "S4-11",
+          "REGRESS"
+        ],
+        "eachSubmission": [],
+        "final": [
+          "S4-0",
+          "S4-9",
+          "TEST",
+          "REL",
+          "SPEC",
+          "MEASURE"
+        ]
+      }
+    }
+  },
+  "webrpa": {
+    "lane": "c",
+    "segment": "S4",
+    "sourceCommit": "c8e2d652dcf591767b0ac88a5df35711c3019f86",
+    "branch": "claude/lm-s4-c-cand",
+    "sharedOnly": {
+      "criterion": "D7",
+      "package": "WP-S4C-WT-E4",
+      "environment": "win-2",
+      "workPackageSha256": "8ea03070f0f626e7628f64b67f78ea6f53e7fbb58de810ec61c67bbb29a7fa72"
+    },
+    "smoke": {
+      "environment": "win-1",
+      "commit": "250509c0c283ad472192bf426ea0bb06f6dd3ec1",
+      "reportSha256": "d2808c335a3ef2d1666db98b43b58ba96984b5ddcd4270ec880a30160cd737f9",
+      "criterion": "N7",
+      "sourceParent": "0eca3d9d65f3fb7d0e379d33299ae4894444efc3",
+      "matchingFields": 5,
+      "rawSha256": "9f06c273464f76a95ad5833f84a8350a1f618491d457530186f31d0d4e3846cd"
+    },
+    "integration": {
+      "commit": "b37c7251d93d3223efe58cf8c2a435a1fedfd6bd",
+      "passed": 0,
+      "failed": 4,
+      "separateBranchPassed": 4,
+      "reportSha256": "bcd534363ced62de31cef7414c6c49c1d0dd7c586c255200de70a8e411732349"
+    },
+    "pairedReview": {
+      "commit": "a8fd8a82b1fd84ab34a4b56238d9bc32b52b6cfc",
+      "test": {
+        "package": "WP-S4C-FINALTEST",
+        "reportSha256": "90fbe9b3110165489cfc5d0950528d183edc7dbf6a3fcc178160126c0ded3a8b",
+        "writeKillExpected": "FAILED",
+        "writeKillActual": "SUCCEEDED"
+      },
+      "review": {
+        "package": "WP-S4C-CODEREVIEW3",
+        "reportSha256": "361bd94ffda029fd8bd842d872fa47011eaa35e2a33443b5dbd2525837a657fb",
+        "functionalBlockers": 0
+      }
+    },
+    "timing": {
+      "planSha256": "562291c67e9ecd989b23e9494490948479f28f6a40f5e1e94471e732c4ab0eef",
+      "contractSha256": "80c4c3bb74e1deebac9e5da92ee2628bc74d94aca14a59918de85db39c5bce3e",
+      "stateSha256": "84f6997f349e2aeb63a1d6d95c0822cd0982cfbd3bc70650dba643ed9309a287",
+      "stages": {
+        "criterion": [
+          "B1",
+          "B2",
+          "B3",
+          "B4",
+          "B5",
+          "B6",
+          "B7",
+          "B8",
+          "B9",
+          "B10",
+          "B11",
+          "B12",
+          "B13",
+          "B14",
+          "B15",
+          "B16",
+          "B17",
+          "B18",
+          "B19",
+          "B20",
+          "B21",
+          "B22",
+          "B23",
+          "B24",
+          "B25",
+          "C1",
+          "C2",
+          "C3",
+          "C4",
+          "C5",
+          "C6",
+          "D1",
+          "D2",
+          "D3",
+          "D4",
+          "D5",
+          "D6",
+          "D7",
+          "D8",
+          "D9",
+          "D10",
+          "D11",
+          "D12",
+          "D13",
+          "D14",
+          "D15",
+          "D16",
+          "D17",
+          "E1",
+          "E2",
+          "E3",
+          "E4",
+          "E5",
+          "E6",
+          "E7",
+          "F1",
+          "F2",
+          "F3",
+          "F4",
+          "F5",
+          "F6",
+          "F7",
+          "F8",
+          "G1",
+          "G2",
+          "G3",
+          "G4",
+          "G5",
+          "G6",
+          "G7",
+          "G8",
+          "G9",
+          "G10",
+          "H1",
+          "H2",
+          "H3",
+          "H4",
+          "H5",
+          "I1",
+          "I2",
+          "I3",
+          "I4",
+          "I5",
+          "I6",
+          "I7",
+          "J1",
+          "J2",
+          "J3",
+          "J4",
+          "J5",
+          "K1",
+          "K2",
+          "K3",
+          "K4",
+          "K5",
+          "K6",
+          "K7",
+          "K8",
+          "K9",
+          "K10",
+          "L1",
+          "L2",
+          "L3",
+          "L4",
+          "L5",
+          "N1",
+          "N2",
+          "N3",
+          "N4",
+          "N5",
+          "N6",
+          "N7",
+          "N8",
+          "O1",
+          "O2",
+          "O3",
+          "O4",
+          "O5",
+          "O6",
+          "Q1",
+          "Q2",
+          "Q3",
+          "Q4",
+          "ENV-DEV",
+          "ENV-PROD",
+          "ENV-WORKER",
+          "ENV-NET"
+        ],
+        "eachSubmission": [
+          "A1",
+          "A2",
+          "A3",
+          "A4",
+          "A5",
+          "ENV-USE"
+        ],
+        "final": [
+          "P1",
+          "P2",
+          "P3",
+          "P4"
+        ]
+      }
+    },
+    "stageProofs": {
+      "report": {
+        "file": "WP-S2-SMOKE-C18/report.md",
+        "sha256": "d2808c335a3ef2d1666db98b43b58ba96984b5ddcd4270ec880a30160cd737f9"
+      },
+      "network": {
+        "file": "WP-S2-SMOKE-C18/site-requests-window.json",
+        "sha256": "2dcffa0cd2135a64ca90e9072e8084867413b81da1128eff7cb4c7fbcaf77e96"
+      },
+      "target": {
+        "file": "WP-S2-SMOKE-C18/final-readback.txt",
+        "sha256": "02ea87a018413bae3bf2e427e05bcf20c1f2a3a9b07b7dc3aca0867ec93d6bce"
+      },
+      "timeline": {
+        "file": "WP-S2-SMOKE-C18/timeline.txt",
+        "sha256": "53f73ec622441355365c66e719fe4a3892105d506d08898bd85c5cdee389e1f9"
+      },
+      "recovery": {
+        "file": "WP-INTEG-C18PREP-RB/report.md",
+        "sha256": "904729e80e2c141a38ef3b0d07f4690ada3f7ca852277570f88b466e29c92119"
+      }
+    }
+  }
+}

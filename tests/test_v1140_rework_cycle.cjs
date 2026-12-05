@@ -46,7 +46,7 @@ const run=(scripts,script,args,env={})=>spawnSync(process.execPath,[path.join(sc
 
 test('both adapters ship the same rework module',()=>{
   // The count, the hold and the question to Jay must be one rule on both platforms.
-  assert.deepEqual(fs.readFileSync(path.join(CODEX,'rework.cjs')),fs.readFileSync(path.join(CLAUDE,'rework.cjs')));
+  assert.equal(sha(path.join(CODEX,'rework.cjs')),sha(path.join(CLAUDE,'rework.cjs')),'the shipped rework modules must be byte-identical');
 });
 
 for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
@@ -59,7 +59,8 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     const input=value=>{save(f.p('waive.json'),value);return run(scripts,'rework.cjs',['waive',f.root,f.p('waive.json')]);};
     f.fail('P1');
     let r=input({criterionId:'C1',directCauses:['typo'],reason:'typo fix'});
-    assert.equal(r.status,1);assert.match(r.stderr,/第 2、4、6 次/,'one failure is not held, so there is nothing to waive');
+    assert.equal(r.status,1);assert.match(r.stderr,/只有等研究的驗收條文.*C1 目前 1 次/,'one failure is not held, so there is nothing to waive');
+    assert.deepEqual(rework.held(rework.rows(f.root),['C1']),[]);
     f.fail('P1-retry');
     assert.deepEqual(rework.held(rework.rows(f.root),['C1','C2']),['C1']);
     r=input({criterionId:'C1',directCauses:['typo','typo'],reason:' '});assert.equal(r.status,1);assert.match(r.stderr,/reason/);
