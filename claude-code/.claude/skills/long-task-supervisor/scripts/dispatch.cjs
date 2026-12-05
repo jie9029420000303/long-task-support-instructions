@@ -244,7 +244,7 @@ function save(run,binding,value){
   formal.dispatchCheck(run,value,previous);
   rework.dispatchCheck(run,value,previous);
   require('./efficiency.cjs').dispatchCheck(run,value,previous);
-  acceptance.record(run,value.acceptance,output,value.packages);
+  acceptance.record(run,value.acceptance,output,value.packages,value.acceptance?.change?contractState.effective(run,binding):null);
   fs.writeFileSync(temporary,JSON.stringify(value,null,2)+'\n',{flag:'wx'});
   fs.renameSync(temporary,output);
   // A short line per write, so a finished run shows when work waited while packages were ready or criteria open.
@@ -391,6 +391,10 @@ try{
     validateGlmAdoptions(value,previous,binding);
     review?.validateSnapshot(value,previous,run,binding);
     formal.dispatchCheck(run,value,previous);
+    if(submission){
+      const manifest=JSON.parse(fs.readFileSync(submission.manifest,'utf8'));
+      acceptance.checkSubmission(run,binding,value,manifest.source);
+    }
     for(const override of overrides){
       if(override.state.list!=='inFlight'||override.state.baseline)continue;
       const row=value.packages.inFlight.find(r=>r.evidence[0]===override.file);

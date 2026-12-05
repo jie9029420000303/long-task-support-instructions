@@ -204,7 +204,7 @@ test('collect takes several packages in one validated write and mark --estimate 
       assert.deepEqual(files.map(file=>fs.readFileSync(file,'utf8')),before,p.name);
       assert.throws(()=>cli(['collect',run,state,'B1',r1,'B1',r1]),error=>/named twice/.test(error.stderr),p.name);
       assert.throws(()=>cli(['collect',run,state,'B1',r1,'B2']),error=>/Usage/.test(error.stderr),p.name+': an id without its result file');
-      save(r2,{verdict:{kind:'fail',reason:'A2 measured below target'},status:{list:'completed',handle:'agent:B2',evidence:[report]},acceptance:[{id:'A2',status:'FAIL',evidence:[report]}]});
+      save(r2,{verdict:{kind:'fail',reason:'A2 measured below target',failureBasis:[{id:'A2',requirement:'two',expected:'two records',actual:'one record',evidence:[report]}]},status:{list:'completed',handle:'agent:B2',evidence:[report]},acceptance:[{id:'A2',status:'FAIL',evidence:[report]}]});
       const out=JSON.parse(cli(['collect',run,state,'B1',r1,'B2',r2]));
       assert.deepEqual(out.acceptance,[{id:'A1',status:'PASS'},{id:'A2',status:'FAIL'}],p.name);assert.equal(out.packages.completed,2,p.name);assert.equal(out.packages.inFlight,0,p.name);
       // The failed delivery counts once against its criterion; the next step is a two-step raise, not research yet.

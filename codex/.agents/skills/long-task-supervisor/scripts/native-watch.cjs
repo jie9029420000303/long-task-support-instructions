@@ -708,7 +708,9 @@ async function pendingDecision() {
   let decision;
   let submitted;
   try { submitted = require('./decision-commit.cjs').load(run,binding,contract,event);
-    decision = validateDecision(binding,contract,event,submitted.decision,state.eventQueue); }
+    decision = validateDecision(binding,contract,event,submitted.decision,state.eventQueue);
+    for(const row of decision.packageRulings||[])if(row.failed?.length)
+      require('./acceptance-audit.cjs').validateFailureBasis(contract,row.failed,row.failureBasis,row.id); }
   catch (error) { await refuseDecision(event,file,error); return; }
   if(event.kind==='dispatch_review'){
     const preflight=stillCurrent(run,binding,state,event);checkpoint();

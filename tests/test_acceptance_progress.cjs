@@ -127,3 +127,45 @@ test('real Claude watcher emits a review for journal-derived rework with an empt
   try{await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{child.kill();reject(Error('watcher timeout'));},10000);child.once('exit',code=>{clearTimeout(timer);code===0?resolve():reject(Error('watcher failed '+code+': '+errors));});});assert.match(output,/LONG_TASK_WAKE/);assert.ok(JSON.parse(fs.readFileSync(path.join(f.run,'daemon-state.json'))).pending.issues.some(i=>i.kind==='acceptance_rework'));}
   finally{child.kill();f.close();}
 });
+
+for(const scripts of roots){
+  const label=scripts.includes('claude-code')?'Claude':'Codex';
+  test(label+': failure links to the effective requirement and measured gap, not merely its ID',()=>{
+    const {validateFailureBasis}=require(path.join(scripts,'acceptance-audit.cjs'));
+    const contract={criteria:[{id:'R1',requirement:'An authorized user can read the record'}]};
+    const row={id:'R1',requirement:'An authorized user can read the record',expected:'record displayed',actual:'access denied',evidence:['read-back']};
+    assert.throws(()=>validateFailureBasis(contract,['R1'],[],'P1'),/failureBasis/);
+    assert.throws(()=>validateFailureBasis(contract,['R1'],[{...row,requirement:'Use a particular SDK'}],'P1'),/現行契約/);
+    assert.throws(()=>validateFailureBasis(contract,['R1'],[{...row,actual:row.expected}],'P1'),/差距/);
+    assert.throws(()=>validateFailureBasis({criteria:[]},['R1'],[row],'P1'),/現行契約/);
+    assert.doesNotThrow(()=>validateFailureBasis(contract,['R1'],[row],'P1'));
+  });
+
+  test(label+': a candidate waits for a named old pass on the current revision while an unaffected result is reused',()=>{
+    const f=fixture(scripts),audit=require(path.join(scripts,'acceptance-audit.cjs'));
+    const item=f.snapshot.acceptance.items[0];
+    const contract=path.join(f.run,'contract.json'),data=JSON.parse(fs.readFileSync(contract));
+    data.criteria.push({id:'A2',requirement:'independent requirement',source:'source:2',verify:'inspect'});
+    save(contract,data);
+    f.binding.contractSha256=crypto.createHash('sha256').update(fs.readFileSync(contract)).digest('hex');
+    save(path.join(f.run,'binding.json'),f.binding);
+    f.snapshot.acceptance.items.push({id:'A2',status:'PASS',evidence:['original A2 proof']});
+    const source={revision:'r2'};
+    try{
+      item.status='PASS';
+      f.attempt('old','PASS','Q1');
+      assert.throws(()=>audit.checkSubmission(f.run,f.binding,f.snapshot),/候選清單須綁定/);
+      f.snapshot.acceptance.revision='r2';
+      f.snapshot.acceptance.change={id:'change-1',notGit:'test fixture',fromRevision:'r1',toRevision:'r2',
+        affectedCaseIds:['Q1'],requiredRegressionCaseIds:[],impactEvidence:['shared logic changes Q1 only'],policyEvidence:['contract']};
+      item.status='PENDING';
+      f.write();
+      assert.throws(()=>audit.checkSubmission(f.run,f.binding,f.snapshot,source),err=>/A1\/Q1/.test(err.message)&&!/A2/.test(err.message));
+      f.attempt('new-fail','FAIL','Q1');
+      assert.throws(()=>audit.checkSubmission(f.run,f.binding,f.snapshot,source),/A1\/Q1/);
+      f.attempt('new-pass','PASS','Q1');
+      assert.doesNotThrow(()=>audit.checkSubmission(f.run,f.binding,f.snapshot,source));
+      assert.equal(f.snapshot.acceptance.items[1].status,'PASS');
+    }finally{f.close();}
+  });
+}

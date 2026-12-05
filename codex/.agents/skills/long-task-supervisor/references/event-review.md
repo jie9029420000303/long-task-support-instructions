@@ -26,6 +26,8 @@
 
 當就緒、在途都空，且收到 idle_with_work 或 all_blocked，研究判斷填 `unblockResearch:{source,assessment,nextAction}`。source 指向子代理交回的研究紀錄絕對路徑，reply 寫出判斷與 nextAction。真在等外部交付時用可核對的 checked wait，登記由誰交付、在哪裡讀結果及條件改變後做什麼；等本人時，逐條對上已開立的待決 key。已有適用的研究成果時，直接引用該回報交辦，省去重複搜尋。其他已授權的獨立工作持續。
 
+**退件只對有效條文。** 逐包裁決的 `failed` 每條附一筆 `failureBasis:[{id,requirement,expected,actual,evidence}]`。照錄有效條文全文，寫清同一要求的可觀察預期、實際結果及可回查的證據。已有逐條證據、只是測法不同時，查原條文要的結果；新增欄位、比例或做法有價值時照待決或改善流程處理，不列成當輪不合格。尚無法取得事證時列 `remaining`，保留待補證據。驗證計畫中的做法本身不新增退件條件。
+
 **送達與提醒。** 同一批送審分階段採認時，在 reply／reject 填 `packageRulings:[{id,accepted,remaining}]`，每個包列明本次採認及尚待處理的條文 ID。核對執行主線當輪將裁決編號及 revision 套進正確工作包；未套用就追這項交辦。只有所有契約條文各有合格證據才 accept。逾時提醒採原 1.5／3 倍，已送達的指示明確涵蓋下個門檻、處置仍會相同時，才在 instruction.coveredOverdue 列本次核對的包 ID。新的錯誤、停止、授權改變、需改作法的事當輪送達。正常執行中的附註以 observe.collectionNote 登記，到下次 collect 一次交代。
 
 **新事件的處理**（reasons 或 dispatch issue 的 kind）：

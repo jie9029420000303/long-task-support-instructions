@@ -2,6 +2,10 @@
 
 本協定追蹤有效成果，不以訊息、工作包數或測試執行次數代表完成。原始契約、最新使用者授權及獨立送驗判定仍決定放行；進度快照不能自動授權或放寬驗收。
 
+## 開案條文與驗證計畫
+
+鎖定前逐條核對使用者來源。契約的 `requirement` 寫使用者要達成的結果、必守的安全邊界、可觀察的效率標準；用 `verify` 寫驗證環境、操作、案例、證據及抽樣方式。做法、套件、檔案、程式架構留在驗證計畫，只有使用者或有效規格明定為成果或限制時才成為條文；若一段話同時有成果及做法，先拆開。共用路徑可加在條文的 `verificationPlan.sharedPaths`，填產品 repo 相對路徑或目錄，讓程式能把不同區段對同一共用程式的依賴算進回歸。開案後才確定的依賴列在當輪影響對照。既有條文要改，照使用者授權登記契約修訂。
+
 ## 執行與持久化
 
 新 run 的派工快照包含 `acceptance`；舊 run 可繼續使用既有格式，接入前由原監督在安全停點核對相容性，不直接改 live run。每個測試完成即更新快照並執行 `dispatch.cjs write`，不要等整批結束才記錄。
@@ -37,6 +41,10 @@
 - **做不到時**：照不合格循環處理，第 6 次研究後由使用者裁決。進行中不另外為效率問使用者，也不靠改大時程基準或放大逾時上限讓實跑跑完。實跑包的時程基準用效率預期（見 dispatch 的 `efficiency.cjs baseline`）。
 
 ## 換版與有效證據
+
+有已通過的成果時，新版送審用 `candidate.cjs RUN STATE_DIR WP_ID MANIFEST --source PRODUCT_REPO COMMIT FILE...`。只把證據或說明重送時也帶原本候選版本。確實沒有 Git 的案子改用 `--not-git 實際版本`，影響對照寫 `notGit` 原因。同一輪 `acceptance.revision`、`acceptance.change.toRevision` 與受影響案例新 PASS 的 `revision` 都用該候選版本，Git 用完整 SHA；程式把版本寫入候選清單，送審前與已登記的換版及逐案結果核對。
+
+主線先用實際差異追直接呼叫、共用程式、設定與環境，補上既有工作包範圍和 `verificationPlan.sharedPaths` 推不出的依賴。已知案例放在 `affectedCaseIds` 或 `requiredRegressionCaseIds`，舊證據只有條文 PASS 的可用 `affectedCriterionIds` 指出。受影響舊 PASS 在這一輪按原案例 ID 登記新候選的 PASS；只有條文 PASS 時，補登可核對的實跑。程式找到漏列的已跑案例、同版實跑尚未通過，或候選提交與影響對照不一致，就在送審寫入前擋下並指出缺項。其餘舊證據按原核對紀錄沿用。
 
 換版先對照實際變更、直接呼叫、共享模組、環境、Client、權限與測試依賴，保存影響對照。`acceptance.change` 記 `id`、`fromRevision`、`toRevision`、`repo`、`fromCommit`、`toCommit`（產品 git repo 的絕對路徑與兩個版本的提交；不是 git 管理的專案改寫 `notGit` 與原因）、`affectedCaseIds`、`requiredRegressionCaseIds`、`impactEvidence` 與 `policyEvidence`（此重測／沿用方式的依據：共用規格不變量 7 的預設沿用，或原契約、最新使用者授權的特別要求）。寫入工具拒絕無影響對照的候選切換，並用 git diff 取得兩個提交之間改動的檔，對照各條線派工快照裡涵蓋每條條文的工作包 `[可修改範圍]`：改到的條文跑過的案例都要列在 `affectedCaseIds` 或 `requiredRegressionCaseIds`，少列就拒收並列出缺哪些；沒被任何工作包涵蓋的共用檔要連帶重測哪些條文，由主線往上加（使用者 2026-12-03 選 7A′；WebRPA 的 B1、B12 舊證據能不能沿用一直沒有定論）；受影響與必要回歸案例的連續通過數重算，其餘保留。
 

@@ -143,8 +143,12 @@ function verdictRows(run,binding,{id,verdict,before,tagIds,handle,at=new Date().
   const reason=verdict.reason.trim();
   const counted=new Set(rows(run).filter(r=>r.kind==='verdict'&&r.packageId===id&&(['formal','efficiency'].includes(r.source)||
     r.source==='executor'&&r.handle===(handle||null)&&r.reason===reason)).map(r=>r.criterionId));
-  return criteriaFor(run,binding,verdict.criteria,before.acceptanceIds||tagIds,where).filter(criterionId=>!counted.has(criterionId)).map(criterionId=>({kind:'verdict',criterionId,outcome:'FAIL',source:'executor',
-    packageId:id,handle:handle||null,reason:verdict.reason.trim(),at}));
+  const eligible=before.acceptanceIds||tagIds||[];
+  const criteria=criteriaFor(run,binding,verdict.criteria,eligible,where);
+  need(criteria.every(id=>eligible.includes(id)),where+'：只能退回這個工作包承接的有效驗收條文');
+  require('./acceptance-audit.cjs').validateFailureBasis(contract.effective(run,binding),criteria,verdict.failureBasis,where);
+  return criteria.filter(criterionId=>!counted.has(criterionId)).map(criterionId=>({kind:'verdict',criterionId,outcome:'FAIL',source:'executor',
+    packageId:id,handle:handle||null,reason:verdict.reason.trim(),failureBasis:verdict.failureBasis.find(row=>row.id===criterionId),at}));
 }
 // A formal run on the scarce machine that reports FAIL is a measured failure of its criterion, whoever ran it; the
 // mainline running the case itself has no delivery to judge. INCONCLUSIVE and BLOCKED say nothing about the work.
@@ -171,6 +175,11 @@ function scope(run,binding,event,decision){
   for(const {item} of scoped){
     const row=supplied.find(r=>r.id===item.id),named=new Set([...row.accepted,...(row.failed||[]),...row.remaining]);
     const missing=(item.acceptanceIds||[]).filter(id=>!named.has(id));
+    const failed=row.failed||[];
+    if(failed.length){
+      need(failed.every(id=>item.acceptanceIds?.includes(id)),item.id+'：只能退回這個工作包承接的有效驗收條文');
+      require('./acceptance-audit.cjs').validateFailureBasis(contract.effective(run,binding),failed,row.failureBasis,item.id);
+    }
     need(!missing.length,item.id+' 的驗收條文要逐條分到採認、這次未過或還沒做完：還沒分的有 '+missing.join('、'));
   }
   // A criterion with an efficiency expectation is accepted only on runs within it (efficiency.cjs, Jay 2026-11-27).
@@ -184,7 +193,7 @@ function scope(run,binding,event,decision){
 function rulingRows(event,decision,at=new Date().toISOString()){
   if(event.kind!=='submission'||!['reply','reject'].includes(decision.disposition))return [];
   return (decision.packageRulings||[]).flatMap(r=>(r.failed||[]).map(criterionId=>({kind:'verdict',criterionId,outcome:'FAIL',source:'supervisor',
-    packageId:r.id,eventId:event.id,revision:event.revision||null,reason:String(decision.reply||'').slice(0,500),at})));
+    packageId:r.id,eventId:event.id,revision:event.revision||null,reason:String(decision.reply||'').slice(0,500),failureBasis:r.failureBasis?.find(row=>row.id===criterionId),at})));
 }
 function recordRuling(run,event,decision){
   const known=new Set(rows(run).filter(r=>r.kind==='verdict'&&r.source==='supervisor').map(r=>r.eventId+'\0'+r.criterionId));

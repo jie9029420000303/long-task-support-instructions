@@ -103,7 +103,7 @@ for (const scripts of roots) {
   test(platform+' a failed formal run and the mainline judging that package failed count once; another package counts again',t=>{
     const {root,p}=fixture(t,scripts),rework=require(path.join(scripts,'rework.cjs')),binding=read(p('binding.json'));
     fs.writeFileSync(p('acceptance-history.jsonl'),JSON.stringify({kind:'verdict',criterionId:'C1',outcome:'FAIL',source:'formal',packageId:'P1',attemptId:'a',reason:'FAIL',at:'2025-01-01T00:00:00Z'})+'\n');
-    const judge=id=>rework.verdictRows(root,binding,{id,verdict:{kind:'fail',reason:'result wrong',criteria:['C1']},before:{acceptanceIds:['C1']}});
+    const judge=id=>rework.verdictRows(root,binding,{id,verdict:{kind:'fail',reason:'result wrong',criteria:['C1'],failureBasis:[{id:'C1',requirement:'formal result',expected:'valid receipt',actual:'invalid receipt',evidence:['receipt']}]},before:{acceptanceIds:['C1']}});
     assert.deepEqual(judge('P1'),[]);
     assert.equal(judge('P2').length,1);
     // An outside cause is recorded for the outside count in a row, never as a failure (Jay 2026-11-30 D32).

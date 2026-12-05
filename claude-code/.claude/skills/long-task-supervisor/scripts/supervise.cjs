@@ -356,6 +356,7 @@ function decisionPreflight() {
   need(['reply','reject'].includes(input.disposition), 'Preflight is only for reply or reject');
   need(!Object.prototype.hasOwnProperty.call(input, 'delivery'), 'Draft must not contain a delivery receipt');
   const value = validateDecision(binding, contract, event, input);
+  require('./rework.cjs').scope(run,binding,event,value);
   if (event.kind === 'progress_review') need(state.progressReviewPreflight === event.id, 'Run progress-preflight first');
   const parallel=event.kind==='progress_review'?parallelPreflight(binding,state,event):null;
   need(!(parallel?.status==='cleared'&&(event.reasons||[]).every(reason=>reason==='parallel_test_review')),

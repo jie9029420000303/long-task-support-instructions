@@ -76,6 +76,9 @@ function validateContract(contract, context = {}) {
     need(typeof item.requirement === 'string' && item.requirement.trim(), 'Missing criterion requirement');
     need(typeof item.source === 'string' && item.source.trim(), 'Missing criterion source');
     need(typeof item.verify === 'string' && item.verify.trim(), 'Missing criterion verification');
+    if(item.verificationPlan?.sharedPaths!==undefined)
+      need(Array.isArray(item.verificationPlan.sharedPaths)&&item.verificationPlan.sharedPaths.every(file=>
+        typeof file==='string'&&file.trim()&&!file.split('/').includes('..')), 'Invalid verificationPlan.sharedPaths: '+item.id);
     seen.add(item.id);
   }
   need(Array.isArray(contract.sources) && contract.sources.length > 0, 'Missing locked source');
