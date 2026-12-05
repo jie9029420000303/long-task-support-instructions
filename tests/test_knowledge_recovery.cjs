@@ -22,12 +22,12 @@ function fixture(t, platform) {
   json('binding.json', {projectRoot: home, platform, executorId: 'executor', supervisorId: 'supervisor'});
   const history = rows => fs.writeFileSync(path.join(run, 'acceptance-history.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
   const snapshot = status => json('dispatch.json', {acceptance: {items: [{id: criterionId, status}]}});
-  const ruling = (minute, {final, obsolete} = {}) => {
+  const ruling = (minute, {final, obsolete, resolvedAt} = {}) => {
     const id = 'p' + minute;
     const event = {id, kind: 'submission', at: at(minute), revision: 'rev-' + minute};
     const decision = final ? {eventId: id, disposition: 'accept', results: [{id: criterionId, status: 'PASS'}]}
       : {eventId: id, disposition: 'reply', packageRulings: [{accepted: [criterionId]}]};
-    json('daemon-state.json', {phase: final ? 'accepted' : 'watching', resolved: {[id]: {event, decision, decisionSha256: 'checked', obsolete}}});
+    json('daemon-state.json', {phase: final ? 'accepted' : 'watching', resolved: {[id]: {event, decision, decisionSha256: 'checked', obsolete, resolvedAt}}});
   };
   const env = {...process.env, LONG_TASK_QA_ROOT: qa};
   delete env.CODEX_THREAD_ID;
@@ -93,4 +93,15 @@ for (const [index, scripts] of roots.entries()) test('knowledge recovery tracks 
   const revised = tool.status(f.run)[0];
   assert.notEqual(revised.key, ready.key);
   assert.equal(revised.pending.length, 4, 'older receipts cannot close a later recovery');
+});
+
+for (const [index, scripts] of roots.entries()) test('a verified supervisor decision, not its earlier submission, releases four receipts on platform ' + index, t => {
+  const f = fixture(t, index === 0 ? 'codex' : 'claude');
+  const tool = require(path.join(scripts, 'knowledge-recovery.cjs'));
+  f.history([verdict(1), verdict(3)]);
+  f.snapshot('PASS');
+  f.ruling(2, {resolvedAt: at(4)});
+  assert.deepEqual(tool.status(f.run)[0].pending, ['memory','github','skill','expert']);
+  f.history([verdict(1), verdict(3), verdict(5)]);
+  assert.equal(tool.status(f.run)[0].status, 'tracked');
 });

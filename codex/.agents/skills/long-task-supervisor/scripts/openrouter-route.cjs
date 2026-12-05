@@ -1,16 +1,14 @@
 // The skill selects the model. OpenCodex owns the price-ranked supplier list for each model.
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const catalog=require('./model-catalog.cjs');
-// Default order (Jay 2026-11-26「開源模型先用deepseek 再用muse」, replacing 2026-11-22's Muse first): on workspace E's
-// submissions DeepSeek was rejected 34% of the time and Muse 58%. A run's fourthExecutorModel still moves its choice to
-// the front for the executor.
+// Mainlines prefer GLM; implementation workers prefer Muse within the same OpenRouter tier.
 const choices=[
-  {raw:'deepseek/deepseek-v4.1-flash-1017',provider:'ambient/fp4'},
+  {raw:'z-ai/glm-5.3-flash',provider:'pareto-inference/nvfp4'},
   {raw:'meta/muse-ember',provider:'google-vertex/global'}
 ].map(x=>({...x,model:'openrouter/'+x.raw.replace('/','-')}));
-const workerChoices=[choices[1],{raw:'z-ai/glm-5.3-flash',model:'openrouter/z-ai-glm-5.3-flash',provider:'pareto-inference/nvfp4'}];
+const workerChoices=[...choices].reverse();
 const choicesFor=role=>role==='subagent'?workerChoices:choices;
-const isOpen=model=>[...choices,...workerChoices].some(route=>route.model===model);
+const isOpen=model=>choices.some(route=>route.model===model);
 function hasEligibleSupplier(rule,legacyPin){
   const only=rule?.only;
   if(!Array.isArray(only)||!only.length)return false;

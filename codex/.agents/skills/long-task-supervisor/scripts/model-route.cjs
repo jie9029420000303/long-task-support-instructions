@@ -16,8 +16,7 @@ const baseline=(role,model)=>workerBaseline(role,model)||roles[role];
 // its context and its trail of the error). The 2nd and 4th go to research first; then the 2nd opens a new subagent two
 // efforts higher (an open-source model cannot go higher, so the approved backup can stand for the raise), and
 // the 4th opens one on the executor's own model and effort. The 6th goes to research and then to Jay (no model here).
-// The research itself runs on the executor's own model and effort (Jay 2026-11-27 decision 50; it ran at xhigh on the
-// subagent ladder before, which put workspace E's research on DeepSeek at ladder step 4).
+// The research itself runs on the executor's own model and effort (Jay 2026-11-27 decision 50).
 // The 5th waits for the supervisor's decision (Jay 2026-11-30 D33); the redo on that decision opens a new subagent on
 // the executor's own model and effort, as after the 4th.
 const CEILING='max',RAISE_AT=2,MAINLINE_AT=4,SUPERVISOR_AT=5,JAY_AT=6;
@@ -39,7 +38,7 @@ function resolve(input) {
   if(!input.supervisorModel)throw Error('Provide the observed supervisor model ID');
   if(!Array.isArray(input.roles)||!input.roles.length||input.roles.some(r=>!Object.hasOwn(roles,r)))throw Error('Request known roles');
   if(input.errors!==undefined)throw Error('errors 已改為 failures：這條驗收條文目前累計的不合格次數（rework.cjs status 的 failures），0 到 5');
-  if(!main&&!isOpen(input.executorModel)&&!isOpen(input.supervisorModel))return {family:'unchanged',roles:{},reason:'Use the observed inventory for this model family.'};
+  if(!main&&!isRouter(input.executorModel)&&!isRouter(input.supervisorModel))return {family:'unchanged',roles:{},reason:'Use the observed inventory for this model family.'};
   const result={family:main?.family||'openrouter',provider:main?.provider||'openrouter/',supervisorModel:input.supervisorModel,roles:{}};
   let limits={},openaiHeld=false,floors={},apiMonth=null,crossFamily=false;
   if(input.fallback){
@@ -110,8 +109,8 @@ function resolve(input) {
       selected=usable.find(item=>item.id===model);
       if(model&&model!==first&&basis==='role-policy')basis=identity(first)?.family==='gpt'?'claude-api-before-openai':'api-before-open-source';
     }
-    if(worker&&!research&&isRouter(selected?.id)&&!usable.some(item=>item.id===selected.id)){
-      unavailable('執行子代理的 OpenRouter 模型只用已核准且可用的 Muse Ember 或 GLM Flash。同級重做所需的路線不可用時，交監督確認如何續做');continue;
+    if(isRouter(selected?.id)&&!usable.some(item=>item.id===selected.id)){
+      unavailable('OpenRouter 路線須已啟用並有合格供應商。同級路線不可用時，先等執行主線換到可用模型');continue;
     }
     if(!selected&&subscriptionMainline){unavailable('主線在 ChatGPT 訂閱上只能派 Terra 訂閱子代理，Terra 訂閱目前不能用或不在派工清單：背景程式會把主線換到下一站，換站後再派這包');continue;}
     if(!selected){unavailable('The requested enabled role/model is unavailable in this tool inventory');continue;}
@@ -138,7 +137,7 @@ function resolve(input) {
   return result;
 }
 // The tools list only part of the routed models: on 2026-11-27 spawn_agent showed the first 16, so workspace E's Opus
-// mainline never saw Terra and its workers fell from Sonnet straight to DeepSeek, while the watcher, reading the whole
+// mainline never saw Terra and its workers fell from Sonnet straight to OpenRouter, while the watcher, reading the whole
 // OpenCodex catalog, published Terra as their first stop. The CLI adds that catalog, so both choose from the same models.
 function withInstalled(catalogs={}){
   const all=installed(), idOf=item=>item.id||item.slug;

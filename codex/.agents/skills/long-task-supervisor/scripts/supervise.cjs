@@ -76,7 +76,8 @@ function init() {
   const priorArt = require('./rework.cjs').openingResearch(run, { executorId: input.supervisorId, platform: 'codex',
     createdAt: new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString() }, input.priorArt, { inherited: Boolean(inherited) });
   // The opening interview's decision tree (Jay 2026-12-02 11A): every branch settled, the two roots by Jay, and his confirmation.
-  const intake = require('./rework.cjs').openingIntake(run, input.intake, { inherited: Boolean(inherited) });
+  const intake = require('./rework.cjs').openingIntake(run, input.intake, { inherited: Boolean(inherited), priorArt,
+    binding: {platform: 'codex', supervisorId: input.supervisorId, allowedRoots: input.allowedRoots, sources: contract.sources} });
   const fourth=input.fourthExecutorModel && require('./model-fallback.cjs').availableFourth(input.fourthExecutorModel);
   if(input.fourthExecutorModel)need(fourth,'The fourth executor model and effort must be in the current Codex catalog');
   const modelPolicy=require('./model-fallback.cjs').modelPolicy(input.modelPolicy!==undefined || input.modelFallback!==undefined ? input : inherited?.binding||{});
@@ -252,6 +253,7 @@ function context() {
   const event=state.pending;
   need(event && event.id===other,'No matching pending event; do not replay an old review');
   const review=require('./review-context.cjs'),saved=review.persist(run,event);
+  if(event.kind==='submission')require('./lane-delivery.cjs').receiveSubmission(run,event);
   const operational=['progress_review','dispatch_review','continue'].includes(event.kind);
   return {eventId:event.id,stopped:fs.existsSync(path.join(run,'STOP')),watch:watchNow(),event:saved,
     brief:brief(),...(!operational?{detail:event}:{}),
@@ -273,12 +275,14 @@ function decision() {
   const event = state.pending?.id === input.eventId ? state.pending : resolved?.event;
   need(event, 'No matching pending or processed event');
   if (resolved) need(hash(other) === resolved.decisionSha256, 'Processed decision changed');
+  if (resolved && input.disposition === 'accept') return {eventId:event.id,disposition:'accept',valid:true,processed:true,queued:0,status:watchNow()};
   // A decision processed before v0.25.1 may carry pendingApprovals; it stays valid as recorded.
   const { pendingApprovals: _legacy, ...current } = input;
-  const proposed = validateDecision(binding, contract, event, resolved ? current : input, resolved ? [] : state.eventQueue);
+  const proposed = validateDecision(binding, contract, event, resolved ? current : input, resolved ? [] : state.eventQueue,run);
   if (resolved) return { eventId: proposed.eventId, disposition: proposed.disposition, valid: true, processed: true, queued: 0, status: watchNow() };
   need(path.resolve(other) === require('./decision-commit.cjs').draft(run,event.id), 'Use the new isolated draft path from context; reconcile old drafts before copying them');
   const rework=require('./rework.cjs');
+  require('./lane-delivery.cjs').requireReceived(run,event);
   rework.scope(run,binding,event,proposed);
   require('./review-followup.cjs').validateUnblock(run,binding,event,proposed);
   const submitted = require('./decision-commit.cjs').submit(run,binding,contract,event,state,input,bytes);
@@ -352,12 +356,18 @@ function pause() {
   return { run, paused:true };
 }
 function resume() {
-  load();
-  const file = path.join(run, 'PAUSED.json');
-  if (!fs.existsSync(file)) return { run, paused:false };
-  fs.appendFileSync(lanes.taskFile(run, 'pause-history.jsonl'), JSON.stringify({...read(file), resumedAt:now(), resumeQuote:other || null}) + '\n');
-  lanes.clearSwitch(run, 'PAUSED.json');
-  return { run, paused:false, resumed:true };
+  const {binding}=load(),file=path.join(run,'PAUSED.json');
+  if (!fs.existsSync(file)) return {run, paused:false};
+  contractState.supervisorOnly(binding);freshQuote(binding,'Resume',other);
+  const task=lanes.taskRun(run);
+  fs.appendFileSync(lanes.taskFile(run,'pause-history.jsonl'),JSON.stringify({...read(file),resumedAt:now(),resumeQuote:other})+'\n');
+  lanes.clearSwitch(run,'PAUSED.json');
+  const reservations=require('./lane-schedule.cjs').reconcile(task);
+  const watchers=lanes.all(task).map(l=>{
+    const health=require('./watch-health.cjs').outageOf(l.run);
+    return {id:l.id,phase:health.state?.phase,health:health.ended?'ended':health.kind||(health.processUnknown?'unknown':'observed'),detail:health.detail||null};
+  });
+  return {run,paused:fs.existsSync(path.join(task,'PAUSED.json')),resumed:true,watchers,reserved:reservations.map(l=>l.id)};
 }
 // Lanes (Jay 2026-12-02 4A): a running task gets more lanes only after Jay confirmed the number this turn.
 function laneLimit() {
@@ -446,7 +456,7 @@ function shown() {
 }
 function attachDispatch() {
   const {binding}=load();
-  binding.dispatchAudit={enabled:true,snapshot:'dispatch.json',attachedAt:now()};
+  binding.dispatchAudit={snapshot:'dispatch.json',attachedAt:now(),...binding.dispatchAudit,enabled:true};
   write(path.join(run,'binding.json'),binding);
   fs.writeFileSync(path.join(run,'DISPATCH_AUDIT'),now()+'\n');
   return {run,dispatchAudit:true,snapshot:path.join(run,'dispatch.json')};
@@ -499,7 +509,14 @@ function dispatchPreflight() {
   return {eventId:other,current:result.current,snapshot:path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json')};
 }
 try {
-  const result = command === 'attach-acceptance' ? contractState.attachAcceptance(run,load().binding,read(other))
+  const result = command === 'lane-seat' ? (load(),require('./lane-schedule.cjs').command(run,read(other)))
+    : command === 'verification-plan' || command === 'human-qa' ? (()=>{
+      const {binding,contract}=load();
+      return require('./acceptance-protocol.cjs')[command==='human-qa'?'prepare':'inventory'](run,binding,contract,read(other));
+    })()
+    : command === 'segment-action' ? (load(),require('./segment-actions.cjs').record(run,read(other)))
+    : command === 'cross-lane' ? (load(),require('./lane-coordination.cjs').update(run,read(other)))
+    : command === 'attach-acceptance' ? contractState.attachAcceptance(run,load().binding,read(other))
     : command === 'amend' ? amend()
     : command === 'effective-contract' ? contractState.effective(run,load().binding)
     : command === 'init' ? init()

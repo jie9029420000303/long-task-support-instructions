@@ -45,4 +45,10 @@ function countercheckFixture(t,root,qaRoot=path.join(root,'qa')){
   fs.writeFileSync(record,'# 2026-12-04 腦殘專家 調查\n\n## 提問包原文\n\n領域：腦殘專家，協答\n\n## 回答全文\n\n版本已核對，下一步比對原始回執。\n');
   return {qaRecords:[record],countercheck:{record,verifiedPremises:['版本已核對'],nextPremise:'比對原始回執'}};
 }
-module.exports={researchTranscript,countercheckFixture};
+function domainConsultation(t,root){
+  const result=countercheckFixture(t,root);
+  const file=path.join(path.dirname(result.countercheck.record),'2026-12-04_系統整合_'+crypto.randomUUID()+'.md');
+  fs.writeFileSync(file,'# 系統整合 專家諮詢\n\n## 回答全文\n\n先用同一輸入實測目前的整合候選。\n');
+  result.qaRecords.push(file);return result;
+}
+module.exports={researchTranscript,countercheckFixture,domainConsultation};

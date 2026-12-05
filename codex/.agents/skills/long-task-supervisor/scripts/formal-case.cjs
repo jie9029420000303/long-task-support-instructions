@@ -23,7 +23,7 @@ function sameCase(a,b) { return a.caseId === b.caseId; }
 // criterion is held waits there too.
 function eligible(history,criterionId) {
   const item=rework.tally(history).get(criterionId);
-  required(!rework.held(history,[criterionId]).length, '驗收條文 '+criterionId+' 已累計 '+item?.failures.length+' 次不合格：'+(item&&rework.nextStep(item))+'，之後才發下一次正式實測許可');
+  required(!rework.held(history,[criterionId]).length&&!rework.needsExperiment(item), '驗收條文 '+criterionId+' 已累計 '+item?.failures.length+' 次不合格：'+(item&&rework.nextStep(item))+'，之後才發下一次正式實測許可');
 }
 function checkPreflight(pkg) {
   if (!pkg.scarceMachine && !pkg.target) return;
@@ -92,7 +92,8 @@ function main(command, run, inputFile, output) {
       required(pkg && input.revision===progress.revision,'Select an in-flight formal package at its current revision');
       validatePackage(pkg, progress.items);
       checkMappings([pkg], state);
-      const allowed=[], held=[], stopped=rework.held(rows,pkg.acceptanceIds).length>0;
+      const states=rework.tally(rows), allowed=[], held=[];
+      const stopped=rework.held(rows,pkg.acceptanceIds).length>0||pkg.acceptanceIds.some(id=>rework.needsExperiment(states.get(id)));
       for (const caseId of pkg.caseIds) {
         const awaiting=state.permits.some(r=>!r.finished && r.permit.caseId===caseId);
         const heldFor=awaiting?'awaitingReceipt':stopped?'research':null;

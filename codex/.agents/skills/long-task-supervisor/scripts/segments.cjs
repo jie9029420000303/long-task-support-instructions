@@ -25,14 +25,16 @@ function validate(input,criterionIds,efficient=new Set()){
       need(known.has(id),'區段 '+segment.id+' 列了有效契約裡沒有的條文：'+id);
       need(!owner.has(id),'條文 '+id+' 同時在區段 '+owner.get(id)+' 與 '+segment.id);owner.set(id,segment.id);
     }
+    need(segment.interfaces===undefined||Array.isArray(segment.interfaces)&&segment.interfaces.every(i=>typeof i==='string'&&i.trim()),'interfaces 要列明區段主責的共用介面');
     need(segment.dependsOn===undefined||Array.isArray(segment.dependsOn),'區段 '+segment.id+' 的 dependsOn 要是陣列');
   }
   const missing=[...known].filter(id=>!owner.has(id));
   need(!missing.length,'這些條文沒有分進任何區段：'+missing.join('、'));
   for(const segment of segments)for(const dep of segment.dependsOn||[])need(ids.has(dep)&&dep!==segment.id,'區段 '+segment.id+' 依賴不存在的區段：'+dep);
-  tests.acyclic(segments,'區段依賴形成循環：');
+  tests.acyclic(segments.map(s=>({...s,dependsOn:s.actions?s.hardDependsOn||[]:s.dependsOn||[]})),'區段依賴形成循環：');
   const out=segments.map(segment=>({id:segment.id,...(segment.title?{title:String(segment.title)}:{}),criteria:[...segment.criteria],dependsOn:[...(segment.dependsOn||[])],
-    ...(segment.lane?{lane:String(segment.lane)}:{}),...tests.validateSegment(segment,efficient)}));
+    ...(segment.lane?{lane:String(segment.lane)}:{}),...(segment.interfaces?{interfaces:[...segment.interfaces]}:{}),...tests.validateSegment(segment,efficient),...require('./segment-actions.cjs').fields(segment)}));
+  require('./segment-actions.cjs').validate(out);
   tests.validateTable(out);
   return out;
 }
@@ -59,4 +61,4 @@ function progress(segments,items=[]){
   return segments.map(segment=>({id:segment.id,...(segment.title?{title:segment.title}:{}),...(segment.lane?{lane:segment.lane}:{}),dependsOn:segment.dependsOn,criteria:segment.criteria,
     passed:segment.criteria.filter(id=>['PASS','EXCLUDED'].includes(status.get(id)))}));
 }
-module.exports={FILE,validate,read,write,progress};
+module.exports={FILE,validate,read,write,progress,actionBlockers:require('./segment-actions.cjs').blockers};

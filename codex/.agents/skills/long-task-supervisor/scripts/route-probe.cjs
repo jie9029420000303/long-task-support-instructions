@@ -1,7 +1,7 @@
 // Before the watcher switches a chat to a model it sends one small request for that model through OpenCodex and only
 // switches when the request completes (Jay 2026-11-27 decision 44:「背景程序偵測到有條件改變，要做模型替換，能不能先
 // 自己打API測試，會通的再一次替換」). 2026-11-27 13:54～14:16 both supervisors were switched to the OpenAI API Sol,
-// whose balance was used up, and fell to DeepSeek only after their own turns were refused there; the 15:46 test told
+// whose balance was used up, and fell to OpenRouter only after their own turns were refused there; the 15:46 test told
 // the same answer in 2.6 seconds (HTTP 200 stream, response.failed, credit_balance_exhausted). One answer per model is
 // kept for a minute in a file every run on this Mac reads, so three runs switching at once send one request.
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');

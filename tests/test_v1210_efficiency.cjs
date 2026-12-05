@@ -99,12 +99,12 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
     assert.deepEqual(rows.map(r=>r.kind+':'+(r.source||'')),['attempt:','verdict:efficiency']);
     const rework=require(path.join(scripts,'rework.cjs'));
     assert.equal(rework.tally(rows).get('C1').failures.length,1,'the slow run is one failure of C1');
-    assert.deepEqual(rework.verdictRows(f.root,f.binding,{id:'P1',verdict:{kind:'fail',reason:'too slow',criteria:['C1']},before:{acceptanceIds:['C1']}}),[],
+    assert.deepEqual(rework.verdictRows(f.root,f.binding,{id:'P1',verdict:{kind:'fail',reason:'too slow',criteria:['C1'],failureBasis:[{id:'C1',requirement:'reads every page',expected:'all pages within the limit',actual:'ran past the limit',evidence:['case receipt']}]},before:{acceptanceIds:['C1']}}),[],
       'the mainline judging the same package failed does not count the slow run twice');
     save(f.p('dispatch.json'),{packages:{inFlight:[{id:'P1',acceptanceIds:['C1'],submission:{revision:'r1',manifest:'m'}}]}});
     const event={kind:'submission',revision:'r1',manifest:'m'};
     assert.throws(()=>rework.scope(f.root,f.binding,event,{disposition:'reply',packageRulings:[{id:'P1',accepted:['C1'],remaining:[]}]}),/C1 不能採認/);
-    rework.scope(f.root,f.binding,event,{disposition:'reject',packageRulings:[{id:'P1',accepted:[],failed:['C1'],remaining:[]}]});
+    rework.scope(f.root,f.binding,event,{disposition:'reject',packageRulings:[{id:'P1',accepted:[],failed:['C1'],remaining:[],failureBasis:[{id:'C1',requirement:'reads every page',expected:'all pages within the limit',actual:'ran past the limit',evidence:['case receipt']}]}]});
   });
 
   test(platform+': a real-run package of a criterion with an expectation takes the expectation as its baseline',t=>{

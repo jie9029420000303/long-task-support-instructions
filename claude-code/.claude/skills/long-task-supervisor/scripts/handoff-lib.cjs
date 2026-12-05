@@ -21,7 +21,7 @@ function validateEvent(value){
 }
 // A submission of one segment names it and its criteria (Jay 2026-11-25), as candidate.cjs prints them.
 function segmentOf(value){
-  if(value.kind==='lane_ready')return {segment:value.segment.trim(),branch:value.branch.trim(),commit:value.commit.trim()};
+  if(value.kind==='lane_ready')return {segment:value.segment.trim(),branch:value.branch.trim(),commit:value.commit.trim(),...(value.deliveryId?{deliveryId:value.deliveryId}:{}),...(value.resultId?{resultId:value.resultId}:{})};
   return value.kind==='submission'&&typeof value.segment==='string'?{segment:value.segment,criteria:Array.isArray(value.criteria)?value.criteria:[]}:{};
 }
 function eventLine(value){const item={id:value.id,kind:value.kind,...(value.revision?{revision:value.revision}:{}),...(value.manifest?{manifest:value.manifest}:{}),...segmentOf(value)};return 'LONG_TASK_EVENT '+JSON.stringify(item);}

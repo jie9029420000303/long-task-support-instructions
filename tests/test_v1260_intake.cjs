@@ -102,7 +102,11 @@ test('codex: init writes the confirmed tree, and an unconfirmed one leaves no ru
   const contract={goal:'客戶交易查詢',authorization:'isolated QA',
     criteria:[{id:'A1',requirement:'查得到',source:'需求文件.md:3',verify:'查一位客戶'}],sources:[{path:f.source,sha256:sha(f.source)}]};
   const value={loginSites:[],deploy:null,projectRoot:f.root,allowedRoots:[f.root],supervisorId:'supervisor-thread',executorId:'executor-thread',contract,production:[]};
-  const env={...process.env,CODEX_THREAD_ID:'supervisor-thread',CODEX_TURN_ID:'supervisor-turn',LONG_TASK_QA_ROOT:f.env.LONG_TASK_QA_ROOT};
+  const transcript=path.join(f.root,'sessions','2026','12','02','rollout-2026-12-02T12-00-00-supervisor-thread.jsonl');
+  fs.mkdirSync(path.dirname(transcript),{recursive:true});
+  const statements=[...f.tree().branches.filter(row=>row.settledBy==='jay'),f.tree().confirmed];
+  fs.writeFileSync(transcript,[{type:'session_meta',payload:{id:'supervisor-thread'}},...statements.map(item=>({type:'event_msg',timestamp:item.at,payload:{type:'user_message',message:item.quote}}))].map(row=>JSON.stringify(row)).join('\n')+'\n');
+  const env={...process.env,CODEX_HOME:f.root,CODEX_THREAD_ID:'supervisor-thread',CODEX_TURN_ID:'supervisor-turn',LONG_TASK_QA_ROOT:f.env.LONG_TASK_QA_ROOT};
   const script=path.join(CODEX,'supervise.cjs');
   const unconfirmed=f.tree();delete unconfirmed.confirmed;
   fs.writeFileSync(input,JSON.stringify({...value,intake:unconfirmed}));

@@ -30,7 +30,7 @@ test('the shared spec keeps formal releases for the fixed version and lets unrel
   const spec=read('SPEC.md');
   for(const copy of [CX+'goal-orchestrator/references/spec.md',CL+'long-task-orchestrator/references/spec.md'])assert.equal(read(copy),spec,copy);
   for(const marker of ['31. 候選版與定版','不合併發版分支、不打正式版號、不發 Release','先收進缺陷清單','受監督時由監督判定並通知執行端，執行端不自行發版','定版後各做一次',
-    '照條文在定版後做','預發行版本字串','帶版本內容的文件在定版前列為受阻','跑任何測試','通過才部署、送驗（正式發版留到定版，見不變量 31）',
+    '照條文在定版後做','預發行版本字串','帶版本內容的文件在定版前列為受阻','跑任何測試','區段主線收齊同版、涵蓋本批範圍的兩份結果，確認可交付才交整合線',
     '沒有明確推薦的超出契約目標或範圍的變更','連30分鐘都不要等','先由程式複查 3 分鐘','只在監督已逐條寫明每個未通過條文依賴哪個待決事項、且沒有可派工作包時靜音'])
     assert.ok(spec.includes(marker),marker);
   // The old wording released every interim version and waited 30 minutes for an answer.
@@ -204,7 +204,7 @@ test('collect takes several packages in one validated write and mark --estimate 
       assert.deepEqual(files.map(file=>fs.readFileSync(file,'utf8')),before,p.name);
       assert.throws(()=>cli(['collect',run,state,'B1',r1,'B1',r1]),error=>/named twice/.test(error.stderr),p.name);
       assert.throws(()=>cli(['collect',run,state,'B1',r1,'B2']),error=>/Usage/.test(error.stderr),p.name+': an id without its result file');
-      save(r2,{verdict:{kind:'fail',reason:'A2 measured below target'},status:{list:'completed',handle:'agent:B2',evidence:[report]},acceptance:[{id:'A2',status:'FAIL',evidence:[report]}]});
+      save(r2,{verdict:{kind:'fail',reason:'A2 measured below target',failureBasis:[{id:'A2',requirement:'two',expected:'two records',actual:'one record',evidence:[report]}]},status:{list:'completed',handle:'agent:B2',evidence:[report]},acceptance:[{id:'A2',status:'FAIL',evidence:[report]}]});
       const out=JSON.parse(cli(['collect',run,state,'B1',r1,'B2',r2]));
       assert.deepEqual(out.acceptance,[{id:'A1',status:'PASS'},{id:'A2',status:'FAIL'}],p.name);assert.equal(out.packages.completed,2,p.name);assert.equal(out.packages.inFlight,0,p.name);
       // The failed delivery counts once against its criterion; the next step is a two-step raise, not research yet.

@@ -5,7 +5,7 @@ const crypto=require('node:crypto');
 const acceptance=require('./acceptance-audit.cjs');
 const machine=require('./machine.cjs');
 
-const kinds=['ready_capacity','segment_ready','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn','snapshot_mismatch','untracked_agent','self_work','subagent_build','production_write','unrecorded_activity_review','planning_review','dependency_ready_review',
+const kinds=['ready_capacity','segment_ready','lane_delivery_due','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn','snapshot_mismatch','untracked_agent','self_work','subagent_build','production_write','unrecorded_activity_review','planning_review','dependency_ready_review',
   'submission_due','deploy_due','smoke_ungated','deploy_unchecked','live_test_unscheduled','knowledge_recovery'];
 // Document time budget (Jay 2026-10-15: document work takes at most 1.5x the development time).
 const DOC_BUDGET_RATIO=1.5;

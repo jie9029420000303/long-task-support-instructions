@@ -30,7 +30,9 @@ function approvals(task, state) {
       const {event, decision} = resolved;
       if (resolved.obsolete || !resolved.decisionSha256 || event?.kind !== 'submission' || decision?.eventId !== event.id) continue;
       const final = decision.disposition === 'accept' && current.phase === 'accepted' && lane.id === lanes.MAIN;
-      const at = contract.exactTime(final ? current.acceptedAt || event.at : event.at);
+      // A case may be submitted before the second failure is recorded and accepted afterwards.
+      // Archived runs predate resolvedAt, so retain their conservative submission-time fallback.
+      const at = contract.exactTime((final && current.acceptedAt) || resolved.resolvedAt || event.at);
       if (at === null) continue;
       const partial = ['reply', 'reject'].includes(decision.disposition);
       const ids = final ? (decision.results || []).filter(row => row.status === 'PASS').map(row => row.id)

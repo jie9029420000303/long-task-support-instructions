@@ -26,7 +26,20 @@ const iso=minutesAgo=>new Date(Date.now()-minutesAgo*60000).toISOString();
 async function until(check,ms=12000){const end=Date.now()+ms;while(Date.now()<end){if(check())return;await new Promise(resolve=>setTimeout(resolve,50));}throw Error('Timed out');}
 const route=require(path.join(codex,'dispatch-route.cjs'));
 const instructions=require(path.join(codex,'instructions.cjs'));
-const tempRoot=(t,prefix)=>{const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),prefix)));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root;};
+const fixtureWatchers=new WeakMap();
+function tempRoot(t,prefix){
+  const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),prefix)));
+  t.after(async()=>{
+    const child=fixtureWatchers.get(t);
+    if(child && child.exitCode===null && child.signalCode===null){
+      child.kill('SIGTERM');
+      try{await until(()=>child.exitCode!==null || child.signalCode!==null,3000);}
+      catch{child.kill('SIGKILL');await until(()=>child.exitCode!==null || child.signalCode!==null,3000);}
+    }
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  return root;
+}
 
 test('a problem the mainline can fix goes to it first; still there after its next turn, or back after it cleared, the supervisor hears of it',()=>{
   const issue=(kind,affected)=>({kind,affected,key:kind+':'+affected.join(',')});
@@ -67,10 +80,10 @@ test('an instruction with done closes only when its actions happened after it wa
   const snapshot=submittedAt=>({updatedAt:new Date().toISOString(),packages:{returned:[{id:'P1',acceptanceIds:['A1'],...(submittedAt?{submittedAt}:{})}]}});
   assert.equal(instructions.acted(run,submitted,state,snapshot(null)),false,'activity and a snapshot update alone no longer close it (WebRPA 2026-12-03 12:22)');
   assert.equal(instructions.acted(run,submitted,state,snapshot(iso(5))),false,'submitted before the instruction');
-  assert.equal(instructions.acted(run,submitted,state,snapshot(new Date().toISOString())),true);
+  assert.equal(instructions.acted(run,submitted,state,snapshot(new Date().toISOString())),false,'package submission alone does not prove supervisor receipt');
   save(path.join(run,'segments.json'),{schemaVersion:1,segments:[{id:'S1',criteria:['A1'],dependsOn:[]}]});
   fs.writeFileSync(path.join(run,'lane-handoffs.jsonl'),JSON.stringify({segment:'S1',at:new Date().toISOString()})+'\n');
-  assert.equal(instructions.met(run,submitted,snapshot(null)),true,'a lane handing its segment in submits the segment\'s criteria');
+  assert.equal(instructions.met(run,submitted,snapshot(null)),false,'a historic transport receipt does not transfer all criteria to the supervisor');
   assert.equal(instructions.met(run,{sentAt,done:[{package:'P1',list:'returned'}]},snapshot(null)),true);
   assert.equal(instructions.met(run,{sentAt,done:[{package:'P1',list:'completed'}]},snapshot(null)),false);
   const file=path.join(root,'report.md');fs.writeFileSync(file,'x');fs.utimesSync(file,new Date(sentAt-60000),new Date(sentAt-60000));
@@ -108,7 +121,7 @@ function claudeDispatchFixture(t){
     packages:{ready:[{id:'B2',independent:true,safe:true,dependencies:[],exclusiveResources:[],evidence:['plan:B2']}],inFlight:[],returned:[],blocked:[],completed:[],recurringRework:[]}};
   const notices=path.join(root,'notices'),env={...process.env,LONG_TASK_DISPATCH_HOLD_MS:'0',LONG_TASK_NOTICE_DIR:notices};
   const child=spawn(process.execPath,[path.join(claude,'claude-watch.cjs'),run],{env,stdio:['ignore','pipe','pipe']});
-  t.after(()=>child.kill('SIGTERM'));
+  fixtureWatchers.set(t,child);
   const state=()=>read(path.join(run,'daemon-state.json'));
   const queued=()=>fs.existsSync(notices)?fs.readdirSync(notices).filter(name=>name.endsWith('.json')).flatMap(name=>read(path.join(notices,name)).notices.map(item=>item.text)):[];
   return {run,log,ready,state,queued};
@@ -143,7 +156,7 @@ test('Codex: a protocol_error names the field, its rule and what was written',as
   save(mock,{supervisorId:'supervisor-qa',executorId:'executor-qa',final:'Ready for review.\nLONG_TASK_EVENT {"kind":"submission","revision":"sha256:abc","manifest":"/tmp/manifest.json"}'});
   const child=spawn(process.execPath,[path.join(codex,'native-watch.cjs'),run],{env:{...process.env,CODEX_HOME:path.join(root,'home'),CODEX_APP_TOOLS_SERVER_PATH:path.join(__dirname,'mock-codex-app-server.cjs'),
     MOCK_CODEX_FIXTURE:mock,MOCK_CODEX_SENT:path.join(root,'sent.json'),CODEX_SUPERVISOR_DECISION_POLL_MS:'20'},stdio:['ignore','pipe','pipe']});
-  t.after(()=>child.kill('SIGTERM'));
+  fixtureWatchers.set(t,child);
   await until(()=>read(path.join(run,'daemon-state.json')).pending?.kind==='protocol_error');
   assert.match(read(path.join(run,'daemon-state.json')).pending.protocolReason,/^revision：規定是 sha256: 加 64 位小寫十六進位，這次寫 "sha256:abc"$/);
 });
@@ -162,7 +175,7 @@ test('Claude Code: a protocol_error names the field, its rule and what was writt
   const env={...process.env,CLAUDE_WATCH_SETTLE_MS:'300',CLAUDE_CONFIG_DIR:path.join(root,'claude-config'),CLAUDE_SESSION_ID:supervisorId};
   execFileSync(process.execPath,[path.join(claude,'supervise.cjs'),'init',run,input],{env});
   const child=spawn(process.execPath,[path.join(claude,'claude-watch.cjs'),run],{env,stdio:['ignore','pipe','pipe']});
-  t.after(()=>child.kill('SIGTERM'));
+  fixtureWatchers.set(t,child);
   await until(()=>fs.existsSync(path.join(run,'native-ready.json')));
   line(executorLog,{type:'assistant',uuid:crypto.randomUUID(),message:{id:'msg-'+crypto.randomUUID(),content:[{type:'text',text:'Still working.\nLONG_TASK_EVENT {"kind":"progress"}'}],stop_reason:'end_turn'}});
   await until(()=>read(path.join(run,'daemon-state.json')).pending?.kind==='protocol_error');

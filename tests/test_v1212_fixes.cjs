@@ -31,7 +31,7 @@ test('a delivery judged failed and kept in flight for its redo counts once, and 
     try{
       cli(['from-wp',run,state,'--base',base,'--revision','p1']);
       const report=path.join(root,'report.md');fs.writeFileSync(report,'checked\n');
-      const result=path.join(root,'r.json'),deliver=reason=>save(result,{verdict:{kind:'fail',reason},status:{list:'inFlight',handle:'agent:B2',evidence:[report]},acceptance:[]});
+      const result=path.join(root,'r.json'),deliver=reason=>save(result,{verdict:{kind:'fail',reason,failureBasis:[{id:'A2',requirement:'two',expected:'two records',actual:'one record',evidence:[report]}]},status:{list:'inFlight',handle:'agent:B2',evidence:[report]},acceptance:[]});
       const count=()=>require(path.join(ROOT,p.supervisor,'scripts/rework.cjs')).status(run).map(r=>[r.criterionId,r.failures,r.held]);
       deliver('A2 total off by one row');
       cli(['collect',run,state,'B2',result]);

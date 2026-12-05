@@ -31,7 +31,7 @@ test('resident Codex watcher reads exact final, confirms one delivery, and accep
   const source=path.join(root,'source.txt'),candidate=path.join(root,'candidate.txt'),manifest=path.join(root,'manifest.json');
   fs.writeFileSync(source,'Required output: alpha LF beta LF\n');fs.writeFileSync(candidate,'alpha\nbeta\n');
   save(manifest,{files:[{path:candidate,sha256:sha(candidate)}]});
-  const contract={goal:'Produce exact two-line file',authorization:'Isolated QA',criteria:[{id:'A1',requirement:'Exact two-line file',source:'source.txt:1',verify:'Read bytes'}],sources:[{path:source,sha256:sha(source)}]};
+  const contract={goal:'Produce exact two-line file',authorization:'Isolated QA',criteria:[{id:'A1',requirement:'Exact two-line file',source:'source.txt:1',verify:'Read bytes',verificationPlan:{checkAt:'criterion'}}],sources:[{path:source,sha256:sha(source)}]};
   const run=path.join(root,'run');fs.mkdirSync(run);
   save(path.join(run,'contract.json'),contract);
   const supervisorId='supervisor-qa',executorId='executor-qa';
@@ -54,7 +54,10 @@ test('resident Codex watcher reads exact final, confirms one delivery, and accep
     const receipt=JSON.parse(fs.readFileSync(path.join(run,'receipt-review-executor-turn-1.json')));
     assert.equal(receipt.confirmed,true);
     assert.equal(JSON.parse(fs.readFileSync(sentFile)).length,1);
-    submit(run,{eventId:'executor-turn-1',disposition:'accept',revision:state.pending.revision,
+    const today=new Date();
+    const reviewerLog=path.join(env.CODEX_HOME,'sessions',String(today.getFullYear()),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0'),'rollout-t-'+supervisorId+'.jsonl');
+    const humanQA=require('./fixtures/human-final.cjs')({scripts,run,env,log:reviewerLog,revision:state.pending.revision,script:source,result:candidate,expected:'alpha LF beta LF',actual:fs.readFileSync(candidate,'utf8')});
+    submit(run,{eventId:'executor-turn-1',disposition:'accept',revision:state.pending.revision,humanQA,
       results:[{id:'A1',status:'PASS',method:'Read exact bytes',expected:'alpha LF beta LF',actual:'alpha LF beta LF',evidence:[{path:candidate,sha256:sha(candidate)}]}]},env);
     try {
       await until(()=>JSON.parse(fs.readFileSync(path.join(run,'daemon-state.json'))).phase==='accepted');

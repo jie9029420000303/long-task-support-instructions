@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const {spawnSync} = require('node:child_process');
-const {researchTranscript,countercheckFixture} = require('./fixtures/research-transcript.cjs');
+const {researchTranscript,domainConsultation} = require('./fixtures/research-transcript.cjs');
 const roots = ['claude-code/.claude','codex/.agents'].map(p=>path.resolve(__dirname,'..',p,'skills/long-task-supervisor/scripts'));
 // Research registration is mainline-only; a test run from inside a Codex subagent must not look like one.
 delete process.env.CODEX_THREAD_ID;delete process.env.CODEX_SESSION_ID;
@@ -79,8 +79,8 @@ for (const scripts of roots) {
     assert.match(dispatch(newPackage,1).stderr,/cannot be renamed/);
     Object.assign(newPackage.packages.inFlight[0],{id:'P3',caseIds:['suite-2'],caseMap:{'suite-2':'2'}});
     assert.match(dispatch(newPackage,1).stderr,/C1 已累計 2 次不合格，P3 先不派/);
-    const counter=countercheckFixture(t,root);
-    const researchAgent=researchTranscript({t,root,scripts,steps:[{search:'receipt mismatch test runner'},{text:'https://example.org/test: rerun with the revised candidate'},{text:counter.countercheck.record}]});
+    const counter=domainConsultation(t,root);
+    const researchAgent=researchTranscript({t,root,scripts,steps:[{search:'receipt mismatch test runner'},{text:'https://example.org/test: rerun with the revised candidate'},{text:counter.qaRecords.join(" ")}]});
     const research={...counter,criterionId:'C1',directCauses:['receipt a: FAIL','receipt b: FAIL'],commonCause:'same candidate defect',workPackage:'P2',excluded:'different target excluded',environment:'fixture host, temp RUN',software:'node test runner',
       researchAgent,confidence:'high',sources:[{url:'https://example.org/test'}],selected:'use revised candidate',selectionReason:'the only candidate',
       candidates:[{approach:'use revised candidate',conditions:'same target',risks:'none known',sources:['https://example.org/test']}]};
@@ -88,7 +88,17 @@ for (const scripts of roots) {
     assert.match(call('rework.cjs',['research',root,p('research.json')],1).stderr,/sources 列它依據的外部網址/);
     write(p('research.json'),{...research,directCauses:['receipt b: FAIL']});
     assert.match(call('rework.cjs',['research',root,p('research.json')],1).stderr,/directCauses/);
-    write(p('research.json'),research);call('rework.cjs',['research',root,p('research.json')]);
+    write(p('research.json'),research);
+    const registered=JSON.parse(call('rework.cjs',['research',root,p('research.json')]).stdout);
+    const small=read(p('dispatch.json')),assigned=small.packages.inFlight[0];
+    Object.assign(assigned,{handle:'agent:trial',commit:'abc1234',researchStep:'experiment'});dispatch(small);
+    request('too-early','suite-1','P2');
+    assert.match(formal('reserve',[p('too-early.req'),p('too-early.permit')],1).stderr,/驗證小實驗/);
+    fs.writeFileSync(p('trial.log'),'The revised candidate returns the target case.');
+    write(p('trial.json'),{criterionId:'C1',issueId:registered.issueId,workPackage:'P2',handle:assigned.handle,commit:assigned.commit,
+      ranAt:new Date().toISOString(),outcome:'pass',expected:'the target case',actual:'the target case',evidence:p('trial.log'),
+      sha256:crypto.createHash('sha256').update(fs.readFileSync(p('trial.log'))).digest('hex')});
+    write(p('trial-input.json'),{receipt:p('trial.json')});call('rework.cjs',['experiment',root,p('trial-input.json')]);
     request('d','suite-1','P2');formal('reserve',[p('d.req'),p('d.permit')]);
     request('conflict','suite-1','P2');assert.match(run('conflict','PASS',0,1).stderr,/awaiting its receipt/);
     run('d','PASS');
@@ -103,7 +113,7 @@ for (const scripts of roots) {
   test(platform+' a failed formal run and the mainline judging that package failed count once; another package counts again',t=>{
     const {root,p}=fixture(t,scripts),rework=require(path.join(scripts,'rework.cjs')),binding=read(p('binding.json'));
     fs.writeFileSync(p('acceptance-history.jsonl'),JSON.stringify({kind:'verdict',criterionId:'C1',outcome:'FAIL',source:'formal',packageId:'P1',attemptId:'a',reason:'FAIL',at:'2025-01-01T00:00:00Z'})+'\n');
-    const judge=id=>rework.verdictRows(root,binding,{id,verdict:{kind:'fail',reason:'result wrong',criteria:['C1']},before:{acceptanceIds:['C1']}});
+    const judge=id=>rework.verdictRows(root,binding,{id,verdict:{kind:'fail',reason:'result wrong',criteria:['C1'],failureBasis:[{id:'C1',requirement:'formal result',expected:'valid receipt',actual:'invalid receipt',evidence:['receipt']}]},before:{acceptanceIds:['C1']}});
     assert.deepEqual(judge('P1'),[]);
     assert.equal(judge('P2').length,1);
     // An outside cause is recorded for the outside count in a row, never as a failure (Jay 2026-11-30 D32).

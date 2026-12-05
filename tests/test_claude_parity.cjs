@@ -243,6 +243,7 @@ test('a pause stops clock wakes but the executor\'s own events still arrive; res
     final(f,'Done with step 1.\nLONG_TASK_EVENT {"kind":"question"}');
     await until(()=>pending(f)?.kind==='question');
     await stopWatch(child);
+    line(f.supervisorLog,{type:'user',origin:{kind:'human'},timestamp:new Date().toISOString(),message:{content:'繼續'}});
     assert.equal(cmd(f,'resume','繼續').resumed,true);
     assert.equal(fs.existsSync(path.join(f.run,'PAUSED.json')),false);
     const history=JSON.parse(fs.readFileSync(path.join(f.run,'pause-history.jsonl'),'utf8').trim());
@@ -297,7 +298,8 @@ test('a rate limit is a known wait: no silence wake while it runs, one wake at i
     message:{id:'rl',model:'<synthetic>',stop_reason:'stop_sequence',content:[{type:'text',text:notice}]}});
   let child=start(f);
   try{
-    await watching(f);await sleep(500);
+    await until(()=>read(f.statePath).rateLimit?.until>Date.now());
+    await sleep(500);
     assert.equal(pending(f),null,'the executor and supervisor share the subscription limit; waking now only fails');
     assert.ok(read(f.statePath).rateLimit.until>Date.now());
     assert.match(fs.readFileSync(path.join(f.run,'監督儀表板.md'),'utf8'),/限速中/);

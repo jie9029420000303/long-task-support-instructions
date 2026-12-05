@@ -303,12 +303,12 @@ test('a criterion whose packages are all back 30 minutes and not submitted is ra
   const back=extra=>({id:'P1',acceptanceIds:['A1'],collectedAt:iso(31),...extra});
   assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back()]})),['A1']);
   assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back({collectedAt:iso(10)})]})),[],'not 30 minutes yet');
-  assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back({submittedAt:iso(5)})]})),[],'submitted after the last collection');
+  assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back({submittedAt:iso(5)})]})),['A1'],'package registration alone is not supervisor receipt');
   assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back()],inFlight:[{id:'P2',acceptanceIds:['A1']}]})),[],'another package still covers it');
   assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back({collectedAt:undefined})]})),[],'collected before v1.29.0, with no time to judge');
   assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back()]},'PASS')),[]);
   save(path.join(run,'segments.json'),{schemaVersion:1,segments:[{id:'S1',criteria:['A1'],dependsOn:[]}]});
   fs.writeFileSync(path.join(run,'lane-handoffs.jsonl'),JSON.stringify({segment:'S1',at:iso(5)})+'\n');
-  assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back()]})),[],'a lane handed its segment in');
+  assert.deepEqual(acceptance.submissionDue(run,snap({returned:[back()]})),['A1'],'a lane handoff is not supervisor receipt');
 });
 

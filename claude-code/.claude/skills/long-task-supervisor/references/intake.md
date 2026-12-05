@@ -1,5 +1,7 @@
 # 開案追問（使用者 2026-12-02 選 9A、10A、11A）
 
+契約驗收條文與驗證計畫的寫法見[開案條文與驗證計畫](acceptance.md#開案條文與驗證計畫)。
+
 監督開案時用決策樹把需求問清楚，樹走完、Jay 確認雙方理解一致才寫契約。只用在開案，開案後要問 Jay 的事照待決帳流程。決策樹與分輪問的做法改寫自 Matt Pocock 的 grilling 技能（MIT 授權）。
 
 起因：原本開案只核對五項有沒有寫，文件寫了、卻沒想到會互相衝突的地方要到執行中才發現。Julie v1.7.0 的規格要求送件規格檔過 Jev 入口檢查，Jev 卻擋下規格自己的改動句，到測試時才由執行主線提出。
@@ -19,6 +21,12 @@
 3. **決定先篩代決**：規格與授權範圍內的決定由監督照代決原則決定，在樹上記依據與改回方法；在技術做法之間選擇的要附專家問答紀錄。只有「仍要問」清單上的事、樹根不清楚之處和開工待決（登入、授權缺口）交 Jay。
 4. **分輪問 Jay**：每輪把前提都已定的題目一次問完，每題照情境、現況、選項（標推薦）、效果四段寫。題目的答案要等同一輪另一題才能確定的，留到下一輪。事實不問 Jay。
 5. **樹走完才寫契約**：每個分支都定了，問 Jay 一句雙方理解是否一致，他確認後才寫契約、環境表、效率預期、部署登記（init 的 `deploy`）與區段表（每段的短測依賴圖 `smoke` 與要 Jay 當下配合的 `liveTests`，格式見 formats「區段表」）。研究結果推翻已定的分支，就補問一輪。
+
+每次開案先整合研究代理的查證與獨立反證。監督在 `priorArt.assessment` 說明這些結果如何支持目的、安全、效率及環境，`reviewedAt` 記實際判讀時間（含時區）；Jay 隨後確認，`intake.confirmed.at` 記下確認時間。開新區段或續接沿用開案紀錄。研究代理收回的領域專家與反證問答都列入 `priorArt.qaRecords`；五個技術領域全不適用時附 `noApplicableDomain` 並自行上網查。
+
+主要元件在 `priorArt.components` 逐一登記 `name`、`choice`（`adopt` 直接採用、`adapt` 改造、`build` 自建）、`reason` 及 `references`（引用同一份研究查核過的網址）。自建另寫 `gap` 說明現成選項與需求的差距；找不到任何現成選項時記 `priorArt.notFound`。無主要元件可評估時填空陣列並記 `noComponents` 理由。監督與專家判斷適用性，程式核對來源、選型與時間順序。
+
+契約明定「每次送驗」或「定版才驗」的條文，在 `verificationPlan.checkAt` 分別寫 `eachSubmission` 或 `final`；其餘填 `criterion`，送該條時核對。舊案依有效原文用 `verification-plan` 登記，操作見 acceptance.md。
 
 ## 寫進 init
 
@@ -42,6 +50,6 @@
 - 每個分支都要有 `settledBy`：`source` 要附來源文件與原文（文字檔會核對原文在檔案裡）；`jay` 要附原話與時間；`expert` 要附問答紀錄；`supervisor` 要附依據、改回方法與 `technical`，在技術做法之間選擇時另附問答紀錄。
 - `dependsOn` 只能指向樹上的分支，不能形成循環。
 - `lanes` 寫 Jay 確認的最多同時執行對話數（含整合線，至少 1；一個區段一個對話），分支 `lanes` 只能用 `source` 或 `jay` 定。init 把它記成 `RUN/lanes.json`，同時在做的對話不能超過它。
-- `confirmed` 要有 Jay 確認理解一致的原話與時間。
+- `confirmed` 與各 `settledBy: "jay"` 分支，照錄本案監督對話中真人的原話和原始時間（含時區）。程式讀回原訊息及時間；監督判讀其語意，最終確認須在研究判讀後。外部答覆可加 `external: {source, author, locator, review}` 指定本案契約已登記的來源檔、回答人、位置與監督判讀。原件為圖像時另附可比對的 `transcript` 絕對路徑；原件採其他時間格式可填 `timestamp` 原文。
 
-通過後寫成 `RUN/intake.json`，續接的 run 會一起帶過去。
+開案通過後保存 `RUN/prior-art.json`（研究原件）和 `RUN/intake.json`（決策與真人確認）。同一任務用 `inheritFrom` 續接時原樣帶過兩份紀錄。

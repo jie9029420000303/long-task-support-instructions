@@ -19,7 +19,7 @@
 
 正式實測 FAIL 由 `formal-case.cjs` 自動計入該案例的驗收條文（`rework.cjs`，和子代理交付的不合格算同一個計數，同一份交付不重複計；INCONCLUSIVE、BLOCKED 不計）。條文有效率預期時，實跑超過該案例上限不能記 PASS，記 FAIL 後同一條文同一候選版只計一次（見 acceptance「效率預期」）。同一條文累計到第 2、4、6 次，`select` 把它的案例列進 `held`（reason `research`），`run` 不發下一次許可；其他條文的案例照常。執行主線派研究子代理（用執行主線當下的模型與推理）先照 tech-experts 的「開專家的方法」問專家、整合後判信心並唯讀分析，主線選定方案，研究後重做的工作包第一步做驗證小實驗；實驗仍遵守本案授權、禁令與原驗收條文。監督在送驗時查核證據，或在研究交回後逾期未見後續工作包或進展時督促執行端。
 
-以 `node scripts/rework.cjs research RUN RESEARCH.json` 登記以下內容，登記後解除擋下（次數不歸零；第 6 次另等使用者裁決）。研究再問專家 2 輪仍沒有信心時，confidence 寫 none 照實登記，這條改等監督決定，繼續其他工作。錯字、設定值這類不涉及技術判斷的小修，或補做實測就能佐證時，執行主線把理由交監督核可，由監督用 `node scripts/rework.cjs waive RUN WAIVE.json` 登記，寫 criterionId、directCauses 與 reason。
+以 `node scripts/rework.cjs research RUN RESEARCH.json` 登記當輪回答。可試做才放行，正式次數不歸零；有新證可取就續問，無法試做且無新證可取或已追加兩輪仍無可行路線時轉問監督；第 6 次完成研究後等使用者裁決。錯字、設定值這類不涉及技術判斷的小修，或補做實測就能佐證時，執行主線把理由交監督核可，由監督用 `node scripts/rework.cjs waive RUN WAIVE.json` 登記，寫 criterionId、directCauses 與 reason。
 
 | 欄位 | 填寫內容 |
 |---|---|
@@ -33,7 +33,7 @@
 | sources | 專家或研究子代理查到的外部網址（每筆 url）；查閱時間由程式從問答紀錄或研究子代理的執行紀錄取 |
 | candidates | 候選方案，每項寫 approach（做法）、conditions（適用條件）、risks（風險）與 sources（依據的網址，要列在 sources 裡） |
 | selected、selectionReason | 照抄選定候選方案的 approach，以及為什麼選它 |
-| confidence、innerRounds | 信心判定 high、low 或 none，與內圈再問的輪數；none 要 innerRounds 2 與 noConfidenceReason，candidates 可空、免 workPackage |
+| confidence、innerRounds | 信心判定 high、low 或 none。每次研究只回交當輪；程式從同一問題的全案紀錄計輪，可省略 innerRounds。需問下一輪填 followup；無法試且無新證填 exhausted。詳見執行技能 execution.md。 |
 | workPackage | 已登記在派工表的後續工作包 ID |
 
 程式核對紀錄、欄位、問答紀錄與研究子代理的執行紀錄（要有問答紀錄或網路搜尋，問答紀錄路徑要出現在研究子代理的紀錄裡，來源要出現在問答紀錄或第一次搜尋之後，候選方案要有依據來源），只有執行主線能登記（子代理呼叫會被擋下）。證據是否支持解法，由執行主線在整合時及監督在送驗時查核。

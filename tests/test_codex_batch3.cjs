@@ -65,7 +65,7 @@ test('Jay\'s pause stops every model wake that a quiet run would otherwise cause
     const board=path.join(paused.run,'監督儀表板.md');await until(()=>fs.existsSync(board));
     const text=fs.readFileSync(board,'utf8');
     assert.match(text,/背景監看：運作中/);assert.match(text,/使用者暫停中/);assert.match(text,/執行對話權限：不需逐項審查（是否可操作依實際工具結果）/);assert.doesNotMatch(text,/疑似審查拒絕紀錄/);
-    const resumed=JSON.parse(execFileSync(process.execPath,[path.join(scripts,'supervise.cjs'),'resume',paused.run],{env:paused.env,encoding:'utf8'}));
+    const resumed=JSON.parse(execFileSync(process.execPath,[path.join(scripts,'supervise.cjs'),'resume',paused.run,'繼續'],{env:paused.env,encoding:'utf8'}));
     assert.equal(resumed.resumed,true);assert.equal(fs.existsSync(path.join(paused.run,'PAUSED.json')),false);
     assert.equal(fs.readFileSync(path.join(paused.run,'pause-history.jsonl'),'utf8').includes('先暫停'),true,'the pause and its words stay on record');
   }finally{await quiet.stop();await paused.stop();}
