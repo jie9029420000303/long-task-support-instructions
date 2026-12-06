@@ -89,7 +89,8 @@ if(verb==='auto-switch'){
     await policy.sharedCycle(ledger,policy.READ_EVERY_MS,probe,()=>true);
     assert.equal(calls,4,'a second watcher does not repeat the completed check in the same interval');
 
-    setRosterQuota(null);
+    setRosterQuota(input(1));
+    value=null;
     cycle=await policy.sharedCycle(ledger,0,probe,()=>true);
     assert.equal(row().paused,true,'failure after a managed release pauses it again');
     assert.equal(cycle.retry,true);
@@ -130,6 +131,13 @@ if(verb==='auto-switch'){
     assert.equal(row().paused,true);
     assert.equal(calls,probeBefore);
     assert.equal(read(ledger).accounts.shared,undefined);
+
+    // A legacy exemption is not evidence that the watcher owns a later manual pause.
+    save(ledger,{accounts:{shared:{state:'released',provider:'anthropic',until:reset}}});
+    await policy.sharedCycle(ledger,0,probe,()=>true);
+    assert.equal(read(ledger).accounts.shared,undefined);
+    assert.equal(row().paused,true);
+    assert.equal(calls,probeBefore);
   }finally{
     for(const [key,value] of Object.entries(old))if(value===undefined)delete process.env[key];else process.env[key]=value;
     fs.rmSync(dir,{recursive:true,force:true});
@@ -158,25 +166,32 @@ for(const provider of ['anthropic','openai'])test(provider+' installed OpenCodex
   const bridges=roots.map(root=>path.resolve(__dirname,'..',root,'shared-quota-bridge.ts'));
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lt-shared-opencodex-'));
   const run=path.join(dir,'run'), ledger=path.join(dir,'stops.json'), roster=path.join(dir,'roster.json');
-  const preload=path.join(dir,'preload.ts'), cli=path.join(dir,'ocx');
+  const preload=path.join(dir,'preload.ts'), cli=path.join(dir,'bin','ocx');
+  const wrapper=path.join(dir,'node_modules/bun/bin/bun.exe');
+  const lists=path.join(dir,'refresh.log');
   const reset=Date.now()+2*day;
   const put=(file,data)=>fs.writeFileSync(file,JSON.stringify(data),{mode:0o600});
   try{
     fs.mkdirSync(run);
-    const slot={id:'shared',provider,label:'共用帳戶',paused:true,autoSwitchThresholdOverride:55,quota:null};
+    fs.mkdirSync(path.dirname(cli));
+    fs.mkdirSync(path.dirname(wrapper),{recursive:true});
+    fs.symlinkSync(path.join(actualPackage,'src'),path.join(dir,'src'),'dir');
+    fs.writeFileSync(wrapper,'#!/bin/sh\nexec "'+bun+'" --preload "'+preload+'" "$@"\n',{mode:0o700});
+    const slot={id:'shared',provider,label:'共用帳戶',paused:false,autoSwitchThresholdOverride:55,quota:null};
     put(roster,{accounts:[slot]});
-    put(ledger,{accounts:{shared:{state:'paused',label:slot.label,resetAt:reset,pausedAt:Date.now()-day}}});
-    put(path.join(dir,'auth.json'),{anthropic:{activeAccountId:'shared',accounts:[{
+    put(ledger,{accounts:{shared:{state:'released',label:slot.label,provider,until:reset,at:Date.now()-day}}});
+    if(provider==='anthropic')put(path.join(dir,'auth.json'),{anthropic:{activeAccountId:'shared',accounts:[{
       ...slot,alias:slot.label,addedAt:Date.now(),credential:{access:'fixture-token',refresh:'fixture-refresh',expires:Date.now()+day},
     }]}});
-    put(path.join(dir,'config.json'),{codexAccounts:[{id:'shared',isMain:false,email:'fixture@example.invalid'}],
-      pausedCodexAccountIds:['shared'],codexAccountPauseState:{shared:{revision:'fixture-pause'}}});
+    put(path.join(dir,'config.json'),{codexAccounts:provider==='openai'?[{id:'shared',isMain:false,alias:slot.label,email:'fixture@example.invalid'}]:[],
+      codexAccountAutoSwitchThresholds:{shared:55}});
     put(path.join(dir,'codex-accounts.json'),{shared:{generation:1,credential:{accessToken:'fixture-token',
       refreshToken:'fixture-refresh',expiresAt:Date.now()+day,chatgptAccountId:'fixture-upstream'}}});
     // Use the provider's production decoder and production account selector. The network stub
     // asserts what the selector sees during the provider request, before it returns quota.
     fs.writeFileSync(preload,`
 import assert from 'node:assert/strict';
+import {appendFileSync} from 'node:fs';
 const base=process.env.TEST_OPENCODEX_PACKAGE;
 const { getAccountSet }=await import(base+'/src/oauth/store.ts');
 const { getEligibleAnthropicAccounts, resolveAnthropicAccountForSession }=await import(base+'/src/oauth/anthropic-routing.ts');
@@ -184,51 +199,137 @@ const {loadConfig}=await import(base+'/src/config.ts');
 const {getEligiblePoolAccounts}=await import(base+'/src/codex/routing/selection.ts');
 globalThis.fetch=async(url,init)=>{
   await Bun.sleep(80);
+  const used=Number(process.env.TEST_QUOTA_RESPONSE);
+  const fail=process.env.TEST_QUOTA_RESPONSE==='fail';
   if(process.env.TEST_QUOTA_PROVIDER==='openai'){
     assert.equal(String(url),'https://chatgpt.com/backend-api/wham/usage');
     assert.equal(new Headers(init.headers).get('authorization'),'Bearer fixture-token');
     assert.equal(loadConfig().pausedCodexAccountIds.includes('shared'),true);
     assert.equal(getEligiblePoolAccounts(loadConfig(),'__main__').includes('shared'),false);
+    appendFileSync(process.env.TEST_QUOTA_PROBE_LOG,'openai\\n');
+    if(fail)return Response.json({error:'usage unavailable'},{status:503});
     return Response.json({plan_type:'pro',rate_limit:{allowed:true,limit_reached:false,
       primary_window:{used_percent:1,limit_window_seconds:18000,reset_at:Math.floor(Date.now()/1000+3600)},
-      secondary_window:{used_percent:69,limit_window_seconds:604800,reset_at:Math.floor(${reset}/1000)}}});
+      secondary_window:{used_percent:used,limit_window_seconds:604800,reset_at:Math.floor(${reset}/1000)}}});
   }
   assert.equal(String(url),'https://api.anthropic.com/api/oauth/usage');
   assert.equal(init.headers.Authorization,'Bearer fixture-token');
   assert.equal(getAccountSet('anthropic').accounts[0].paused,true);
   assert.equal(getEligibleAnthropicAccounts().includes('shared'),false);
   assert.equal(resolveAnthropicAccountForSession('test',loadConfig(),Date.now(),{accounts:['shared'],fallback:false}).accountId,null);
-  return Response.json({seven_day:{utilization:69,resets_at:new Date(${reset}).toISOString()}});
+  appendFileSync(process.env.TEST_QUOTA_PROBE_LOG,'anthropic\\n');
+  if(fail)return Response.json({error:'usage unavailable'},{status:503});
+  return Response.json({seven_day:{utilization:used,resets_at:new Date(${reset}).toISOString()}});
 };
 `);
-    fs.writeFileSync(cli,`#!/usr/bin/env node
-const fs=require('node:fs');
+    const probeLog=path.join(dir,'probes.log');
+    fs.writeFileSync(cli,`#!${bun}
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const base=process.env.TEST_OPENCODEX_PACKAGE;
+const { loadConfig, saveConfig }=await import(base+'/src/config.ts');
+const { setCodexAccountPaused }=await import(base+'/src/codex/account-pause.ts');
+const { setCodexAccountAutoSwitchThresholdOverride }=await import(base+'/src/codex/account-auto-switch.ts');
+const { setAccountPaused, setAnthropicAccountThreshold }=await import(base+'/src/oauth/store.ts');
 const [,,kind,verb,provider]=process.argv;
 const file=process.env.TEST_QUOTA_ROSTER;
 const state=JSON.parse(fs.readFileSync(file));
 const slot=state.accounts[0];
-if(kind==='account'&&verb==='list')console.log(JSON.stringify(provider===process.env.TEST_QUOTA_PROVIDER?state:{accounts:[]}));
-else if(kind==='account'&&verb==='auto-switch'){
+if(kind==='agent'&&verb==='status')console.log(JSON.stringify({plaintextV2AgentMessages:true}));
+else if(kind==='account'&&verb==='list'){
+  assert.deepEqual(process.argv.slice(5),['--quota','--refresh','--json']);
+  fs.appendFileSync(process.env.TEST_QUOTA_LISTS,provider+'\\n');
+  const accounts=provider===process.env.TEST_QUOTA_PROVIDER?[slot]:[];
+  if(provider==='openai')accounts.push({id:'__main__',provider,plan:'prolite',label:'prolite',paused:false,
+    quota:{weeklyPercent:99,weeklyResetAt:Math.floor(${reset+day}/1000)}});
+  console.log(JSON.stringify({accounts}));
+}else if(kind==='account'&&verb==='auto-switch'){
   if(process.argv[5]==='threshold'){
     slot.autoSwitchThresholdOverride=Number(process.argv[6]);
+    if(provider==='anthropic')assert.equal(await setAnthropicAccountThreshold(slot.id,slot.autoSwitchThresholdOverride),true);
+    else {
+      const config=loadConfig();
+      setCodexAccountAutoSwitchThresholdOverride(config,slot.id,slot.autoSwitchThresholdOverride);saveConfig(config);
+    }
     fs.writeFileSync(file,JSON.stringify(state));
   }
   console.log(JSON.stringify({autoSwitchThresholdOverride:slot.autoSwitchThresholdOverride}));
-}else if(kind==='account'&&verb==='resume'&&process.argv.includes('--if-healthy')){
-  slot.paused=false;
+}else if(kind==='account'&&(verb==='pause'||verb==='resume')){
+  if(verb==='resume')assert.ok(process.argv.includes('--if-healthy'));
+  slot.paused=verb==='pause';
+  if(provider==='anthropic')assert.notEqual((await setAccountPaused(provider,slot.id,slot.paused)).status,'not-found');
+  else {
+    const config=loadConfig();setCodexAccountPaused(config,slot.id,slot.paused);saveConfig(config);
+  }
   fs.writeFileSync(file,JSON.stringify(state));
 }else process.exit(2);
 `,{mode:0o700});
-    // Two different platform watchers reach the same ledger at the same time. Exactly one
-    // may read and change the account. The other rechecks the journal inside the shared lock.
-    const results=await Promise.all(bridges.map(bridge=>execFile(bun,
-      ['--preload',preload,bridge,actualPackage,ledger,'1800000',run,String(process.pid)],{
-        env:{...process.env,OPENCODEX_HOME:dir,LONG_TASK_TEMP_ROOT:path.join(dir,'unrelated-temp'),
-          OPENCODEX_OCX_BIN:cli,TEST_QUOTA_ROSTER:roster,TEST_QUOTA_PROVIDER:provider},encoding:'utf8',timeout:15000,
-    })));
-    const cycles=results.map(result=>JSON.parse(result.stdout));
+    const env={...process.env,OPENCODEX_HOME:dir,LONG_TASK_TEMP_ROOT:path.join(dir,'unrelated-temp'),
+      OPENCODEX_OCX_BIN:cli,LONG_TASK_ACCOUNT_STOPS_FILE:ledger,TEST_QUOTA_ROSTER:roster,TEST_QUOTA_PROVIDER:provider,
+      TEST_QUOTA_PROBE_LOG:probeLog,TEST_QUOTA_LISTS:lists};
+    delete env.LONG_TASK_CLAUDE_QUOTA_FILE;
+    const runBridge=async(bridge,usage,interval=0)=>{
+      const result=await execFile(bun,['--preload',preload,bridge,actualPackage,ledger,String(interval),run,String(process.pid)],{
+        env:{...env,TEST_QUOTA_RESPONSE:String(usage)},encoding:'utf8',timeout:20000,
+      });
+      return JSON.parse(result.stdout);
+    };
+    const paused=()=>JSON.parse(fs.readFileSync(roster)).accounts[0].paused;
+    const selector=path.join(dir,'selector.ts');
+    fs.writeFileSync(selector,`
+const base=process.env.TEST_OPENCODEX_PACKAGE;
+const {getEligibleAnthropicAccounts}=await import(base+'/src/oauth/anthropic-routing.ts');
+const {getEligiblePoolAccounts}=await import(base+'/src/codex/routing/selection.ts');
+const {loadConfig}=await import(base+'/src/config.ts');
+console.log(JSON.stringify((process.env.TEST_QUOTA_PROVIDER==='anthropic'?
+  getEligibleAnthropicAccounts():getEligiblePoolAccounts(loadConfig(),'__main__')).includes('shared')));
+`);
+    const inRotation=async()=>JSON.parse((await execFile(bun,[selector],{env,encoding:'utf8',timeout:5000})).stdout);
+    // Legacy release records with a future reset must be re-paused. Both platforms
+    // participate, but only one may read usage for the same round.
+    fs.writeFileSync(path.join(run,'PAUSED.json'),'{}');
+    assert.deepEqual(await runBridge(bridges[1],91),{skipped:true,retry:false});
+    assert.equal(fs.existsSync(lists),false);
+    assert.equal(await inRotation(),true);
+    fs.unlinkSync(path.join(run,'PAUSED.json'));
+    const cycles=await Promise.all(bridges.map(bridge=>runBridge(bridge,91,1800000)));
     assert.equal(cycles.filter(cycle=>cycle.skipped).length,1);
-    assert.deepEqual(cycles.flatMap(cycle=>cycle.actions||[]).map(action=>action.type),['resume']);
-    assert.equal(JSON.parse(fs.readFileSync(roster)).accounts[0].paused,false);
+    assert.equal(paused(),true);
+    assert.equal(JSON.parse(fs.readFileSync(ledger)).accounts.shared.state,'paused');
+    assert.equal(fs.readFileSync(probeLog,'utf8').trim(),provider);
+    assert.equal(await inRotation(),false);
+    const unavailable=await runBridge(bridges[1],'fail');
+    assert.equal(unavailable.retry,true);
+    assert.equal(paused(),true,'failed direct read leaves the shared account out');
+    assert.equal(await inRotation(),false);
+    const codexQuota=path.resolve(__dirname,'..',roots[0],'claude-quota.cjs');
+    const source=`
+const quota=require(process.argv[1]), state={};
+quota.refresh(state,Date.now(),process.argv[2]).then(()=>{
+  console.log(JSON.stringify(state.claudeQuota));
+}).catch(error=>{console.error(error);process.exitCode=1;});
+`;
+    const active=await execFile(process.execPath,['-e',source,codexQuota,run],{
+      env:{...env,TEST_QUOTA_RESPONSE:'70'},encoding:'utf8',timeout:20000,
+    });
+    const dashboard=JSON.parse(active.stdout);
+    assert.equal(dashboard.readError,undefined);
+    assert.equal(dashboard.openai.held,true,'the private OpenAI subscription floor still gates long tasks');
+    assert.equal(dashboard.openai.resetAt,Math.floor((reset+day)/1000)*1000);
+    assert.deepEqual(fs.readFileSync(lists,'utf8').trim().split('\n').sort(),
+      ['anthropic','openai','anthropic','openai','anthropic','openai'].sort());
+    assert.equal(paused(),true,'at the line it stays out');
+    assert.equal(await inRotation(),false);
+    const low=await runBridge(bridges[1],69);
+    assert.deepEqual(low.actions.map(action=>action.type),['resume']);
+    assert.equal(paused(),false);
+    assert.equal(await inRotation(),true,'OpenCodex can pick the safely released slot');
+    assert.equal(JSON.parse(fs.readFileSync(ledger)).thresholds.shared.base,55);
+    // A successful release is also rechecked, under the same exclusion, on the next cycle.
+    await runBridge(bridges[0],91);
+    assert.equal(paused(),true);
+    assert.equal(await inRotation(),false);
+    assert.ok(fs.readFileSync(probeLog,'utf8').trim().split('\n').length>=5);
+
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

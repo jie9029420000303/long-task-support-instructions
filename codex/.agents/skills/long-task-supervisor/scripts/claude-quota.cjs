@@ -200,19 +200,25 @@ async function refresh(state,now=Date.now(),run=null,{force=false,manageShared=t
       if(actions.some(action=>!action.error))saveStops(file,ledger);
       return {ledger,reading,actions};
     }
-    if(!run||!manageShared)return {ledger:loadStops(file),reading:await read(),actions:[]};
+    if(!run)return {ledger:loadStops(file),reading:await read(),actions:[]};
+    if(!manageShared)return {skipped:true};
     try{
-      const result=await runSharedCycle(run);
-      if(!result.skipped)return result;
-      return {ledger:loadStops(file),reading:await read(),actions:[]};
+      return await runSharedCycle(run);
     }catch(error){
-      return {ledger:loadStops(file),reading:await read(),actions:[{type:'recheck',label:'共用帳戶',error:error.message}]};
+      return {ledger:loadStops(file),reading:{anthropic:{error:error.message},openai:null},
+        actions:[{type:'recheck',label:'共用帳戶',error:error.message}]};
     }
   };
   const [cycle,plain,credit]=await Promise.all([readForRun(),plaintext(),openrouterCredit()]);
+  // Another watcher owns the protected read. A second unrestricted quota read
+  // would race with its pause and could probe an account already back in rotation.
+  if(cycle.skipped){
+    state.claudeQuota={...(known||{at:now,step:0,available:null,ladder:LADDER,accounts:[]}),
+      nextReadAt:now+RETRY_MS,settings:settingsFingerprint(),plaintext:plain,openrouter:credit};
+    return known?.plaintext?.enabled!==plain.enabled||known?.openrouter?.exhausted!==credit?.exhausted;
+  }
   ({ledger,reading,actions}=cycle);
-  // Active cycles normalize in place. Read-only callers and lock losers receive the raw
-  // OpenCodex roster, which may already hold our release threshold.
+  // The raw OpenCodex roster may still show our effective release threshold.
   for(const provider of new Set([reading.anthropic,reading.openai])){
     for(const account of provider?.accounts||[]){
       if(ledger.thresholds)account.autoSwitchThresholdOverride=originalLine(account,ledger);
@@ -241,7 +247,7 @@ async function refresh(state,now=Date.now(),run=null,{force=false,manageShared=t
   const resets=[result.nextResetAt,result.openai.resetAt].filter(at=>Number.isFinite(at)&&at>now);
   result.nextResetAt=resets.length?Math.min(...resets):null;
   result.nextReadAt=actions.some(action=>action.error)?now+RETRY_MS:nextReadAt(result,now);
-  result.settings=settings;
+  result.settings=settingsFingerprint();
   result.plaintext=plain;
   result.openrouter=credit;
   const changed=!known||known.step!==result.step||known.openai?.held!==result.openai.held||known.plaintext?.enabled!==plain.enabled||
@@ -261,7 +267,7 @@ function describe(quota){
   const next=LADDER[quota.step];
   const why=quota.step===0?'各角色用順位第一站':'降級第 '+quota.step+' 階（'+(quota.available===null?'可用量算不出來':'低於 '+LADDER[Math.min(quota.step,LADDER.length)-1]+'%')+(quota.fiveHourStep?'，另因 5 小時額度都已用到 '+FIVE_HOUR_HIGH+'% 多降一階':'')+'）'+
     '：子代理退 '+floorOf(quota,'subagent')+' 站、監督退 '+floorOf(quota,'supervisor')+' 站、執行主線退 '+floorOf(quota,'executor')+' 站';
-  const stops=(quota.stops||[]).map(s=>s.label+' 是共用帳號，週用量到停用線 '+s.line+'%，已暫停到 '+when(s.resetAt)+' 重置');
+  const stops=(quota.stops||[]).map(s=>s.label+' 是共用帳號'+(Number.isFinite(s.line)?'，週用量停用線 '+s.line+'%':'')+'，目前暫停，下一次額度讀取時重判');
   const released=(quota.accounts||[]).filter(r=>r.setLine!==undefined).map(r=>r.label+' 是共用帳號，'+when(r.weeklyResetAt)+' 重置前 3 天停用線從 '+r.setLine+'% 逐步放到 100%，目前 '+r.line+'%');
   const failed=(quota.stopActions||[]).filter(a=>a.error).map(a=>a.label+(a.type==='pause'?' 暫停':' 恢復')+'失敗：'+a.error);
   return 'Agent 可用量 '+share+'（停用線以上留給你）：'+why+(next!==undefined&&quota.available!==null?'；低於 '+next+'% 再降一階':'')+

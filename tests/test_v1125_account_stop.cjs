@@ -53,17 +53,17 @@ test('only a shared account with its own threshold is paused, and only once its 
   assert.deepEqual(quota.planStops(stale,empty,now),[],'a reading from a week that already ended is not current');
 });
 
-test('a paused account is resumed after its weekly reset; one Jay paused never is, and one Jay resumed stays in use until its reset',()=>{
+test('a watcher pause needs current evidence and being unpaused grants no weekly exemption',()=>{
   const now=Date.now();
   const ours={accounts:{bb:{state:'paused',label:'b',line:50,pausedAt:now-HOUR,resetAt:now+DAY}}};
   assert.deepEqual(quota.planStops(reading(now,{bPaused:true}),ours,now),[],'before the reset it stays paused');
   assert.deepEqual(quota.planStops(reading(now+DAY,{bPaused:true,b:0,bReset:now+8*DAY}),ours,now+DAY).map(a=>a.type),['resume']);
   assert.deepEqual(quota.planStops(reading(now+3*DAY,{b:0,wwReset:now+2*DAY}),{accounts:{}},now+3*DAY),[],'a***e was paused by Jay: past its reset it is still not resumed');
   const released=quota.planStops(reading(now,{bPaused:false,b:60}),ours,now);
-  assert.deepEqual(released.map(a=>[a.type,a.until]),[['released',now+DAY]],'Jay resumed it himself: it is not paused again');
-  assert.deepEqual(quota.planStops(reading(now,{b:70}),{accounts:{bb:{state:'released',until:now+DAY}}},now),[],'still before its reset: left in use');
+  assert.deepEqual(released.map(a=>a.type),['pause'],'a previously paused account that is over the line must be stopped again');
+  assert.deepEqual(quota.planStops(reading(now,{b:70}),{accounts:{bb:{state:'released',until:now+DAY}}},now).map(a=>a.type),['pause'],'legacy records no longer bypass the current line');
   const justPaused={accounts:{bb:{state:'paused',pausedAt:now-10000,resetAt:now+DAY}}};
-  assert.deepEqual(quota.planStops(reading(now,{bPaused:false}),justPaused,now),[],'a reading taken at the moment of the pause is not mistaken for Jay resuming it');
+  assert.deepEqual(quota.planStops(reading(now,{bPaused:false}),justPaused,now).map(a=>a.type),['pause'],'a previously paused account that reappears active is still compared');
 });
 
 test('the watcher pauses through OpenCodex, records it for both runs, counts the account at 0% and resumes it after the reset',async()=>{
@@ -78,7 +78,7 @@ test('the watcher pauses through OpenCodex, records it for both runs, counts the
       assert.equal(read(ledger).accounts.bb.state,'paused');
       // jay 2% used of 100 (x4), b***e stopped at its 50 line (x4), jjdigi 23% used of 100 (x1): (98*4+0+77)/(400+200+100)
       assert.equal(state.claudeQuota.available,67,'the stopped account still counts, with nothing available');
-      assert.match(quota.describe(state.claudeQuota),/b\*\*\*e@xplorx\.co（共用帳號） 是共用帳號，週用量到停用線 50%，已暫停到 .* 重置/);
+      assert.match(quota.describe(state.claudeQuota),/b\*\*\*e@xplorx\.co（共用帳號） 是共用帳號，週用量停用線 50%，目前暫停，下一次額度讀取時重判/);
       const other={};
       save(file,reading(now+MINUTE,{b:53,bPaused:true}));
       await quota.refresh(other,now+MINUTE);

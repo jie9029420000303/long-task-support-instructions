@@ -21,14 +21,8 @@ function stopLine(account,now){
   return Math.round((line+(100-line)*(1-left/RELEASE_MS))*10)/10;
 }
 const shared=account=>/共用/.test(String(account?.label||''));
-// Stop line (Q68 A, decision 27). Only an account whose own threshold is set in OpenCodex has one; the pool-wide
-// threshold stays a routing preference. Only a shared account (label 「共用」) is paused at its line. The ledger names the
-// accounts this program paused, so only those are ever resumed: an account Jay paused stays paused. If Jay resumes a
-// stopped account himself, it is left in use until its weekly reset.
-// Every reading judges a stopped account again by what OpenCodex holds now (Jay 2026-11-26「讓背景程式每次讀額度時
-// 用最新門檻重新判斷已暫停的帳號，門檻調高到已用量以上就自動恢復」): once its weekly use is under the current line, it has
-// no line any more, or it is no longer marked shared, it is resumed and the record dropped.
-// An account whose weekly use cannot be read is neither paused nor resumed. Both runs share one ledger.
+// A setting on a shared account is the long-task stop line. The ledger records
+// which pauses the watcher owns. Being unpaused does not grant a weekly exemption.
 function stopsFile(run){
   if(process.env.LONG_TASK_ACCOUNT_STOPS_FILE)return process.env.LONG_TASK_ACCOUNT_STOPS_FILE;
   if(!process.env.LONG_TASK_HOME&&run&&temporary(run))return path.join(run,'claude-account-stops.json');
@@ -70,22 +64,18 @@ function planStops(data,ledger,now=Date.now(),{requireFresh=false}={}){
     const entry=ledger.accounts[accountKey(account,ledger)], q=account.quota||{}, label=account.label||account.id, provider=account.provider;
     const line=shared(account)?stopLine(account,now):null, resetAt=millis(q.weeklyResetAt);
     const weekly=fresh(q.weeklyPercent,resetAt,now)?q.weeklyPercent:null;
-    if(entry?.state==='paused'){
-      if(now>=entry.resetAt&&!requireFresh){actions.push({type:account.paused?'resume':'forget',id:account.id,provider,label});continue;}
-      // Jay resumed it himself (a minute after the pause, so a reading taken at the pause is not mistaken for that).
-      if(!account.paused&&now-entry.pausedAt>=60000){
-        if(now<entry.resetAt)actions.push({type:'released',id:account.id,provider,label,until:entry.resetAt});
-        else actions.push({type:'forget',id:account.id,provider,label});
-      }
-      else if(account.paused&&(!shared(account)||weekly!==null&&(line===null||weekly<line)))
+    if(entry?.state==='paused'&&account.paused){
+      if(!shared(account)||weekly!==null&&(line===null||weekly<line))
         actions.push({type:'resume',id:account.id,provider,label,line,weekly});
-      else if(requireFresh&&account.paused&&weekly===null&&shared(account))
+      else if(requireFresh&&weekly===null)
         actions.push({type:'recheck',id:account.id,provider,label,error:'暫停帳戶未取得有效週額度，維持暫停'});
       continue;
     }
-    if(entry?.state==='released'){if(now<entry.until)continue;actions.push({type:'forget',id:account.id,provider,label});}
-    if(account.paused||line===null||weekly===null||weekly<line)continue;
-    actions.push({type:'pause',id:account.id,provider,label,line,weekly,resetAt});
+    if(!account.paused&&line!==null&&(weekly!==null?weekly>=line:requireFresh)){
+      actions.push({type:'pause',id:account.id,provider,label,line,weekly,resetAt});
+    }else if(entry?.state==='released'||entry?.state==='paused'){
+      actions.push({type:'forget',id:account.id,provider,label});
+    }
   }
   return actions;
 }
@@ -116,8 +106,7 @@ async function applyStops(data,ledger,now=Date.now(),{requireFresh=false,active=
         else delete ledger.accounts[key];
         account.paused=false;
       }
-    }else if(action.type==='released')ledger.accounts[key]={state:'released',provider:action.provider,label:action.label,until:action.until,at:now};
-    else delete ledger.accounts[key];
+    }else delete ledger.accounts[key];
     persist();
     done.push(action);
   }
@@ -148,12 +137,14 @@ async function runSharedCycle(run,interval=0){
   return executeJson(fs.existsSync(packagedBun)?packagedBun:'bun',
     [path.join(__dirname,'shared-quota-bridge.ts'),packageRoot,stopsFile(run),String(interval),run,String(process.pid)],240000);
 }
-async function sharedCycle(file,interval,probe,active,revision=()=>undefined,requestedAt=Infinity){
+async function sharedCycle(file,interval,probe,active,revision=()=>undefined,requestedAt=Infinity,
+  {inventory=()=>read(),pauseState}={}){
   if(!active())return {skipped:true};
   const ledger=loadStops(file,{strict:true}),now=Date.now();
-  if(ledger.lastCycleAt>=requestedAt||interval&&now-(ledger.lastCycleAt||0)<interval)return {skipped:true};
-  const reading=await read(),actions=[];
-  const persist=()=>saveStops(file,ledger);
+  const cadence=ledger.lastCycleRetry?Math.min(interval,RETRY_MS):interval;
+  if(ledger.lastCycleAt>=requestedAt||cadence&&now-(ledger.lastCycleAt||0)<cadence)
+    return {skipped:true,retry:Boolean(ledger.lastCycleRetry)};
+  const actions=[],persist=()=>saveStops(file,ledger);
   ledger.thresholds??={};
   async function setEffective(account,observed,base,desired){
     if(desired===observed)return {ok:true};
@@ -177,92 +168,127 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
       return {ok:true};
     }catch(error){return {error:error.message};}
   }
+  // Read roster and pause identity locally first. A quota refresh is allowed
+  // only after the accounts governed by the shared stop line are out of rotation.
+  const roster=await inventory(),held=new Map(),pauseFailed=new Set();
+  const checked=new Set();
+  const identity=account=>account.provider+':'+account.id;
+  async function hold(account,base,entry){
+    if(!active())return false;
+    const key=accountKey(account,ledger);
+    const result=await ocx(['account','pause',account.provider,account.id]);
+    const after=pauseState?.(account);
+    if(result.error||after&&!after.paused){
+      pauseFailed.add(account.provider);
+      actions.push({type:'pause',id:account.id,provider:account.provider,label:account.label,error:result.error||'OpenCodex 暫停未生效'});
+      return false;
+    }
+    account.paused=true;
+    ledger.accounts[key]={state:'paused',provider:account.provider,label:account.label,pausedAt:Date.now(),
+      line:base,resetAt:entry?.resetAt??null,revision:after?.revision??revision(account)};
+    persist();
+    return true;
+  }
+  for(const data of new Set([roster.anthropic,roster.openai])){
+    for(const account of data?.accounts||[]){
+      if(!active())return {skipped:true};
+      const key=accountKey(account,ledger),seen=setLine(account),base=originalLine(account,ledger);
+      const entry=ledger.accounts[key],tracked=ledger.thresholds[key];
+      if(tracked&&seen!==tracked.applied&&seen!==tracked.pending){delete ledger.thresholds[key];persist();}
+      account.autoSwitchThresholdOverride=base;
+      const initial=pauseState?.(account);
+      if(initial)account.paused=initial.paused;
+      let owned=entry?.state==='paused'&&account.paused&&
+        (entry.revision===undefined||entry.revision===revision(account));
+      if(entry?.state==='released'||entry?.state==='paused'&&account.paused&&!owned||
+         !shared(account)&&entry?.state==='managed'){
+        delete ledger.accounts[key];persist();
+      }
+      const managed=shared(account)&&base!==null;
+      if(!managed){
+        if(ledger.thresholds[key]&&seen!==base){
+          const result=await setEffective(account,seen,base,base);
+          if(result.error)actions.push({type:'threshold',label:account.label,error:result.error});
+        }
+        if(owned)held.set(identity(account),{account,seen,managed:false});
+        continue;
+      }
+      if(!account.paused)owned=await hold(account,base,entry);
+      if(owned)held.set(identity(account),{account,seen,managed:true});
+    }
+  }
+  const reading=await read(pauseFailed);
+  // Use only the account-bound probe for controlled slots, never a roster cache
+  // or the fact that the previous pause was lifted. A new manual pause cannot be resumed.
   for(const data of new Set([reading.anthropic,reading.openai])){
     if(!data||data.error||!active())continue;
-    const observed=new Map();
-    for(const account of data.accounts||[]){
+    const refreshed=new Map((data.accounts||[]).map(account=>[identity(account),account]));
+    for(const [id,record] of held){
+      const row=refreshed.get(id);
+      if(!row)continue;
+      checked.add(id);
+      const {account,seen,managed}=record, key=accountKey(account,ledger),entry=ledger.accounts[key];
       if(!active())break;
-      const key=accountKey(account,ledger);
-      const seen=setLine(account), tracked=ledger.thresholds[key], entry=ledger.accounts[key];
-      if(tracked&&(seen===tracked.applied||seen===tracked.pending)){
-        account.autoSwitchThresholdOverride=tracked.base;
-      }else if(tracked){
-        delete ledger.thresholds[key];
-        persist();
+      if(entry?.revision!==undefined&&entry.revision!==revision(account)){
+        delete ledger.accounts[key];persist();continue;
       }
-      // OpenCodex creates a new revision when an operator takes over a pause. An entry
-      // from the older pause no longer authorizes us to probe or resume this slot.
-      if(entry?.state==='paused'&&account.paused&&entry.revision!==undefined&&entry.revision!==revision(account)){
-        delete ledger.accounts[key];
-        persist();
-      }
-      if(!shared(account)){
-        if(ledger.thresholds[key]&&seen!==tracked.base){
-          const restored=await setEffective(account,seen,tracked.base,tracked.base);
-          if(restored.error)actions.push({type:'threshold',label:account.label,error:restored.error});
+      // Keep display data fresh, but restore the original threshold for the comparison.
+      row.autoSwitchThresholdOverride=setLine(account);row.paused=account.paused;
+      if(managed){
+        row.quota=null;
+        try{row.quota=await probe(account);}catch{/* no fresh result leaves the account paused */}
+        const current=pauseState?.(account);
+        if(current&&!current.paused){
+          row.quota=null;
+          row.paused=await hold(account,setLine(account),entry);
+          actions.push({type:'recheck',id:account.id,provider:account.provider,label:account.label,error:'查額度期間帳戶離開暫停，須重新取得有效讀值'});
+          continue;
         }
-        if(entry?.state==='managed'){delete ledger.accounts[key];persist();}
-        continue;
-      }
-      if(entry?.state==='released'&&now<entry.until)continue;
-      if(setLine(account)===null&&entry?.state!=='paused')continue;
-      observed.set(account.id,seen);
-      if(account.paused&&ledger.accounts[key]?.state==='paused'){
-        // A cached 'quota' from an ordinary roster is not a fresh observation of a paused slot.
-        account.quota=null;
-        try{account.quota=await probe(account);}catch{/* missing evidence keeps the pause */}
-      }
-    }
-    const adjust=async account=>{
-      const base=setLine(account),at=Date.now(),line=stopLine(account,at),q=account.quota||{};
-      if(!observed.has(account.id)||!fresh(q.weeklyPercent,millis(q.weeklyResetAt),at)||(line!==null&&q.weeklyPercent>=line))
-        return {error:'沒有可放回輪換的有效週額度'};
-      if(line===null)return {ok:true};
-      // The proxy accepts integer preferences. Compare the exact decimal cutoff ourselves.
-      return await setEffective(account,observed.get(account.id),base,Math.ceil(line));
-    };
-    actions.push(...await applyStops(data,ledger,Date.now(),{requireFresh:true,active,persist,revision,
-      resume:async(account,action)=>{
-        const threshold=shared(account)?await adjust(account):{ok:true};
-        if(threshold.error||!active())return threshold.error?threshold:{error:'長任務已暫停或結束'};
-        const expected=ledger.accounts[accountKey(account,ledger)]?.revision;
-        if(expected!==undefined&&revision(account)!==expected)return {error:'暫停狀態已由其他操作變更'};
-        return await ocx(['account','resume',action.provider,action.id,'--if-healthy']);
-      }
-    }));
-    for(const account of data.accounts||[]){
-      if(!active())break;
-      const key=accountKey(account,ledger);
-      if(!observed.has(account.id)||ledger.accounts[key]?.state==='released'||
-         actions.some(a=>a.id===account.id&&a.provider===account.provider&&a.type==='resume'&&!a.error))continue;
-      const tracked=ledger.thresholds[key],base=setLine(account);
-      if(account.paused){
-        if(tracked&&ledger.accounts[key]?.state==='paused'&&base!==null){
-          const rollback=await setEffective(account,observed.get(account.id),base,base);
-          if(rollback.error)actions.push({type:'threshold',label:account.label,error:rollback.error});
+        if(current&&entry?.revision!==undefined&&current.revision!==entry.revision){
+          delete ledger.accounts[key];
+          persist();
+          continue;
         }
-        continue;
-      }
-      const q=account.quota||{},at=Date.now();
-      if((tracked||ledger.accounts[key]?.state==='managed')&&!fresh(q.weeklyPercent,millis(q.weeklyResetAt),at)){
-        const result=await ocx(['account','pause',account.provider,account.id]);
-        if(!result.error){
-          account.paused=true;
-          ledger.accounts[key]={state:'paused',provider:account.provider,label:account.label,pausedAt:at,
-            line:base,resetAt:millis(q.weeklyResetAt)||null,revision:revision(account)};
+        const q=row.quota||{},at=Date.now(),resetAt=millis(q.weeklyResetAt);
+        if(fresh(q.weeklyPercent,resetAt,at)){
+          Object.assign(entry,{weeklyUsed:q.weeklyPercent,line:stopLine(row,at),resetAt});
           persist();
         }
-        actions.push({type:'pause',id:account.id,label:account.label,error:result.error||'放寬中的帳戶額度讀取失敗，已暫停'});
-        continue;
       }
-      if(setLine(account)!==null&&fresh(q.weeklyPercent,millis(q.weeklyResetAt),at)&&q.weeklyPercent<stopLine(account,at)){
-        const update=await adjust(account);
-        if(update.error)actions.push({type:'threshold',label:account.label,error:update.error});
+      let effective=seen;
+      const result=await applyStops({accounts:[row]},ledger,Date.now(),{requireFresh:true,active,persist,revision,
+        resume:async(current,action)=>{
+          if(managed){
+            const base=setLine(current), line=stopLine(current,Date.now());
+            if(current.quota.weeklyPercent>=line)return {error:'有效停用線有變動，留在輪換池外'};
+            const desired=Math.ceil(line);
+            const threshold=await setEffective(current,effective,base,desired);
+            if(threshold.error)return threshold;
+            effective=desired;
+          }
+          if(!active())return {error:'長任務已暫停或結束'};
+          if(entry?.revision!==undefined&&revision(current)!==entry.revision)return {error:'暫停狀態已由其他操作變更'};
+          return ocx(['account','resume',action.provider,action.id,'--if-healthy']);
+        },
+      });
+      actions.push(...result);
+      if(row.paused&&managed&&ledger.thresholds[key]){
+        const base=setLine(account);
+        const rollback=await setEffective(account,effective,base,base);
+        if(rollback.error)actions.push({type:'threshold',label:account.label,error:rollback.error});
       }
     }
   }
+  for(const [id,{account}] of held){
+    if(!checked.has(id))actions.push({type:'recheck',id:account.id,provider:account.provider,
+      label:account.label,error:'刷新額度時沒有取得帳戶，維持暫停'});
+  }
   const retry=Boolean(reading.anthropic?.error||reading.openai?.error||actions.some(a=>a.error));
-  if(active()&&!retry){ledger.lastCycleAt=Date.now();persist();}
+  if(active()){
+    ledger.lastCycleAt=Date.now();
+    ledger.lastCycleRetry=retry;
+    persist();
+  }
   return {reading,ledger,actions,retry};
 }
 function stoppedIds(ledger){
@@ -275,13 +301,16 @@ function stoppedIds(ledger){
 // A test or an isolated run names a JSON file holding every provider's accounts; otherwise ask the OpenCodex command
 // line once per provider. Every read refreshes the subscription quota before it is counted (Jay 2026-11-25「只要是月訂閱類
 // 的帳號，不分平台，一率都是先點選重新整理額度後再計算」); the API keys have no quota to read.
-async function read(){
+const EXCLUDED_READING={error:'共用帳戶尚未確認暫停'};
+async function read(excluded=new Set()){
   const file=process.env.LONG_TASK_CLAUDE_QUOTA_FILE;
   if(file){
     let data;try{data=JSON.parse(fs.readFileSync(file,'utf8'));}catch(error){data={error:String(error.message||error)};}
-    return {anthropic:data,openai:data};
+    if(!excluded.size)return {anthropic:data,openai:data};
+    return {anthropic:excluded.has('anthropic')?EXCLUDED_READING:data,openai:excluded.has('openai')?EXCLUDED_READING:data};
   }
-  const [anthropic,openai]=await Promise.all(['anthropic','openai'].map(list));
+  const refresh=provider=>excluded.has(provider)?EXCLUDED_READING:list(provider);
+  const [anthropic,openai]=await Promise.all([refresh('anthropic'),refresh('openai')]);
   return {anthropic,openai};
 }
 function list(provider){

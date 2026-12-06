@@ -76,8 +76,10 @@ test('every reading refreshes the Claude and OpenAI subscription quota first, re
   fs.chmodSync(bin,0o755);
   try{
     const state={};
+    // This fixture has only a stand-in CLI. The installed-package tests exercise
+    // the protected active-watcher path, including the same full roster refresh.
     await withEnv({LONG_TASK_CLAUDE_QUOTA_FILE:undefined,OPENCODEX_OCX_BIN:bin,LONG_TASK_TEMP_ROOT:path.join(root,'elsewhere'),
-      LONG_TASK_ACCOUNT_STOPS_FILE:path.join(root,'stops.json')},()=>quota.refresh(state,now,path.join(root,'run')));
+      LONG_TASK_ACCOUNT_STOPS_FILE:path.join(root,'stops.json')},()=>quota.refresh(state,now));
     const argv=fs.readFileSync(calls,'utf8').trim().split('\n').map(JSON.parse);
     // v1.21.4: the running proxy's plaintextV2AgentMessages is read with the same reading.
     assert.deepEqual(argv.map(a=>a.join(' ')).sort(),['account list anthropic --quota --refresh --json','account list openai --quota --refresh --json','agent status --json']);
