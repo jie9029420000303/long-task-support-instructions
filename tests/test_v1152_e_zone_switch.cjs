@@ -71,7 +71,7 @@ test('a model the account cannot run is skipped by every run on both sides until
 
 // The watcher replayed on the 12:03 state: every route above Muse is out, the chat is set to Muse, its last turn context
 // still says Sol, and the failed turn left an error in the executor's rollout.
-function eZone(){
+function eZone({supervisorHandoff=false,probeUrl}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'v1152-watch-')),now=Date.now();
   const home=path.join(root,'codex-home'),source=path.join(root,'source.txt');fs.writeFileSync(source,'Keep the work moving\n');
   const contract={goal:'Finish',authorization:'Isolated QA',criteria:[{id:'A1',requirement:'Keep work moving',source:'source.txt:1',verify:'Replay'}],sources:[{path:source,sha256:sha(source)}]};
@@ -80,6 +80,7 @@ function eZone(){
     contractSha256:sha(path.join(run,'contract.json')),createdAt:iso(now-60000)};
   save(path.join(run,'binding.json'),binding);
   const catalogFile=path.join(root,'models.json'),catalog=read(path.join(__dirname,'fixtures/model-routing-catalog.json'));
+  if(supervisorHandoff)catalog.models=catalog.models.filter(x=>!['gpt-6.10-sol','gpt-7.0-sol'].includes(x.slug));
   catalog.models.push({slug:muse,visibility:'list',supported_reasoning_levels:[{effort:'max'}]});save(catalogFile,catalog);
   save(path.join(root,'config.json'),{providers:{openrouter:{modelPinnedReasoningEfforts:{[museRaw]:'max'},modelOpenRouterRouting:{[museRaw]:{only:['google-vertex/global'],allowFallbacks:false}}}}});
   const envBase={OPENCODEX_HOME:root,OPENCODEX_MODEL_CATALOG:catalogFile};
@@ -95,12 +96,23 @@ function eZone(){
   line(executorLog,{timestamp:iso(now-30000),type:'event_msg',payload:{type:'thread_settings_applied',thread_settings:{model:muse,approval_policy:'never'}}});
   line(executorLog,{timestamp:iso(now-28000),type:'event_msg',payload:{type:'task_complete',turn_id:'muse-turn',
     error:{message:"The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",codex_error_info:'model_not_found'}}});
+  if(supervisorHandoff){
+    const supervisorLog=path.join(dir,'rollout-t-supervisor-qa.jsonl'),stateFile=path.join(run,'daemon-state.json');
+    line(supervisorLog,{timestamp:iso(now-60000),type:'session_meta',payload:{id:'supervisor-qa'}});
+    line(supervisorLog,{timestamp:iso(now-20000),type:'turn_context',payload:{turn_id:'terra-turn',model:terra,effort:'high'}});
+    const state=read(stateFile);
+    state.modelSwitch['supervisor-qa']={role:'supervisor',current:sol,restored:iso(now-15000),restoredBy:'other-watcher'};
+    state.rateLimits[fallback.limitKey('supervisor','anthropic/claude-opus-5-5')]={until:now+3600000,model:'anthropic/claude-opus-5-5'};
+    save(stateFile,state);
+    save(path.join(run,'supervisor-route-owner.json'),{'supervisor-qa':{run,at:now}});
+  }
   const sent=path.join(root,'sent.json'),mockFile=path.join(root,'mock.json'),usage=path.join(root,'usage.jsonl');
   fs.writeFileSync(usage,JSON.stringify({conversationId:'unrelated',status:200})+'\n');
   save(mockFile,{supervisorId:binding.supervisorId,executorId:binding.executorId,noTurn:true});
   const env={...process.env,...envBase,CODEX_HOME:home,CODEX_APP_TOOLS_SERVER_PATH:path.join(__dirname,'mock-codex-app-server.cjs'),MOCK_CODEX_FIXTURE:mockFile,MOCK_CODEX_SENT:sent,
     OPENCODEX_USAGE_FILE:usage,OPENCODEX_QUOTA_FILE:path.join(root,'quota.json'),CHROME_RELAY_BIN:path.join(root,'no-relay'),CODEX_WATCH_IDLE_SLEEP_MS:'200'};
   delete env.CODEX_THREAD_ID;delete env.LONG_TASK_HOME;
+  if(probeUrl)env.LONG_TASK_PROBE_URL=probeUrl;
   let child;
   return {run,usage,statePath:path.join(run,'daemon-state.json'),
     start(){child=spawn(process.execPath,[path.join(scripts,'native-watch.cjs'),run],{env,stdio:['ignore','pipe','pipe']});},
@@ -125,3 +137,37 @@ test('a refusal of the model a chat has already left is not answered with the sa
   }finally{await f.stop();}
 });
 
+
+test('a handed-off supervisor on a valid Terra route probes past a capped Opus API and switches to verified Sol High once',async()=>{
+  const http=require('node:http'),calls=[];
+  const server=http.createServer(async(req,res)=>{
+    const chunks=[];
+    for await (const chunk of req)chunks.push(chunk);
+    const {model}=JSON.parse(Buffer.concat(chunks).toString());
+    calls.push(model);
+    if(model==='anthropic-apikey/claude-opus-5-5'){
+      const day=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
+      res.writeHead(400,{'content-type':'application/json'});
+      res.end(JSON.stringify({error:{type:'invalid_request_error',message:'You have reached your specified API usage limits. You will regain access on '+day+' at 00:00 UTC.'}}));
+      return;
+    }
+    res.writeHead(200,{'content-type':'text/event-stream'});
+    res.end('data: {"type":"response.completed"}\n\n');
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const f=eZone({supervisorHandoff:true,probeUrl:'http://127.0.0.1:'+server.address().port+'/v1/responses'});
+  const switches=()=>f.calls().filter(x=>x.threadId==='supervisor-qa'&&x.prompt.includes('監督背景監看交接已依順位試打'));
+  try{
+    f.start();
+    await until(()=>read(f.statePath).supervisorRouteChecked&&switches().length);
+    assert.deepEqual(calls.filter(model=>[sol,'anthropic-apikey/claude-opus-5-5'].includes(model)),['anthropic-apikey/claude-opus-5-5',sol],JSON.stringify({calls,switches:switches().map(x=>x.model)}));
+    assert.deepEqual(switches().map(x=>[x.model,x.thinking]),[[sol,'high']]);
+    assert.ok(read(f.statePath).apiMonth.until>Date.now());
+    await delay(1200);
+    assert.equal(switches().length,1);
+  }finally{
+    await f.stop();
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+  }
+});

@@ -128,7 +128,14 @@ test('a supervisor shared by two runs is moved by one watcher, and the other tak
     assert.equal(fallback.supervisorOwner('/runs/清票','supervisor-shared',now+60000),false);
     assert.equal(fallback.supervisorOwner('/runs/工區D','supervisor-shared',now+120000),true,'the owner keeps it on every pass');
     assert.equal(fallback.supervisorOwner('/runs/清票','supervisor-other',now+120000),true,'another supervisor is another entry');
-    assert.equal(fallback.supervisorOwner('/runs/清票','supervisor-shared',now+120000+10*60000),true,'ten quiet minutes and the other run takes it');
+    const taken=fallback.supervisorLease('/runs/清票','supervisor-shared',now+120000+10*60000);
+    assert.equal(taken.run,'/runs/清票','ten quiet minutes and the other run takes it');
+    assert.ok(taken.handoff);
+    assert.equal(fallback.supervisorLease('/runs/清票','supervisor-shared',taken.at+60000).handoff,taken.handoff);
+    assert.equal(fallback.supervisorLease('/runs/工區D','supervisor-shared',taken.at+120000),null);
+    const returned=fallback.supervisorLease('/runs/工區D','supervisor-shared',taken.at+660000);
+    assert.equal(returned.run,'/runs/工區D');
+    assert.notEqual(returned.handoff,taken.handoff);
   });}finally{fs.rmSync(home,{recursive:true,force:true});}
 });
 
