@@ -17,9 +17,29 @@ const eligible = () => {
 
 type Slot = {provider:string; id:string};
 const {loadConfig} = await import(packageRoot + '/src/config.ts');
-function pauseRevision(account:Slot):string|undefined {
-  if(account.provider==='anthropic')return getAccountSet('anthropic')?.accounts.find((row:any)=>row.id===account.id)?.pauseRevision;
-  return loadConfig().codexAccountPauseState?.[account.id]?.revision;
+const {isCodexAccountPaused} = await import(packageRoot + '/src/codex/account-pause.ts');
+const {getCodexAccountAutoSwitchThresholdOverride} = await import(packageRoot + '/src/codex/account-auto-switch.ts');
+function pauseState(account:Slot) {
+  if(account.provider==='anthropic'){
+    const row=getAccountSet('anthropic')?.accounts.find((entry:any)=>entry.id===account.id);
+    return {paused:row?.paused===true,revision:row?.pauseRevision};
+  }
+  const config=loadConfig();
+  return {paused:isCodexAccountPaused(config,account.id),revision:config.codexAccountPauseState?.[account.id]?.revision};
+}
+const pauseRevision=(account:Slot)=>pauseState(account).revision;
+function inventory() {
+  const config=loadConfig();
+  return {
+    anthropic:{accounts:(getAccountSet('anthropic')?.accounts||[]).map((row:any)=>({
+      id:row.id,provider:'anthropic',label:row.alias??row.email,paused:row.paused===true,
+      autoSwitchThresholdOverride:row.autoSwitchThresholdOverride,
+    }))},
+    openai:{accounts:(config.codexAccounts||[]).filter((row:any)=>!row.isMain).map((row:any)=>({
+      id:row.id,provider:'openai',label:row.alias??row.plan??row.email,paused:isCodexAccountPaused(config,row.id),
+      autoSwitchThresholdOverride:getCodexAccountAutoSwitchThresholdOverride(config,row.id),
+    }))},
+  };
 }
 async function probe(account:Slot) {
   if (account.provider === 'anthropic') {
@@ -35,7 +55,6 @@ async function probe(account:Slot) {
     return result.quota;
   }
   if (account.provider === 'openai' && account.id !== '__main__' && eligible()) {
-    const { isCodexAccountPaused } = await import(packageRoot + '/src/codex/account-pause.ts');
     const { fetchPoolAccountQuota } = await import(packageRoot + '/src/codex/auth-api/pool-quota-probe.ts');
     const before = loadConfig();
     const token = before.codexAccountPauseState?.[account.id];
@@ -60,9 +79,9 @@ const guard=await createOAuthFileLock({path:file+'.lock', staleAfterMs:310_000, 
   });
 try {
   if (!guard || !eligible()) {
-    console.log(JSON.stringify({skipped:true}));
+    console.log(JSON.stringify({skipped:true,retry:!guard}));
   } else {
-    const result = await quota.sharedCycle(file, Number(interval), probe, eligible, pauseRevision, requestedAt);
+    const result = await quota.sharedCycle(file, Number(interval), probe, eligible, pauseRevision, requestedAt, {inventory, pauseState});
     console.log(JSON.stringify(result));
   }
 } finally {
