@@ -108,15 +108,27 @@ const apiMonthFile=run=>sharedFile(run,'anthropic-api-month.json');
 // holds the supervisor's entry, refreshed on every pass and taken over once it is ten minutes old (Jay 2026-11-27
 // decision 39). Entries of supervisors no watcher has touched for a day are dropped.
 const SUPERVISOR_LEASE_MS=10*60000;
-function supervisorOwner(run,supervisorId,now=Date.now()){
-  const file=sharedFile(run,'supervisor-route-owner.json');
-  let all={};try{all=JSON.parse(fs.readFileSync(file,'utf8'));}catch{}
-  const owner=all[supervisorId];
-  if(owner&&owner.run!==run&&now-owner.at<SUPERVISOR_LEASE_MS)return false;
-  for(const [id,item] of Object.entries(all))if(now-item.at>=24*60*60*1000)delete all[id];
-  all[supervisorId]={run,at:now};
-  try{fs.mkdirSync(path.dirname(file),{recursive:true});const temp=file+'.'+process.pid+'.tmp';fs.writeFileSync(temp,JSON.stringify(all)+'\n');fs.renameSync(temp,file);}catch{}
-  return true;
+function supervisorLease(run,supervisorId,now=Date.now()){
+  const file=sharedFile(run,'supervisor-route-owner.json'), directory=path.dirname(file);
+  try{
+    fs.mkdirSync(directory,{recursive:true});
+    return require('./lanes.cjs').withTaskLock(directory,'supervisor-route-owner.lock',()=>{
+      let all={};try{all=JSON.parse(fs.readFileSync(file,'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;}
+      const owner=all[supervisorId];
+      if(owner&&owner.run!==run&&now-owner.at<SUPERVISOR_LEASE_MS)return null;
+      for(const [id,item] of Object.entries(all))if(now-item.at>=24*60*60*1000)delete all[id];
+      const handoff=owner?.run===run?owner.handoff:owner?crypto.randomUUID():null;
+      const lease={run,at:now,...(handoff?{handoff}:{})};
+      all[supervisorId]=lease;
+      const temp=file+'.'+process.pid+'.tmp';
+      fs.writeFileSync(temp,JSON.stringify(all)+'\n');
+      fs.renameSync(temp,file);
+      return lease;
+    });
+  }catch{return null;}
+}
+function supervisorOwner(run,supervisorId,now){
+  return Boolean(supervisorLease(run,supervisorId,now));
 }
 function syncApiMonth(state,run,now=Date.now()){
   let shared=null;try{shared=JSON.parse(fs.readFileSync(apiMonthFile(run),'utf8'));}catch{}
@@ -592,7 +604,7 @@ function restoreReason(limit){
   return '額度已恢復。';
 }
 module.exports={applyOpenRouterCredit,CREDIT_BASIS,keyLimit,FALLBACK_MS,FAILURE_COOLDOWN_MS,OPENROUTER_COOLDOWN_MS,FAILURE_BASIS,OPENROUTER_BASIS,UNSUPPORTED_BASIS,BILLING_BASIS,OPENROUTER_ACCOUNT,
-  billingAccount,subscriptionWorker,cannotDispatch,supervisorOwner,sharedFile,
+  billingAccount,subscriptionWorker,cannotDispatch,supervisorOwner,supervisorLease,sharedFile,
   modelPolicy,finalReviewer,solRoutes,MAINLINE_STOPS,SUBAGENT_STOPS,stopIndex,floorIndex,ladderOf,hashId,keyOf,sideOf,limitKey,plainKey,subscriptionClaude,subscriptionOpenAI,held,refused,migrateLimits,syncApiMonth,recordApiMonth,
   recordUnsupported,syncUnsupported,oldApiRefusal,applyApiRecovery,
   chainFor,openRoutes,limited,standardRoute,prioritizeRoute,preferredRoute,next,availableFourth,retryAt,errorReset,resetFor,refine,recovered,isFailure,scan,settingsOf,fullAccess,publish,switchReason,restoreReason};

@@ -1101,6 +1101,11 @@ function recordLimit(hit,files) {
 function probeRefusal(result,role,threadId) {
   const code=String(result.code||''), error=('換模型前試打：'+(result.code||result.status)+' '+(result.message||'')).slice(0,200);
   const base={role,threadId,model:result.model,at:result.at,error};
+  // Claude's monthly cap can arrive as HTTP 400 invalid_request_error with an explicit reset.
+  const message=String(result.message||'');
+  const reset=fallback.retryAt(message,result.at);
+  if(fallback.billingAccount(result.model)==='anthropic-apikey/'&&reset>result.at&&/specified API usage limits/i.test(message))
+    return {...base,status:429,quotaReset:{until:reset,basis:'錯誤訊息寫明的恢復時間',fromError:true}};
   if(/credit_balance|insufficient_quota|billing/.test(code)&&fallback.billingAccount(result.model))return {...base,status:429,billing:true};
   if(code==='model_unavailable')return {...base,status:400,unsupported:true};
   if(result.status===402||result.status===403&&/key limit exceeded/i.test(String(result.message||'')))return {...base,status:402};
@@ -1134,8 +1139,12 @@ async function handleRateLimits({fresh=false}={}) {
   }
   // A supervisor shared with another run is moved by one watcher only (model-fallback.cjs supervisorOwner). This one
   // leaves it alone: its own open switch of that supervisor is closed and nothing of it is queued or judged here.
-  const ownsSupervisor=fallback.supervisorOwner(run,binding.supervisorId);
+  const supervisorLease=fallback.supervisorLease(run,binding.supervisorId);
+  const ownsSupervisor=Boolean(supervisorLease);
   const supervisorRecord=state.modelSwitch?.[binding.supervisorId];
+  // Upgrading owners may only have the old closed record, as with WebRPA's three watchers.
+  const legacyHandoff=supervisorRecord?.restoredBy==='other-watcher'?supervisorRecord.restored:null;
+  const handoff=supervisorLease?.handoff||legacyHandoff;
   if(!ownsSupervisor&&supervisorRecord&&!supervisorRecord.restored){supervisorRecord.restored=now();supervisorRecord.restoredBy='other-watcher';dirty=true;}
   if(!ownsSupervisor&&state.routeWaiting?.[binding.supervisorId]){delete state.routeWaiting[binding.supervisorId];dirty=true;}
   const awaitingOutput=Object.values(state.modelSwitch||{}).filter(record=>!record.restored&&!record.respondedAt);
@@ -1237,11 +1246,16 @@ async function handleRateLimits({fresh=false}={}) {
     const check=state.apiRecovered[fallback.billingAccount(target)];
     return check?.model===target&&target!==model;
   });
-  if(!active.length && !Object.keys(waiting).length && !strandedIds.length && !heldIds.length && !apiReturnIds.length)return;
-  const ids=new Set([...Object.keys(waiting),...active.map(([id])=>id),...strandedIds,...heldIds,...apiReturnIds].filter(id=>ownsSupervisor||id!==binding.supervisorId));
+  const supervisorHandoff=ownsSupervisor&&!isPaused()&&handoff&&handoff!==state.supervisorRouteChecked&&setModel(binding.supervisorId);
+  const ids=new Set([...Object.keys(waiting),...active.map(([id])=>id),...strandedIds,...heldIds,...apiReturnIds,
+    ...(supervisorHandoff?[binding.supervisorId]:[])].filter(id=>ownsSupervisor||id!==binding.supervisorId));
   for(const id of ids){
     if(state.inflight)return;
     const hit=waiting[id], record=state.modelSwitch?.[id], switched=record&&!record.restored;
+    const reconcileHandoff=supervisorHandoff&&id===binding.supervisorId;
+    const markHandoffChecked=()=>{
+      if(reconcileHandoff){state.supervisorRouteChecked=handoff;checkpoint();}
+    };
     const role=hit?.role||record?.role||(id===binding.supervisorId?'supervisor':'executor');
     if(role==='subagent'){
       const target=fallback.next(hit.model,role,state,Date.now());
@@ -1280,11 +1294,11 @@ async function handleRateLimits({fresh=false}={}) {
     const noWorker=!hit && !ladder && fallback.cannotDispatch(state,current,role,time);
     if(role==='supervisor' && !hit && !ladder && !current?.startsWith('openrouter/') && target?.startsWith('openrouter/'))continue;
     if(!target){
-      if(!waiting[id])waiting[id]={threadId:id,model:current,role,at:time,error:'等待可用順位',waitingOnly:true};
+      if(!waiting[id]&&!reconcileHandoff)waiting[id]={threadId:id,model:current,role,at:time,error:'等待可用順位',waitingOnly:true};
       delete state.rateLimitedAll;
       continue;
     }
-    if(!hit && target===current)continue;
+    if(!hit && target===current&&!reconcileHandoff)continue;
     // A chat waiting for a free route that is already set to that route and still working needs no notice (2026-11-23
     // WebRPA -22: set to an OpenRouter model since 16:24 and told to use the same model while its turn was running). A real refusal always
     // gets its continuation: the turn it stopped does not resume by itself.
@@ -1297,7 +1311,7 @@ async function handleRateLimits({fresh=false}={}) {
     const turnId=stranded?(id===binding.executorId?state.executorSettings?.turnId:fallback.settingsOf(id)?.turnId)||null:null;
     if(stranded && (told&&told.turnId===turnId || await targetBusy(id)))continue;
     // Prevent old refusal data from pulling a healthy manually selected model into the chain.
-    if(!hit && switched && target===original && !original.startsWith('openrouter/') && (()=>{const actual=fallback.settingsOf(id);return actual?.model===original && Date.parse(actual.at)>=record.since;})() && !record.delivery){
+    if(!reconcileHandoff && !hit && switched && target===original && !original.startsWith('openrouter/') && (()=>{const actual=fallback.settingsOf(id);return actual?.model===original && Date.parse(actual.at)>=record.since;})() && !record.delivery){
       record.restored=now();record.restoredBy='already-on-original';checkpoint();continue;
     }
     // Every switch goes to an idle chat. A turn in progress keeps the model it started with, and a notice steered into
@@ -1320,6 +1334,11 @@ async function handleRateLimits({fresh=false}={}) {
       fallback.publish(run,state,Date.now(),binding.fourthExecutorModel);checkpoint();
       continue;
     }
+    if(role==='supervisor'){
+      const stillOwner=fallback.supervisorLease(run,binding.supervisorId);
+      if(!stillOwner||stillOwner.handoff!==supervisorLease.handoff)continue;
+    }
+    if(reconcileHandoff&&!hit&&target===current){markHandoffChecked();continue;}
     // Back at the first stop the record closes: nothing is left above it to come back to.
     const restored=target===original;
     const settings=fallback.settingsOf(id)||{};
@@ -1331,6 +1350,7 @@ async function handleRateLimits({fresh=false}={}) {
       floor?'OpenAI 訂閱留給 Jay 自己用（'+quota.describeOpenAI(reading)+'）：本對話改用 '+target+'，從已確認的進度接續。':
       ladder?'降級階梯（'+quota.describe(reading)+'）：本對話改用 '+target+'，從已確認的進度接續。':
       noWorker?'主線在 ChatGPT 訂閱上只能派 Terra 訂閱子代理，Terra 訂閱目前不能用：本對話改用 '+target+'，從已確認的進度接續。':
+      reconcileHandoff?'監督背景監看交接已依順位試打。本對話改用 '+target+'，從已確認的進度接續。':
       fallback.switchReason(hit,target)+'本對話改用 '+target+'，從已確認的進度接續。';
     // Workers keep their own order whatever the mainline runs (Jay 2026-11-26 decision 20), except under a mainline on
     // the ChatGPT subscription while OpenCodex's plaintextV2AgentMessages is off, whose workers can only be the
@@ -1358,6 +1378,7 @@ async function handleRateLimits({fresh=false}={}) {
     await sendAndRead(id,prompt,key,{model:target,thinking:targetEffort});
     const updated=state.modelSwitch[id];delete updated.delivery;
     if(restored)updated.restored=now();
+    markHandoffChecked();
     fallback.publish(run,state,time,binding.fourthExecutorModel);checkpoint();
   }
 }
