@@ -210,8 +210,7 @@ async function refresh(state,now=Date.now(),run=null,{force=false,manageShared=t
     }
   };
   const [cycle,plain,credit]=await Promise.all([readForRun(),plaintext(),openrouterCredit()]);
-  // Another watcher owns the protected read. A second unrestricted quota read
-  // would race with its pause and could probe an account already back in rotation.
+  // Another watcher owns this round and will record the per-account decision.
   if(cycle.skipped){
     state.claudeQuota={...(known||{at:now,step:0,available:null,ladder:LADDER,accounts:[]}),
       nextReadAt:now+RETRY_MS,settings:settingsFingerprint(),plaintext:plain,openrouter:credit};
@@ -263,7 +262,7 @@ function describe(quota){
   const why=quota.step===0?'各角色用順位第一站':'降級第 '+quota.step+' 階（'+(quota.available===null?'可用量算不出來':'低於 '+LADDER[Math.min(quota.step,LADDER.length)-1]+'%')+(quota.fiveHourStep?'，另因 5 小時額度都已用到 '+FIVE_HOUR_HIGH+'% 多降一階':'')+'）'+
     '：子代理退 '+floorOf(quota,'subagent')+' 站、監督退 '+floorOf(quota,'supervisor')+' 站、執行主線退 '+floorOf(quota,'executor')+' 站';
   const stops=(quota.stops||[]).map(describePause);
-  const released=(quota.accounts||[]).filter(r=>r.setLine!==undefined).map(r=>r.label+' 是共用帳號，'+when(r.weeklyResetAt)+' 重置前 3 天停用線從 '+r.setLine+'% 逐步放到 100%，目前 '+r.line+'%');
+  const released=(quota.accounts||[]).filter(r=>r.setLine!==undefined).map(r=>r.label+' 是共用帳號，'+when(r.weeklyResetAt)+' 重置前 72／48／24 小時分段放寬停用線，從 '+r.setLine+'% 逐步放到 100%，目前 '+r.line+'%');
   const failed=(quota.stopActions||[]).filter(a=>a.error&&a.type!=='recheck').map(a=>a.label+(a.type==='pause'?' 暫停':' 恢復')+'失敗：'+a.error);
   return 'Agent 可用量 '+share+'（停用線以上留給你）：'+why+(next!==undefined&&quota.available!==null?'；低於 '+next+'% 再降一階':'')+
     [...released,...stops,...failed].map(s=>'；'+s).join('')+(quota.error?'；讀取錯誤：'+quota.error:'')+unread;
