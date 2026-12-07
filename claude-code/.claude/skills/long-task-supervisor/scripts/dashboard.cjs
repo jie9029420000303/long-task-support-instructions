@@ -35,6 +35,8 @@ function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions
     '- 監督保持載入：'+(hold?'運作中':'未掛（監督可能在交出事件時被 App 暫停而叫不醒，監督下次醒來會補掛）'),
     '- 執行對話最後一次交回進度：'+clock(state.lastRealEventAt)+'（'+ago(state.lastRealEventAt,now)+'）',
     '- 等監督處理：'+pending+(queue.length?'；另有 '+queue.length+' 個執行端事件排隊，依送出先後送到':''),'- 執行對話權限：'+permission,'- 執行對話模型：'+model,'- 額度限速：'+limit,'- 平台錯誤：'+failed,pushLine(pushProblem)];
+  const shared=state.sharedQuota?.stops||[];
+  if(shared.length)lines.push(...shared.map(entry=>'- '+require('./shared-account-quota.cjs').describePause(entry)));
   if(state.instruction){const due=state.instruction.sentAt+state.instruction.deadlineMs*((state.instruction.misses||0)+1);
     lines.push('- 等執行端回應的指示：'+state.instruction.what.slice(0,80)+'（期限 '+clock(due)+'）');}
   // Jay's decisions from the run ledger: the same list the supervisor asks once (Jay 2026-10-14).

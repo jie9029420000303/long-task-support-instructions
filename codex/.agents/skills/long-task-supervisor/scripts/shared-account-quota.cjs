@@ -10,15 +10,14 @@ function setLine(account){
   const line=account?.autoSwitchThresholdOverride;
   return Number.isFinite(line)&&line>0&&line<=100?line:null;
 }
-// A shared account spends its week out (Jay 2026-12-02「停用線應該要跟重置日做彈性移動 ... 剩下三天還很多，就應該要釋放」,
-// 「應該是依照初始的上限定義幅度，最終就是要花完」): from three days before its weekly reset its line rises evenly from the
-// line Jay set to 100 at the reset. The line is the only place the pause, the resume and the ladder read, so a paused
-// account resumes on the reading after its rising line passes its use. Jay's own accounts keep the line he set.
-const RELEASE_MS=3*24*3600*1000;
+// Release one third of the reserved share at 72 hours, another at 48,
+// and the rest at 24. Read the current manual setting on every check.
+const DAY_MS=24*3600*1000;
 function stopLine(account,now){
   const line=setLine(account),left=millis(account?.quota?.weeklyResetAt)-now;
-  if(line===null||!shared(account)||!(left>0&&left<RELEASE_MS))return line;
-  return Math.round((line+(100-line)*(1-left/RELEASE_MS))*10)/10;
+  if(line===null||!shared(account)||!(left>0&&left<=3*DAY_MS))return line;
+  const stage=4-Math.ceil(left/DAY_MS);
+  return Math.round((line+(100-line)*stage/3)*100)/100;
 }
 const shared=account=>/共用/.test(String(account?.label||''));
 // A setting on a shared account is the long-task stop line. The ledger records
@@ -28,19 +27,12 @@ function stopsFile(run){
   if(!process.env.LONG_TASK_HOME&&run&&temporary(run))return path.join(run,'claude-account-stops.json');
   return path.join(require('./notify.cjs').home(),'claude-account-stops.json');
 }
-// OpenCodex owns the effective setting. Keep the user setting separate when displaying or
-// recalculating the ladder, even if this read could not obtain the shared management lock.
-// The two providers can use the same id. Keep existing keys when they have one owner,
-// and use a provider-qualified key for a second owner; neither may inherit the other's pause.
+// An account ID can occur in both providers. Neither may inherit the other's pause.
 function accountKey(account,ledger){
   const id=account.id, qualified=account.provider+':'+id;
-  if(Object.hasOwn(ledger.accounts,qualified)||Object.hasOwn(ledger.thresholds||{},qualified))return qualified;
-  const owner=ledger.accounts[id]?.provider||ledger.thresholds?.[id]?.provider;
+  if(Object.hasOwn(ledger.accounts,qualified))return qualified;
+  const owner=ledger.accounts[id]?.provider;
   return owner&&owner!==account.provider?qualified:id;
-}
-function originalLine(account,ledger){
-  const seen=setLine(account),tracked=ledger.thresholds?.[accountKey(account,ledger)];
-  return tracked&&(seen===tracked.applied||seen===tracked.pending)?tracked.base:seen;
 }
 function loadStops(file,{strict=false}={}){
   try{
@@ -102,8 +94,10 @@ async function applyStops(data,ledger,now=Date.now(),{requireFresh=false,active=
         ledger.accounts[key]={state:'paused',provider:action.provider,label:action.label,line:action.line,weeklyUsed:action.weekly,pausedAt:now,resetAt:action.resetAt,revision:revision(account)};
         account.paused=true;
       }else{
-        if(requireFresh&&shared(account)&&setLine(account)!==null)ledger.accounts[key]={state:'managed',provider:action.provider,label:action.label};
-        else delete ledger.accounts[key];
+        if(requireFresh&&shared(account)&&setLine(account)!==null){
+          ledger.accounts[key]={state:'managed',provider:action.provider,label:action.label,
+            line:action.line,weeklyUsed:action.weekly,readAt:now,resetAt:millis(account.quota?.weeklyResetAt)};
+        }else delete ledger.accounts[key];
         account.paused=false;
       }
     }else delete ledger.accounts[key];
@@ -145,143 +139,85 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
   if(ledger.lastCycleAt>=requestedAt||cadence&&now-(ledger.lastCycleAt||0)<cadence)
     return {skipped:true,retry:Boolean(ledger.lastCycleRetry)};
   const actions=[],persist=()=>saveStops(file,ledger);
-  ledger.thresholds??={};
-  async function setEffective(account,observed,base,desired){
-    if(desired===observed)return {ok:true};
-    if(!active())return {error:'長任務已暫停或結束'};
-    const id=account.id,key=accountKey(account,ledger);
-    try{
-      const bin=process.env.OPENCODEX_OCX_BIN||'ocx';
-      const status=await executeJson(bin,['account','auto-switch',account.provider,'status','--account',id,'--json'],30000);
-      if(status.autoSwitchThresholdOverride!==observed)throw new Error('帳戶門檻已由其他操作變更，本輪略過');
-      if(!active())throw new Error('長任務已暫停或結束');
-      // Only claim a pending write after confirming the existing value; persist before
-      // dispatch so a killed watcher can recognize its own override on the next cycle.
-      ledger.thresholds[key]={provider:account.provider,base,applied:observed,pending:desired};
-      persist();
-      const reply=await executeJson(bin,[
-        'account','auto-switch',account.provider,'threshold',String(desired),'--account',id,'--json'],30000);
-      if(reply.autoSwitchThresholdOverride!==desired)throw new Error('OpenCodex 門檻讀回不符');
-      if(desired===base)delete ledger.thresholds[key];
-      else ledger.thresholds[key]={provider:account.provider,base,applied:desired};
-      persist();
-      return {ok:true};
-    }catch(error){return {error:error.message};}
-  }
-  // Read roster and pause identity locally first. A quota refresh is allowed
-  // only after the accounts governed by the shared stop line are out of rotation.
-  const roster=await inventory(),held=new Map(),pauseFailed=new Set();
-  const checked=new Set();
-  const identity=account=>account.provider+':'+account.id;
-  async function hold(account,base,entry){
-    if(!active())return false;
-    const key=accountKey(account,ledger);
-    const result=await ocx(['account','pause',account.provider,account.id]);
-    const after=pauseState?.(account);
-    if(result.error||after&&!after.paused){
-      pauseFailed.add(account.provider);
-      actions.push({type:'pause',id:account.id,provider:account.provider,label:account.label,error:result.error||'OpenCodex 暫停未生效'});
-      return false;
-    }
-    account.paused=true;
-    ledger.accounts[key]={state:'paused',provider:account.provider,label:account.label,pausedAt:Date.now(),
-      line:base,resetAt:entry?.resetAt??null,revision:after?.revision??revision(account)};
-    persist();
-    return true;
-  }
+  // Older versions wrote the temporary value into OpenCodex. It may now be
+  // a deliberate manual setting. Only the live setting has authority.
+  delete ledger.thresholds;
+  const roster=await inventory();
+  const reading=await read();
   for(const data of new Set([roster.anthropic,roster.openai])){
     for(const account of data?.accounts||[]){
       if(!active())return {skipped:true};
-      const key=accountKey(account,ledger),seen=setLine(account),base=originalLine(account,ledger);
-      const entry=ledger.accounts[key],tracked=ledger.thresholds[key];
-      if(tracked&&seen!==tracked.applied&&seen!==tracked.pending){delete ledger.thresholds[key];persist();}
-      account.autoSwitchThresholdOverride=base;
-      const initial=pauseState?.(account);
-      if(initial)account.paused=initial.paused;
-      let owned=entry?.state==='paused'&&account.paused&&
-        (entry.revision===undefined||entry.revision===revision(account));
-      if(entry?.state==='released'||entry?.state==='paused'&&account.paused&&!owned||
-         !shared(account)&&entry?.state==='managed'){
-        delete ledger.accounts[key];persist();
-      }
-      const managed=shared(account)&&base!==null;
-      if(!managed){
-        if(ledger.thresholds[key]&&seen!==base){
-          const result=await setEffective(account,seen,base,base);
-          if(result.error)actions.push({type:'threshold',label:account.label,error:result.error});
-        }
-        if(owned)held.set(identity(account),{account,seen,managed:false});
+      const {id,provider,label}=account,key=accountKey(account,ledger),entry=ledger.accounts[key];
+      const row=reading[provider]?.accounts?.find(other=>other.id===id&&other.provider===provider);
+      const cached=row?.quota;
+      const snapshot=pauseState?.(account)??{paused:account.paused,revision:revision(account),threshold:setLine(account)};
+      const owned=entry?.state==='paused'&&(entry.revision===undefined||entry.revision===snapshot.revision);
+      const managed=shared(account)&&snapshot.threshold!==null;
+      if(snapshot.paused&&(!owned||snapshot.details)){
+        if(entry){delete ledger.accounts[key];persist();}
         continue;
       }
-      if(!account.paused)owned=await hold(account,base,entry);
-      if(owned)held.set(identity(account),{account,seen,managed:true});
+      if(!managed&&!owned){
+        if(entry){delete ledger.accounts[key];persist();}
+        continue;
+      }
+      if(snapshot.paused){
+        const current=pauseState?.(account)??snapshot;
+        if(!current.paused||current.revision!==snapshot.revision||current.details)continue;
+        const result=await ocx(['account','resume',provider,id]);
+        const after=pauseState?.(account);
+        if(result.error||after?.paused){
+          actions.push({type:'resume',id,provider,label,error:result.error||'OpenCodex 恢復未生效'});
+          if(!after||after.paused)continue;
+        }else actions.push({type:'resume',id,provider,label});
+      }
+      if(!managed){
+        delete ledger.accounts[key];persist();
+        if(row)row.paused=false;
+        continue;
+      }
+      // OpenCodex can now renew the account and supply a fresh account-bound
+      // reading. Complete the decision even if the run stops while awaiting it.
+      account.paused=false;
+      const opened=pauseState?.(account)??{...snapshot,paused:false};
+      let checked;
+      try{if(!opened.paused&&active())checked=await probe(account);}catch{/* treat as unavailable */}
+      const current=pauseState?.(account)??opened;
+      const threshold=current.threshold,q=checked?.quota??null,at=Date.now(),resetAt=millis(q?.weeklyResetAt);
+      if(current.paused||current.revision!==opened.revision){
+        if(entry){delete ledger.accounts[key];persist();}
+        if(row){row.paused=current.paused;row.quota=null;row.autoSwitchThresholdOverride=threshold;}
+        continue;
+      }
+      const valid=active()&&fresh(q?.weeklyPercent,resetAt,at);
+      const line=stopLine({...account,quota:q,autoSwitchThresholdOverride:threshold},at);
+      const weeklyUsed=valid?q.weeklyPercent:null;
+      const stop=threshold!==null&&(!valid||weeklyUsed>=line);
+      const result=stop?await ocx(['account','pause',provider,id]):{};
+      const final=pauseState?.(account);
+      const paused=final?.paused??(stop&&!result.error);
+      if(stop){
+        const error=result.error||(!paused?'OpenCodex 暫停未生效':undefined);
+        actions.push({type:'pause',id,provider,label,line,weekly:weeklyUsed,error});
+      }
+      if(row){row.quota=valid?q:null;row.paused=paused;row.autoSwitchThresholdOverride=threshold;}
+      if(threshold===null){
+        delete ledger.accounts[key];
+      }else{
+        ledger.accounts[key]={state:paused?'paused':'managed',provider,label,line,weeklyUsed,
+          resetAt:valid?resetAt:entry?.resetAt,readAt:at,
+          ...(paused?{pausedAt:at,revision:final?.revision??revision(account)}:{})};
+        if(!valid){
+          const last=Number.isFinite(entry?.weeklyUsed)?{weeklyUsed:entry.weeklyUsed,at:entry.readAt}:entry?.previous;
+          const cachedAt=millis(cached?.updatedAt);
+          const previous=Number.isFinite(cached?.weeklyPercent)&&(cachedAt||0)>=(last?.at||0)
+            ?{weeklyUsed:cached.weeklyPercent,at:cachedAt}:last;
+          Object.assign(ledger.accounts[key],{failure:checked?.failure??'usage_unavailable',previous});
+          actions.push({type:'recheck',id,provider,label,error:'未取得有效週額度，要求維持暫停'});
+        }
+      }
+      persist();
     }
-  }
-  const reading=await read(pauseFailed);
-  // Use only the account-bound probe for controlled slots, never a roster cache
-  // or the fact that the previous pause was lifted. A new manual pause cannot be resumed.
-  for(const data of new Set([reading.anthropic,reading.openai])){
-    if(!data||data.error||!active())continue;
-    const refreshed=new Map((data.accounts||[]).map(account=>[identity(account),account]));
-    for(const [id,record] of held){
-      const row=refreshed.get(id);
-      if(!row)continue;
-      checked.add(id);
-      const {account,seen,managed}=record, key=accountKey(account,ledger),entry=ledger.accounts[key];
-      if(!active())break;
-      if(entry?.revision!==undefined&&entry.revision!==revision(account)){
-        delete ledger.accounts[key];persist();continue;
-      }
-      // Keep display data fresh, but restore the original threshold for the comparison.
-      row.autoSwitchThresholdOverride=setLine(account);row.paused=account.paused;
-      if(managed){
-        row.quota=null;
-        try{row.quota=await probe(account);}catch{/* no fresh result leaves the account paused */}
-        const current=pauseState?.(account);
-        if(current&&!current.paused){
-          row.quota=null;
-          row.paused=await hold(account,setLine(account),entry);
-          actions.push({type:'recheck',id:account.id,provider:account.provider,label:account.label,error:'查額度期間帳戶離開暫停，須重新取得有效讀值'});
-          continue;
-        }
-        if(current&&entry?.revision!==undefined&&current.revision!==entry.revision){
-          delete ledger.accounts[key];
-          persist();
-          continue;
-        }
-        const q=row.quota||{},at=Date.now(),resetAt=millis(q.weeklyResetAt);
-        if(fresh(q.weeklyPercent,resetAt,at)){
-          Object.assign(entry,{weeklyUsed:q.weeklyPercent,line:stopLine(row,at),resetAt});
-          persist();
-        }
-      }
-      let effective=seen;
-      const result=await applyStops({accounts:[row]},ledger,Date.now(),{requireFresh:true,active,persist,revision,
-        resume:async(current,action)=>{
-          if(managed){
-            const base=setLine(current), line=stopLine(current,Date.now());
-            if(current.quota.weeklyPercent>=line)return {error:'有效停用線有變動，留在輪換池外'};
-            const desired=Math.ceil(line);
-            const threshold=await setEffective(current,effective,base,desired);
-            if(threshold.error)return threshold;
-            effective=desired;
-          }
-          if(!active())return {error:'長任務已暫停或結束'};
-          if(entry?.revision!==undefined&&revision(current)!==entry.revision)return {error:'暫停狀態已由其他操作變更'};
-          return ocx(['account','resume',action.provider,action.id,'--if-healthy']);
-        },
-      });
-      actions.push(...result);
-      if(row.paused&&managed&&ledger.thresholds[key]){
-        const base=setLine(account);
-        const rollback=await setEffective(account,effective,base,base);
-        if(rollback.error)actions.push({type:'threshold',label:account.label,error:rollback.error});
-      }
-    }
-  }
-  for(const [id,{account}] of held){
-    if(!checked.has(id))actions.push({type:'recheck',id:account.id,provider:account.provider,
-      label:account.label,error:'刷新額度時沒有取得帳戶，維持暫停'});
   }
   const retry=Boolean(reading.anthropic?.error||reading.openai?.error||actions.some(a=>a.error));
   if(active()){
@@ -290,6 +226,25 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
     persist();
   }
   return {reading,ledger,actions,retry};
+}
+function pausedAccounts(ledger){
+  return Object.values(ledger.accounts).filter(entry=>entry.state==='paused')
+    .map(({label,line,resetAt,weeklyUsed,readAt,failure,previous})=>
+      failure?{label,line,failure,previous}:{label,line,resetAt,weeklyUsed,readAt});
+}
+function describePause(entry){
+  const {label,line,weeklyUsed,failure,previous}=entry;
+  const reasons={
+    credential_refresh_failed:'恢復後未能續期或取得有效憑證',
+    reauth_required:'OpenCodex 標示憑證需要重新登入',
+    usage_unavailable:'這輪未取得有效週額度',
+  };
+  const old=previous?.at?new Date(previous.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}):'時間未記錄';
+  const cached=Number.isFinite(previous?.weeklyUsed)?'，上次週用量 '+previous.weeklyUsed+'%（'+old+'，僅供參考）':'';
+  const limit=Number.isFinite(line)?'，週用量停用線 '+line+'%':'';
+  if(failure)return label+' 是共用帳號，'+(reasons[failure]||reasons.usage_unavailable)+cached+'，維持暫停';
+  const cause=Number.isFinite(weeklyUsed)&&weeklyUsed>=line?'，本輪週用量 '+weeklyUsed+'% 已達停用線':'';
+  return label+' 是共用帳號'+limit+cause+'，目前暫停，下一次額度讀取時重判';
 }
 function stoppedIds(ledger){
   const stopped=new Set();
@@ -301,16 +256,13 @@ function stoppedIds(ledger){
 // A test or an isolated run names a JSON file holding every provider's accounts; otherwise ask the OpenCodex command
 // line once per provider. Every read refreshes the subscription quota before it is counted (Jay 2026-11-25「只要是月訂閱類
 // 的帳號，不分平台，一率都是先點選重新整理額度後再計算」); the API keys have no quota to read.
-const EXCLUDED_READING={error:'共用帳戶尚未確認暫停'};
-async function read(excluded=new Set()){
+async function read(){
   const file=process.env.LONG_TASK_CLAUDE_QUOTA_FILE;
   if(file){
     let data;try{data=JSON.parse(fs.readFileSync(file,'utf8'));}catch(error){data={error:String(error.message||error)};}
-    if(!excluded.size)return {anthropic:data,openai:data};
-    return {anthropic:excluded.has('anthropic')?EXCLUDED_READING:data,openai:excluded.has('openai')?EXCLUDED_READING:data};
+    return {anthropic:data,openai:data};
   }
-  const refresh=provider=>excluded.has(provider)?EXCLUDED_READING:list(provider);
-  const [anthropic,openai]=await Promise.all([refresh('anthropic'),refresh('openai')]);
+  const [anthropic,openai]=await Promise.all([list('anthropic'),list('openai')]);
   return {anthropic,openai};
 }
 function list(provider){
@@ -328,5 +280,5 @@ function temporary(run){
   const tmp=real(process.env.LONG_TASK_TEMP_ROOT||require('node:os').tmpdir()),at=real(run);
   return at===tmp||at.startsWith(tmp+require('node:path').sep);
 }
-module.exports={fresh,millis,setLine,stopLine,originalLine,shared,planStops,applyStops,stopsFile,loadStops,saveStops,stoppedIds,
-  read,temporary,activeRun,runSharedCycle,sharedCycle,READ_EVERY_MS,RETRY_MS};
+module.exports={fresh,millis,setLine,stopLine,shared,planStops,applyStops,stopsFile,loadStops,saveStops,stoppedIds,
+  pausedAccounts,describePause,read,temporary,activeRun,runSharedCycle,sharedCycle,READ_EVERY_MS,RETRY_MS};

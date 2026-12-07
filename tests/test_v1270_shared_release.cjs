@@ -15,13 +15,16 @@ function reading(now,{left,used=60,label='共用帳戶',paused=false,line=55}){
 }
 const lineOf=(now,options)=>quota.evaluate(reading(now,options),now).accounts[0].line;
 
-test('a shared account keeps its line until three days before the reset, then it rises evenly to 100',()=>{
+test('a shared account keeps its line until three days before the reset, then releases a third at each boundary',()=>{
   const now=Date.now();
   assert.equal(lineOf(now,{left:4*DAY}),55,'four days out the line Jay set holds');
-  assert.equal(lineOf(now,{left:3*DAY}),55,'the release starts at three days');
-  assert.equal(lineOf(now,{left:2*DAY}),70,'one day in: a third of the 45 points kept above the line');
-  assert.equal(lineOf(now,{left:DAY}),85);
-  assert.equal(lineOf(now,{left:HOUR}),99.4,'just before the reset nearly all of it');
+  assert.equal(lineOf(now,{left:3*DAY}),70,'the release starts at three days');
+  assert.equal(lineOf(now,{left:3*DAY,line:90}),93.33,'a manual edit at the boundary is the new baseline');
+  assert.equal(lineOf(now,{left:2*DAY,line:90}),96.67);
+  assert.equal(lineOf(now,{left:4*DAY,line:90}),90,'the next weekly window keeps the operator setting');
+  assert.equal(lineOf(now,{left:2*DAY}),85,'48 hours releases two thirds of the 45-point reserve');
+  assert.equal(lineOf(now,{left:DAY}),100);
+  assert.equal(lineOf(now,{left:HOUR}),100,'just before the reset nearly all of it');
   assert.equal(lineOf(now,{left:-HOUR}),55,'a reading of a week already over is not released');
 });
 
@@ -34,15 +37,15 @@ test('the rising line lifts the available share and resumes a paused shared acco
   const now=Date.now();
   const before=quota.evaluate(reading(now,{left:4*DAY,used:60}),now),during=quota.evaluate(reading(now,{left:DAY,used:60}),now);
   assert.equal(before.available,0,'60% used is past the 55% line');
-  assert.equal(during.available,Math.round((85-60)/85*1000)/10);
+  assert.equal(during.available,Math.round((100-60)/100*1000)/10);
   const ledger=at=>({accounts:{shared:{state:'paused',label:'共用帳戶',line:55,pausedAt:now-DAY,resetAt:at}}});
   assert.deepEqual(quota.planStops(reading(now,{left:4*DAY,paused:true}),ledger(now+4*DAY),now),[]);
-  assert.deepEqual(quota.planStops(reading(now,{left:DAY,paused:true}),ledger(now+DAY),now).map(a=>[a.type,a.line]),[['resume',85]]);
-  assert.deepEqual(quota.planStops(reading(now,{left:DAY,used:90}),{accounts:{}},now).map(a=>[a.type,a.line]),[['pause',85]],'past even the rising line it is paused');
+  assert.deepEqual(quota.planStops(reading(now,{left:DAY,paused:true}),ledger(now+DAY),now).map(a=>[a.type,a.line]),[['resume',100]]);
+  assert.deepEqual(quota.planStops(reading(now,{left:DAY,used:100}),{accounts:{}},now).map(a=>[a.type,a.line]),[['pause',100]],'past even the rising line it is paused');
 });
 
 test('the dashboard names the shared account whose line is being released',()=>{
   const now=Date.now(),result=quota.evaluate(reading(now,{left:DAY,used:10}),now);
   const text=quota.describe({...result,stops:[],stopActions:[]});
-  assert.match(text,/共用帳戶 是共用帳號，.*重置前 3 天停用線從 55% 逐步放到 100%，目前 85%/);
+  assert.match(text,/共用帳戶 是共用帳號，.*重置前 72／48／24 小時分段放寬停用線，從 55% 逐步放到 100%，目前 100%/);
 });
