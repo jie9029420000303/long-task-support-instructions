@@ -28,7 +28,7 @@ function weightOf(plan){
   const match=/^max_(\d+)x$/.exec(plan||'');return match?Number(match[1])/5:null;
 }
 const {fresh,millis,setLine,stopLine,originalLine,shared,planStops,applyStops,stopsFile,loadStops,saveStops,stoppedIds,
-  read,temporary,runSharedCycle,READ_EVERY_MS,RETRY_MS}=require('./shared-account-quota.cjs');
+  pausedAccounts,describePause,read,temporary,runSharedCycle,READ_EVERY_MS,RETRY_MS}=require('./shared-account-quota.cjs');
 // The main slot and a pool slot of one ChatGPT account are one account, whose line is the one set. They share an
 // upstream key; a reading where a slot comes without that key (2026-11-27: prolite's main slot, one read in three,
 // counted twice) matches them by the masked email and plan instead.
@@ -230,17 +230,18 @@ async function refresh(state,now=Date.now(),run=null,{force=false,manageShared=t
   // 30 minutes of failures the supervisor hears once (native-watch). Without any good reading yet, nobody is moved either.
   const failure=data?.error||reading.openai?.error;
   if(failure){
+    const stops=pausedAccounts(ledger);
     const readError={since:known?.readError?.since||now,at:now,message:String(failure)};
     if(Number.isFinite(known?.available)){
-      state.claudeQuota={...known,plaintext:plain,openrouter:credit,settings,nextReadAt:now+RETRY_MS,readError};
+      state.claudeQuota={...known,stops,plaintext:plain,openrouter:credit,settings,nextReadAt:now+RETRY_MS,readError};
       return known.plaintext?.enabled!==plain.enabled||known.openrouter?.exhausted!==credit?.exhausted;
     }
-    state.claudeQuota={...evaluate(null,now,known),available:null,step:0,stops:[],openai:evaluateOpenAI(null,now),
+    state.claudeQuota={...evaluate(null,now,known),available:null,step:0,stops,openai:evaluateOpenAI(null,now),
       nextReadAt:now+RETRY_MS,settings,plaintext:plain,openrouter:credit,readError:{...readError,noBaseline:true}};
     return !known||known.step!==0||known.plaintext?.enabled!==plain.enabled;
   }
   const result=evaluate(data,now,known,stoppedIds(ledger),reading.openai);
-  result.stops=Object.values(ledger.accounts).filter(entry=>entry.state==='paused').map(({label,line,resetAt})=>({label,line,resetAt}));
+  result.stops=pausedAccounts(ledger);
   if(actions.length)result.stopActions=actions;
   result.openai=evaluateOpenAI(reading.openai,now);
   // The OpenAI reset is read at once too, so the subscription comes back a minute after it.
@@ -267,9 +268,9 @@ function describe(quota){
   const next=LADDER[quota.step];
   const why=quota.step===0?'各角色用順位第一站':'降級第 '+quota.step+' 階（'+(quota.available===null?'可用量算不出來':'低於 '+LADDER[Math.min(quota.step,LADDER.length)-1]+'%')+(quota.fiveHourStep?'，另因 5 小時額度都已用到 '+FIVE_HOUR_HIGH+'% 多降一階':'')+'）'+
     '：子代理退 '+floorOf(quota,'subagent')+' 站、監督退 '+floorOf(quota,'supervisor')+' 站、執行主線退 '+floorOf(quota,'executor')+' 站';
-  const stops=(quota.stops||[]).map(s=>s.label+' 是共用帳號'+(Number.isFinite(s.line)?'，週用量停用線 '+s.line+'%':'')+'，目前暫停，下一次額度讀取時重判');
+  const stops=(quota.stops||[]).map(describePause);
   const released=(quota.accounts||[]).filter(r=>r.setLine!==undefined).map(r=>r.label+' 是共用帳號，'+when(r.weeklyResetAt)+' 重置前 3 天停用線從 '+r.setLine+'% 逐步放到 100%，目前 '+r.line+'%');
-  const failed=(quota.stopActions||[]).filter(a=>a.error).map(a=>a.label+(a.type==='pause'?' 暫停':' 恢復')+'失敗：'+a.error);
+  const failed=(quota.stopActions||[]).filter(a=>a.error&&a.type!=='recheck').map(a=>a.label+(a.type==='pause'?' 暫停':' 恢復')+'失敗：'+a.error);
   return 'Agent 可用量 '+share+'（停用線以上留給你）：'+why+(next!==undefined&&quota.available!==null?'；低於 '+next+'% 再降一階':'')+
     [...released,...stops,...failed].map(s=>'；'+s).join('')+(quota.error?'；讀取錯誤：'+quota.error:'')+unread;
 }

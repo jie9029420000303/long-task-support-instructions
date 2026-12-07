@@ -185,7 +185,8 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
     }
     account.paused=true;
     ledger.accounts[key]={state:'paused',provider:account.provider,label:account.label,pausedAt:Date.now(),
-      line:base,resetAt:entry?.resetAt??null,revision:after?.revision??revision(account)};
+      line:base,resetAt:entry?.resetAt??null,weeklyUsed:entry?.weeklyUsed,readAt:entry?.readAt,
+      revision:after?.revision??revision(account)};
     persist();
     return true;
   }
@@ -235,12 +236,15 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
       // Keep display data fresh, but restore the original threshold for the comparison.
       row.autoSwitchThresholdOverride=setLine(account);row.paused=account.paused;
       if(managed){
-        row.quota=null;
-        try{row.quota=await probe(account);}catch{/* no fresh result leaves the account paused */}
+        const cached=row.quota;
+        let checkedQuota;
+        try{checkedQuota=await probe(account);}catch{/* the account stays paused without a fresh result */}
+        row.quota=checkedQuota?.quota??null;
         const current=pauseState?.(account);
         if(current&&!current.paused){
           row.quota=null;
           row.paused=await hold(account,setLine(account),entry);
+          if(row.paused)ledger.accounts[key].failure='usage_unavailable';
           actions.push({type:'recheck',id:account.id,provider:account.provider,label:account.label,error:'查額度期間帳戶離開暫停，須重新取得有效讀值'});
           continue;
         }
@@ -251,9 +255,18 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
         }
         const q=row.quota||{},at=Date.now(),resetAt=millis(q.weeklyResetAt);
         if(fresh(q.weeklyPercent,resetAt,at)){
-          Object.assign(entry,{weeklyUsed:q.weeklyPercent,line:stopLine(row,at),resetAt});
-          persist();
+          Object.assign(entry,{weeklyUsed:q.weeklyPercent,line:stopLine(row,at),resetAt,readAt:at});
+          delete entry.failure;
+          delete entry.previous;
+        }else{
+          entry.failure=checkedQuota?.failure??'usage_unavailable';
+          const cachedAt=millis(cached?.updatedAt);
+          if(Number.isFinite(entry.weeklyUsed)&&(!Number.isFinite(cached?.weeklyPercent)||(entry.readAt||0)>(cachedAt||0)))
+            entry.previous={weeklyUsed:entry.weeklyUsed,at:entry.readAt};
+          else if(Number.isFinite(cached?.weeklyPercent))
+            entry.previous={weeklyUsed:cached.weeklyPercent,at:cachedAt};
         }
+        persist();
       }
       let effective=seen;
       const result=await applyStops({accounts:[row]},ledger,Date.now(),{requireFresh:true,active,persist,revision,
@@ -280,7 +293,13 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
     }
   }
   for(const [id,{account}] of held){
-    if(!checked.has(id))actions.push({type:'recheck',id:account.id,provider:account.provider,
+    if(checked.has(id))continue;
+    const entry=ledger.accounts[accountKey(account,ledger)];
+    if(entry){
+      entry.failure='usage_unavailable';
+      if(Number.isFinite(entry.weeklyUsed))entry.previous={weeklyUsed:entry.weeklyUsed,at:entry.readAt};
+    }
+    actions.push({type:'recheck',id:account.id,provider:account.provider,
       label:account.label,error:'刷新額度時沒有取得帳戶，維持暫停'});
   }
   const retry=Boolean(reading.anthropic?.error||reading.openai?.error||actions.some(a=>a.error));
@@ -290,6 +309,25 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
     persist();
   }
   return {reading,ledger,actions,retry};
+}
+function pausedAccounts(ledger){
+  return Object.values(ledger.accounts).filter(entry=>entry.state==='paused')
+    .map(({label,line,resetAt,weeklyUsed,readAt,failure,previous})=>
+      failure?{label,line,failure,previous}:{label,line,resetAt,weeklyUsed,readAt});
+}
+function describePause(entry){
+  const {label,line,weeklyUsed,failure,previous}=entry;
+  const reasons={
+    credential_expiring:'憑證已到期或即將到期，OpenCodex 目前無法在暫停中續期',
+    reauth_required:'OpenCodex 標示憑證需要重新登入',
+    usage_unavailable:'這輪未取得有效週額度',
+  };
+  const old=previous?.at?new Date(previous.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}):'時間未記錄';
+  const cached=Number.isFinite(previous?.weeklyUsed)?'，上次週用量 '+previous.weeklyUsed+'%（'+old+'，僅供參考）':'';
+  const limit=Number.isFinite(line)?'，週用量停用線 '+line+'%':'';
+  if(failure)return label+' 是共用帳號，'+(reasons[failure]||reasons.usage_unavailable)+cached+'，維持暫停';
+  const cause=Number.isFinite(weeklyUsed)&&weeklyUsed>=line?'，本輪週用量 '+weeklyUsed+'% 已達停用線':'';
+  return label+' 是共用帳號'+limit+cause+'，目前暫停，下一次額度讀取時重判';
 }
 function stoppedIds(ledger){
   const stopped=new Set();
@@ -329,4 +367,4 @@ function temporary(run){
   return at===tmp||at.startsWith(tmp+require('node:path').sep);
 }
 module.exports={fresh,millis,setLine,stopLine,originalLine,shared,planStops,applyStops,stopsFile,loadStops,saveStops,stoppedIds,
-  read,temporary,activeRun,runSharedCycle,sharedCycle,READ_EVERY_MS,RETRY_MS};
+  pausedAccounts,describePause,read,temporary,activeRun,runSharedCycle,sharedCycle,READ_EVERY_MS,RETRY_MS};

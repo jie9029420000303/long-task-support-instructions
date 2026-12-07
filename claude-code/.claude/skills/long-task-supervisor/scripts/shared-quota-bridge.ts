@@ -45,29 +45,32 @@ async function probe(account:Slot) {
   if (account.provider === 'anthropic') {
     const find = () => getAccountSet('anthropic')?.accounts.find((row: any) => row.id === account.id);
     const before = find();
-    if (!eligible() || !before?.paused || before.needsReauth || before.pauseDetails ||
-        before.credential.expires <= Date.now() + 60_000) return null;
+    if (!eligible() || !before?.paused || before.pauseDetails) return {quota:null};
+    if (before.needsReauth) return {quota:null, failure:'reauth_required'};
+    // OpenCodex's Anthropic refresh entry points deliberately refuse paused
+    // credentials. Preserve the hold and diagnose the expiry without using a raw refresh token.
+    if (before.credential.expires <= Date.now() + 60_000) return {quota:null, failure:'credential_expiring'};
     const generation = credentialGeneration(before.credential);
     const result = await probeAnthropicUsageQuota(before.credential.access);
     const after = find();
     if (!after?.paused || after.needsReauth || after.pauseDetails ||
-        after.pauseRevision !== before.pauseRevision || credentialGeneration(after.credential) !== generation) return null;
-    return result.quota;
+        after.pauseRevision !== before.pauseRevision || credentialGeneration(after.credential) !== generation) return {quota:null};
+    return {quota:result.quota};
   }
   if (account.provider === 'openai' && account.id !== '__main__' && eligible()) {
     const { fetchPoolAccountQuota } = await import(packageRoot + '/src/codex/auth-api/pool-quota-probe.ts');
     const before = loadConfig();
     const token = before.codexAccountPauseState?.[account.id];
-    if (!isCodexAccountPaused(before, account.id) || token?.details) return null;
+    if (!isCodexAccountPaused(before, account.id) || token?.details) return {quota:null};
     const {isCodexAccountGenerationLive} = await import(packageRoot + '/src/codex/account-store.ts');
     const result = await fetchPoolAccountQuota(account.id, true, undefined, undefined, false, undefined, undefined, true);
     const after = loadConfig();
     if (!isCodexAccountPaused(after, account.id) ||
         after.codexAccountPauseState?.[account.id]?.revision !== token?.revision || result.needsReauth ||
-        result.freshCredentialGeneration === undefined || !isCodexAccountGenerationLive(account.id, result.freshCredentialGeneration)) return null;
-    return result.freshQuota ?? null;
+        result.freshCredentialGeneration === undefined || !isCodexAccountGenerationLive(account.id, result.freshCredentialGeneration)) return {quota:null};
+    return {quota:result.freshQuota ?? null};
   }
-  return null;
+  return {quota:null};
 }
 
 mkdirSync(dirname(file), {recursive:true, mode:0o700});

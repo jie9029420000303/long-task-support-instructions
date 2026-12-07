@@ -636,7 +636,7 @@ async function watch(){
       sharedQuotaCheckAt=Date.now()+quota.READ_EVERY_MS;
       try {
         const cycle=await quota.runSharedCycle(run,quota.READ_EVERY_MS);
-        if(!cycle.skipped)state.sharedQuota={at:Date.now(),actions:cycle.actions};
+        if(!cycle.skipped)state.sharedQuota={at:Date.now(),actions:cycle.actions,stops:quota.pausedAccounts(cycle.ledger)};
         if(cycle.retry)sharedQuotaCheckAt=Date.now()+quota.RETRY_MS;
       } catch(error){
         state.sharedQuota={at:Date.now(),error:error.message};

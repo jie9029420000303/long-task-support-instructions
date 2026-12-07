@@ -61,7 +61,7 @@ if(verb==='auto-switch'){
       assert.equal(account.id,'shared','the manually paused account must never be probed');
       assert.equal(row().paused,true,'the account must still be ineligible during the quota call');
       calls++;
-      return value;
+      return {quota:value};
     };
 
     await policy.sharedCycle(ledger,0,probe,()=>false);
@@ -69,6 +69,7 @@ if(verb==='auto-switch'){
     let cycle=await policy.sharedCycle(ledger,0,probe,()=>true);
     assert.equal(row().paused,true,'fresh over-limit data must win over cached under-limit data');
     assert.deepEqual(cycle.actions,[]);
+    assert.match(policy.describePause(policy.pausedAccounts(cycle.ledger)[0]),/本輪週用量 71% 已達停用線/);
 
     value=input(70);
     await policy.sharedCycle(ledger,0,probe,()=>true);
@@ -78,6 +79,7 @@ if(verb==='auto-switch'){
     cycle=await policy.sharedCycle(ledger,0,probe,()=>true);
     assert.equal(row().paused,true);
     assert.equal(cycle.retry,true);
+    assert.match(policy.describePause(policy.pausedAccounts(cycle.ledger)[0]),/未取得有效週額度.*上次週用量 70%.*僅供參考/);
 
     value=input(69);
     cycle=await policy.sharedCycle(ledger,0,probe,()=>true);
@@ -330,6 +332,55 @@ quota.refresh(state,Date.now(),process.argv[2]).then(()=>{
     assert.equal(paused(),true);
     assert.equal(await inRotation(),false);
     assert.ok(fs.readFileSync(probeLog,'utf8').trim().split('\n').length>=5);
+
+    if(provider==='anthropic'){
+      const auth=path.join(dir,'auth.json');
+      const expired=JSON.parse(fs.readFileSync(auth));
+      expired.anthropic.accounts[0].credential.expires=Date.now()-60000;
+      put(auth,expired);
+      const previous=JSON.parse(fs.readFileSync(roster));
+      const oldAt=Date.parse('2026-12-06T18:37:19Z');
+      previous.accounts[0].quota={weeklyPercent:1,weeklyResetAt:reset,updatedAt:oldAt};
+      put(roster,previous);
+      const saved=JSON.parse(fs.readFileSync(ledger));
+      delete saved.accounts.shared.weeklyUsed;
+      delete saved.accounts.shared.readAt;
+      put(ledger,saved);
+      const probeBefore=fs.readFileSync(probeLog,'utf8');
+      for(const [index,bridge] of bridges.entries()){
+        const result=await runBridge(bridge,1);
+        const policy=require(path.resolve(__dirname,'..',roots[index],'shared-account-quota.cjs'));
+        const stop=policy.pausedAccounts(result.ledger)[0];
+        assert.equal(stop.failure,'credential_expiring');
+        assert.deepEqual(stop.previous,{weeklyUsed:1,at:oldAt});
+        assert.equal(stop.weeklyUsed,undefined,'an old quota is display-only');
+        const scriptDir=path.resolve(__dirname,'..',roots[index]);
+        const summary=index===0
+          ? require(path.join(scriptDir,'claude-quota.cjs')).describe({step:0,available:null,stops:[stop]})
+          : require(path.join(scriptDir,'dashboard.cjs')).render({state:{sharedQuota:{stops:[stop]}},paced:{packages:[]}});
+        assert.match(summary,/無法在暫停中續期.*上次週用量 1%.*02:37:19.*僅供參考/);
+        assert.doesNotMatch(summary,/已達停用線/);
+        assert.equal(result.reading.anthropic.accounts[0].quota,null);
+        assert.equal(result.retry,true);
+        assert.equal(await inRotation(),false);
+      }
+      assert.equal(fs.readFileSync(probeLog,'utf8'),probeBefore);
+
+      const guard=path.join(dir,'actual-auth-guard.ts');
+      fs.writeFileSync(guard,`
+import assert from 'node:assert/strict';
+const base=process.env.TEST_OPENCODEX_PACKAGE;
+const {getValidAccessTokenForAccount,OAuthAccountPausedError}=await import(base+'/src/oauth/index.ts');
+const {checkOAuthResumeHealth}=await import(base+'/src/oauth/account-resume-health.ts');
+const {getTokenForAccountQuotaProbe}=await import(base+'/src/providers/quota/account-cache.ts');
+globalThis.fetch=async()=>{throw Error('No network operation should be attempted on this path');};
+await assert.rejects(getValidAccessTokenForAccount('anthropic','shared'),OAuthAccountPausedError);
+await assert.rejects(getTokenForAccountQuotaProbe('anthropic','shared'),/account is paused/);
+assert.deepEqual(await checkOAuthResumeHealth('anthropic','shared'),{ok:false,reason:'credential_expired'});
+`);
+      await execFile(bun,[guard],{env,encoding:'utf8',timeout:15000});
+    }
+
 
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

@@ -78,7 +78,7 @@ test('the watcher pauses through OpenCodex, records it for both runs, counts the
       assert.equal(read(ledger).accounts.bb.state,'paused');
       // jay 2% used of 100 (x4), b***e stopped at its 50 line (x4), jjdigi 23% used of 100 (x1): (98*4+0+77)/(400+200+100)
       assert.equal(state.claudeQuota.available,67,'the stopped account still counts, with nothing available');
-      assert.match(quota.describe(state.claudeQuota),/b\*\*\*e@xplorx\.co（共用帳號） 是共用帳號，週用量停用線 50%，目前暫停，下一次額度讀取時重判/);
+      assert.match(quota.describe(state.claudeQuota),/b\*\*\*e@xplorx\.co（共用帳號） 是共用帳號，週用量停用線 50%，本輪週用量 52% 已達停用線，目前暫停，下一次額度讀取時重判/);
       const other={};
       save(file,reading(now+MINUTE,{b:53,bPaused:true}));
       await quota.refresh(other,now+MINUTE);
