@@ -19,6 +19,9 @@ test('a shared account keeps its line until three days before the reset, then it
   const now=Date.now();
   assert.equal(lineOf(now,{left:4*DAY}),55,'four days out the line Jay set holds');
   assert.equal(lineOf(now,{left:3*DAY}),55,'the release starts at three days');
+  assert.equal(lineOf(now,{left:3*DAY,line:90}),90,'a manual edit at the boundary is the new baseline');
+  assert.equal(lineOf(now,{left:2*DAY,line:90}),93.3);
+  assert.equal(lineOf(now,{left:4*DAY,line:90}),90,'the next weekly window keeps the operator setting');
   assert.equal(lineOf(now,{left:2*DAY}),70,'one day in: a third of the 45 points kept above the line');
   assert.equal(lineOf(now,{left:DAY}),85);
   assert.equal(lineOf(now,{left:HOUR}),99.4,'just before the reset nearly all of it');

@@ -27,7 +27,7 @@ function weightOf(plan){
   if(plan==='prolite')return 1;
   const match=/^max_(\d+)x$/.exec(plan||'');return match?Number(match[1])/5:null;
 }
-const {fresh,millis,setLine,stopLine,originalLine,shared,planStops,applyStops,stopsFile,loadStops,saveStops,stoppedIds,
+const {fresh,millis,setLine,stopLine,shared,planStops,applyStops,stopsFile,loadStops,saveStops,stoppedIds,
   pausedAccounts,describePause,read,temporary,runSharedCycle,READ_EVERY_MS,RETRY_MS}=require('./shared-account-quota.cjs');
 // The main slot and a pool slot of one ChatGPT account are one account, whose line is the one set. They share an
 // upstream key; a reading where a slot comes without that key (2026-11-27: prolite's main slot, one read in three,
@@ -218,12 +218,6 @@ async function refresh(state,now=Date.now(),run=null,{force=false,manageShared=t
     return known?.plaintext?.enabled!==plain.enabled||known?.openrouter?.exhausted!==credit?.exhausted;
   }
   ({ledger,reading,actions}=cycle);
-  // The raw OpenCodex roster may still show our effective release threshold.
-  for(const provider of new Set([reading.anthropic,reading.openai])){
-    for(const account of provider?.accounts||[]){
-      if(ledger.thresholds)account.autoSwitchThresholdOverride=originalLine(account,ledger);
-    }
-  }
   const data=reading.anthropic;
   // A failed read says nothing about quota (Jay 2026-11-28 1A: at 09:28 one failed ocx call put workspace E's supervisor
   // on an OpenRouter model for five minutes). The last good reading stays, nobody is moved, and it reads again in two minutes; after

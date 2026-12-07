@@ -22,10 +22,11 @@ const {getCodexAccountAutoSwitchThresholdOverride} = await import(packageRoot + 
 function pauseState(account:Slot) {
   if(account.provider==='anthropic'){
     const row=getAccountSet('anthropic')?.accounts.find((entry:any)=>entry.id===account.id);
-    return {paused:row?.paused===true,revision:row?.pauseRevision};
+    return {paused:row?.paused===true,revision:row?.pauseRevision,threshold:quota.setLine(row)};
   }
   const config=loadConfig();
-  return {paused:isCodexAccountPaused(config,account.id),revision:config.codexAccountPauseState?.[account.id]?.revision};
+  return {paused:isCodexAccountPaused(config,account.id),revision:config.codexAccountPauseState?.[account.id]?.revision,
+    threshold:quota.setLine({autoSwitchThresholdOverride:getCodexAccountAutoSwitchThresholdOverride(config,account.id)})};
 }
 const pauseRevision=(account:Slot)=>pauseState(account).revision;
 function inventory() {

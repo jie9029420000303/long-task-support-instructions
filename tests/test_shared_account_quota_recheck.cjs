@@ -37,19 +37,12 @@ const [,verb,provider,...args]=process.argv.slice(2);
 const file=process.env.LONG_TASK_CLAUDE_QUOTA_FILE;
 const state=JSON.parse(fs.readFileSync(file));
 const row=state.accounts[0];
-if(verb==='auto-switch'){
-  if(args[0]==='threshold'){
-    if(args[2]!=='--account'||args[3]!==row.id)process.exit(4);
-    row.autoSwitchThresholdOverride=Number(args[1]);
-    fs.writeFileSync(file,JSON.stringify(state));
-  }
-  console.log(JSON.stringify({autoSwitchThresholdOverride:row.autoSwitchThresholdOverride}));
-}else if(verb==='pause'){
+if(verb==='pause'){
   if(args[0]!==row.id)process.exit(5);
   row.paused=true;
   fs.writeFileSync(file,JSON.stringify(state));
 }else if(verb==='resume'){
-  if(args[0]!==row.id||!args.includes('--if-healthy')||!row.paused||row.autoSwitchThresholdOverride<70)process.exit(6);
+  if(args[0]!==row.id||!args.includes('--if-healthy')||!row.paused)process.exit(6);
   row.paused=false;
   fs.writeFileSync(file,JSON.stringify(state));
 }else process.exit(7);
@@ -85,8 +78,8 @@ if(verb==='auto-switch'){
     cycle=await policy.sharedCycle(ledger,0,probe,()=>true);
     assert.equal(cycle.actions[0].type,'resume');
     assert.equal(row().paused,false,'below-line account returns to rotation');
-    assert.ok(row().autoSwitchThresholdOverride>=70);
-    assert.equal(read(ledger).thresholds.shared.base,55);
+    assert.equal(row().autoSwitchThresholdOverride,55,'the live manual setting is untouched');
+    assert.equal(read(ledger).accounts.shared.line,70);
     assert.equal(calls,4);
     await policy.sharedCycle(ledger,policy.READ_EVERY_MS,probe,()=>true);
     assert.equal(calls,4,'a second watcher does not repeat the completed check in the same interval');
@@ -104,26 +97,29 @@ if(verb==='auto-switch'){
     assert.equal(row().autoSwitchThresholdOverride,55);
     assert.equal(read(roster).accounts[1].paused,true);
 
-    // A fresh operator setting supersedes a previously applied release line.
-    save(ledger,{accounts:paused,thresholds:{shared:{base:55,applied:70}}});
+    // A user may deliberately set the same value as an old computed threshold.
+    // The live setting wins even if a pre-upgrade ledger contains that number.
+    save(ledger,{accounts:paused,thresholds:{shared:{provider:'anthropic',base:55,applied:70}}});
     const manuallyEdited=read(roster);
-    manuallyEdited.accounts[0].autoSwitchThresholdOverride=80;
+    manuallyEdited.accounts[0].autoSwitchThresholdOverride=70;
     save(roster,manuallyEdited);
-    value=input(69);
+    value=input(75);
     await policy.sharedCycle(ledger,0,probe,()=>true);
-    assert.equal(read(ledger).thresholds.shared.base,80);
-    assert.ok(row().autoSwitchThresholdOverride>=86);
+    assert.equal(row().paused,false,'75% is below the 80% line based on the new 70% manual setting');
+    assert.equal(read(ledger).accounts.shared.line,80);
+    assert.equal(row().autoSwitchThresholdOverride,70);
+    assert.equal(read(ledger).thresholds,undefined);
 
-    // Removing the shared label returns the effective setting to the owner's own line.
+    // Removing the shared label exits management and keeps the owner's setting.
     const privateRoster=read(roster);
     privateRoster.accounts[0].label='個人';
     privateRoster.accounts[0].quota=null;
     save(roster,privateRoster);
     await policy.sharedCycle(ledger,0,probe,()=>true);
-    assert.equal(row().autoSwitchThresholdOverride,80);
+    assert.equal(row().autoSwitchThresholdOverride,70);
     assert.equal(row().paused,false);
     assert.equal(read(ledger).accounts.shared,undefined);
-    assert.equal(read(ledger).thresholds.shared,undefined);
+    assert.equal(read(ledger).thresholds,undefined);
 
     // A later operator pause of the same slot must not be mistaken for ours.
     save(roster,fixture);
@@ -146,16 +142,13 @@ if(verb==='auto-switch'){
   }
 });
 
-for(const root of roots)test(root.split('/')[0]+' same id from another provider and interrupted threshold writes keep their owners',()=>{
+for(const root of roots)test(root.split('/')[0]+' same id from another provider does not inherit an owned pause',()=>{
   const policy=require(path.resolve(__dirname,'..',root,'shared-account-quota.cjs'));
   const now=Date.now(),weeklyResetAt=now+5*day;
-  const ledger={accounts:{shared:{state:'paused',provider:'anthropic',resetAt:weeklyResetAt,pausedAt:now-day}},
-    thresholds:{shared:{provider:'anthropic',base:55,applied:55,pending:70}}};
+  const ledger={accounts:{shared:{state:'paused',provider:'anthropic',resetAt:weeklyResetAt,pausedAt:now-day}}};
   const account={id:'shared',provider:'anthropic',label:'共用',autoSwitchThresholdOverride:70,paused:true,
     quota:{weeklyPercent:10,weeklyResetAt}};
   const other={...account,provider:'openai'};
-  assert.equal(policy.originalLine(account,ledger),55,'a crash after writing the proxy threshold still preserves its original');
-  assert.equal(policy.originalLine(other,ledger),70,'another provider owns its own configured threshold');
   assert.deepEqual(policy.planStops({accounts:[other,account]},ledger,now,{requireFresh:true}).map(a=>[a.type,a.provider]),
     [['resume','anthropic']],'a manually paused OpenAI account must not inherit the Anthropic pause');
 });
@@ -231,8 +224,7 @@ import fs from 'node:fs';
 const base=process.env.TEST_OPENCODEX_PACKAGE;
 const { loadConfig, saveConfig }=await import(base+'/src/config.ts');
 const { setCodexAccountPaused }=await import(base+'/src/codex/account-pause.ts');
-const { setCodexAccountAutoSwitchThresholdOverride }=await import(base+'/src/codex/account-auto-switch.ts');
-const { setAccountPaused, setAnthropicAccountThreshold }=await import(base+'/src/oauth/store.ts');
+const { setAccountPaused }=await import(base+'/src/oauth/store.ts');
 const [,,kind,verb,provider]=process.argv;
 const file=process.env.TEST_QUOTA_ROSTER;
 const state=JSON.parse(fs.readFileSync(file));
@@ -245,17 +237,6 @@ else if(kind==='account'&&verb==='list'){
   if(provider==='openai')accounts.push({id:'__main__',provider,plan:'prolite',label:'prolite',paused:false,
     quota:{weeklyPercent:99,weeklyResetAt:Math.floor(${reset+day}/1000)}});
   console.log(JSON.stringify({accounts}));
-}else if(kind==='account'&&verb==='auto-switch'){
-  if(process.argv[5]==='threshold'){
-    slot.autoSwitchThresholdOverride=Number(process.argv[6]);
-    if(provider==='anthropic')assert.equal(await setAnthropicAccountThreshold(slot.id,slot.autoSwitchThresholdOverride),true);
-    else {
-      const config=loadConfig();
-      setCodexAccountAutoSwitchThresholdOverride(config,slot.id,slot.autoSwitchThresholdOverride);saveConfig(config);
-    }
-    fs.writeFileSync(file,JSON.stringify(state));
-  }
-  console.log(JSON.stringify({autoSwitchThresholdOverride:slot.autoSwitchThresholdOverride}));
 }else if(kind==='account'&&(verb==='pause'||verb==='resume')){
   if(verb==='resume')assert.ok(process.argv.includes('--if-healthy'));
   slot.paused=verb==='pause';
@@ -326,14 +307,48 @@ quota.refresh(state,Date.now(),process.argv[2]).then(()=>{
     assert.deepEqual(low.actions.map(action=>action.type),['resume']);
     assert.equal(paused(),false);
     assert.equal(await inRotation(),true,'OpenCodex can pick the safely released slot');
-    assert.equal(JSON.parse(fs.readFileSync(ledger)).thresholds.shared.base,55);
+    assert.equal(low.ledger.accounts.shared.line,70);
+    assert.equal(JSON.parse(fs.readFileSync(roster)).accounts[0].autoSwitchThresholdOverride,55);
     // A successful release is also rechecked, under the same exclusion, on the next cycle.
     await runBridge(bridges[0],91);
     assert.equal(paused(),true);
     assert.equal(await inRotation(),false);
     assert.ok(fs.readFileSync(probeLog,'utf8').trim().split('\n').length>=5);
 
+    const editThreshold=path.join(dir,'set-manual-threshold.ts');
+    fs.writeFileSync(editThreshold,`
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const base=process.env.TEST_OPENCODEX_PACKAGE;
+const threshold=Number(process.argv[2]);
+if(process.env.TEST_QUOTA_PROVIDER==='anthropic'){
+  const {setAnthropicAccountThreshold}=await import(base+'/src/oauth/store.ts');
+  assert.equal(await setAnthropicAccountThreshold('shared',threshold),true);
+}else{
+  const {loadConfig,saveConfig}=await import(base+'/src/config.ts');
+  const {setCodexAccountAutoSwitchThresholdOverride}=await import(base+'/src/codex/account-auto-switch.ts');
+  const config=loadConfig();
+  setCodexAccountAutoSwitchThresholdOverride(config,'shared',threshold);
+  saveConfig(config);
+}
+const file=process.env.TEST_QUOTA_ROSTER;
+const state=JSON.parse(fs.readFileSync(file));
+state.accounts[0].autoSwitchThresholdOverride=threshold;
+fs.writeFileSync(file,JSON.stringify(state));
+`);
+    const setManual=threshold=>execFile(bun,[editThreshold,String(threshold)],{env,encoding:'utf8',timeout:5000});
+    // The next manual value matches the previous computed value on purpose.
+    // The bridge must use it as the new manual baseline and leave it in place.
+    await setManual(low.ledger.accounts.shared.line);
+    const sameValue=await runBridge(bridges[1],75);
+    assert.equal(sameValue.ledger.accounts.shared.line,80);
+    assert.equal(sameValue.reading[provider].accounts[0].autoSwitchThresholdOverride,70);
+    assert.deepEqual(sameValue.actions.map(action=>action.type),['resume']);
+    assert.equal(await inRotation(),true);
+
     if(provider==='anthropic'){
+      await setManual(55);
+      await runBridge(bridges[0],91);
       const auth=path.join(dir,'auth.json');
       const expired=JSON.parse(fs.readFileSync(auth));
       expired.anthropic.accounts[0].credential.expires=Date.now()-60000;
@@ -409,7 +424,8 @@ fs.writeFileSync(file,JSON.stringify(state));
       assert.deepEqual(repaired.actions.map(action=>action.type),['resume']);
       assert.equal(repaired.reading.anthropic.accounts[0].quota.weeklyPercent,1);
       assert.equal(repaired.ledger.accounts.shared.state,'managed');
-      assert.equal(repaired.ledger.thresholds.shared.base,90,'the latest manually set threshold becomes the baseline');
+      assert.ok(repaired.ledger.accounts.shared.line>90,'the latest manually set threshold becomes the baseline');
+      assert.equal(JSON.parse(fs.readFileSync(auth)).anthropic.accounts[0].autoSwitchThresholdOverride,90);
       assert.equal(await inRotation(),true);
       assert.equal(repaired.retry,false);
 
