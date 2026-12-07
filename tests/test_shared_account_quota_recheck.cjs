@@ -379,8 +379,49 @@ await assert.rejects(getTokenForAccountQuotaProbe('anthropic','shared'),/account
 assert.deepEqual(await checkOAuthResumeHealth('anthropic','shared'),{ok:false,reason:'credential_expired'});
 `);
       await execFile(bun,[guard],{env,encoding:'utf8',timeout:15000});
-    }
 
+      // Replay an external restoration with the stale watcher pause still on disk.
+      // Updating a credential is simulated in this isolated store; changing the
+      // pause and threshold uses OpenCodex's actual settings functions.
+      const restored=JSON.parse(fs.readFileSync(auth));
+      restored.anthropic.accounts[0].credential.expires=Date.now()+day;
+      put(auth,restored);
+      const operatorChange=path.join(dir,'manual-settings.ts');
+      fs.writeFileSync(operatorChange,`
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const base=process.env.TEST_OPENCODEX_PACKAGE;
+const {setAccountPaused,setAnthropicAccountThreshold}=await import(base+'/src/oauth/store.ts');
+assert.equal(await setAnthropicAccountThreshold('shared',90),true);
+assert.notEqual((await setAccountPaused('anthropic','shared',false)).status,'not-found');
+const file=process.env.TEST_QUOTA_ROSTER;
+const state=JSON.parse(fs.readFileSync(file));
+Object.assign(state.accounts[0],{paused:false,autoSwitchThresholdOverride:90});
+fs.writeFileSync(file,JSON.stringify(state));
+`);
+      const manualResume=()=>execFile(bun,[operatorChange],{env,encoding:'utf8',timeout:5000});
+      const watcherPause=JSON.parse(fs.readFileSync(ledger)).accounts.shared;
+      await manualResume();
+      const operatorRevision=JSON.parse(fs.readFileSync(auth)).anthropic.accounts[0].pauseRevision;
+      assert.notEqual(operatorRevision,watcherPause.revision);
+      assert.equal(await inRotation(),true);
+      const repaired=await runBridge(bridges[0],1);
+      assert.deepEqual(repaired.actions.map(action=>action.type),['resume']);
+      assert.equal(repaired.reading.anthropic.accounts[0].quota.weeklyPercent,1);
+      assert.equal(repaired.ledger.accounts.shared.state,'managed');
+      assert.equal(repaired.ledger.thresholds.shared.base,90,'the latest manually set threshold becomes the baseline');
+      assert.equal(await inRotation(),true);
+      assert.equal(repaired.retry,false);
+
+      const heldAgain=await runBridge(bridges[0],97);
+      assert.equal(heldAgain.ledger.accounts.shared.state,'paused');
+      await manualResume();
+      const above=await runBridge(bridges[1],97);
+      assert.equal(above.ledger.accounts.shared.state,'paused');
+      assert.equal(above.ledger.accounts.shared.weeklyUsed,97);
+      assert.ok(above.ledger.accounts.shared.line<97 && above.ledger.accounts.shared.line>=90);
+      assert.equal(await inRotation(),false,'a manual release does not override a new above-line reading');
+    }
 
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
