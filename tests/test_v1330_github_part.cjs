@@ -61,10 +61,26 @@ for(const [platform,scripts] of PLATFORMS){
     assert.throws(()=>rework.qaRecords([missing],0),/沒有「GitHub 現成做法」段[\s\S]*補寫這段/);
     assert.equal(rework.qaRecords([domainRecord(dir,'結論：分批讀\n'+NOTHING)],0).length,1,'nothing found on GitHub still counts');
     assert.equal(rework.qaRecords([domainRecord(dir,'結論：分批讀\n'+FOUND)],0).length,1);
+    const several=domainRecord(dir,'## Q1 表格\n\n結論：加最小寬度\n\n## Q2 卡單\n\n結論：分開記錄\n\n'+NOTHING);
+    fs.appendFileSync(several,'\n## 擬寫回知識庫\n\n擬-1\n');
+    assert.equal(rework.qaRecords([several],0).length,1,'an answer split into questions keeps its GitHub part in a later question');
+    const outside=domainRecord(dir,'結論：分批讀');
+    fs.appendFileSync(outside,'\n## 擬寫回知識庫\n\n'+NOTHING);
+    assert.throws(()=>rework.qaRecords([outside],0),/GitHub 現成做法/,'the part written only under the write-back proposals is not the answer');
+    const noted=domainRecord(dir,'結論：分批讀');
+    fs.appendFileSync(noted,'\n## 擬寫回知識庫（無）\n\n'+NOTHING);
+    assert.throws(()=>rework.qaRecords([noted],0),/GitHub 現成做法/,'a write-back heading with a note still ends the answer');
+    assert.equal(rework.qaRecords([domainRecord(dir,'結論：分批讀\n### Github現成做法\n- 沒找到：搜尋「tile reader」')],0).length,1,'the heading is matched regardless of case and spacing');
+  });
+  test(platform+': a technical question is held when its expert record lacks the GitHub part',t=>{
+    const dir=qaRoot(t);
+    assert.match(rework.questionGate({technical:true,qaRecords:[domainRecord(dir,'結論：分批讀')]}),/GitHub 現成做法/);
+    assert.equal(rework.questionGate({technical:true,qaRecords:[domainRecord(dir,'結論：分批讀\n'+NOTHING)]}),null);
   });
   test(platform+': a record asked not to go online, the counter-expert record and a record from before the rule are not checked',t=>{
     const dir=qaRoot(t);
-    assert.equal(rework.qaRecords([domainRecord(dir,'結論：分批讀','要不要上網：不要')],0).length,1);
+    for(const ask of ['要不要上網：不要','要不要上網：否。','要不要上網：不需要','要不要上網：免'])
+      assert.equal(rework.qaRecords([domainRecord(dir,'結論：分批讀',ask)],0).length,1,ask);
     const counter=path.join(dir,'2026-12-09_腦殘專家_'+crypto.randomUUID()+'.md');
     fs.writeFileSync(counter,'# 腦殘專家\n\n## 提問包原文\n\n領域：腦殘專家，協答\n\n## 回答全文\n\n版本已核對。\n');
     assert.equal(rework.qaRecords([counter],0).length,1);
@@ -83,7 +99,14 @@ for(const [platform,scripts] of PLATFORMS){
     };
     const item={url:GH,ref:'v2.1.0',license:'NOASSERTION',updatedAt:'2026-12-01',use:'direct'};
     let r=reg([item]).out;
-    assert.equal(r.status,1);assert.match(r.stderr,/授權不明只能標 design/);
+    assert.equal(r.status,1);assert.match(r.stderr,/授權不明或沒有授權只能標 design/);
+    for(const license of ['無授權','未標示','N/A','Other','-','null','NOASSERTION（GitHub API）','unknown license']){
+      r=reg([{...item,license}]).out;
+      assert.equal(r.status,1,license+' is not a known license');assert.match(r.stderr,/只能標 design/);
+    }
+    assert.equal(reg([{...item,license:'MIT OR Apache-2.0'}]).out.status,0,'an SPDX expression is a known license');
+    r=reg([]).out;
+    assert.equal(r.status,1);assert.match(r.stderr,/把 reuse 拿掉/);
     r=reg([{...item,use:'design'}]);
     assert.equal(r.out.status,0,r.out.stderr);
     assert.deepEqual(r.f.reset().candidates[0].reuse,[{...item,use:'design'}],'the reuse record stays with the registered research');
@@ -112,6 +135,28 @@ for(const [platform,scripts] of PLATFORMS){
     assert.equal(attempt({queries:['tile batch reader'],found:[found]}).out.status,0);
     r=attempt({queries:['tile batch reader'],found:[{...found,url:'https://github.com/never/seen'}]}).out;
     assert.equal(r.status,1);assert.match(r.stderr,/github\.found 每項/);
+    r=attempt({queries:['tile batch reader'],found:[{...found,updatedAt:'last month'}]}).out;
+    assert.equal(r.status,1);assert.match(r.stderr,/github\.found 每項/);
+    r=attempt({queries:['tile batch reader'],found:[{...found,use:'direct',license:'Other'}]}).out;
+    assert.equal(r.status,1);assert.match(r.stderr,/只能標 design/);
+  });
+  test(platform+': self research is checked against its own transcript: a URL read before searching, or a gap with no GitHub search, fails',t=>{
+    const attempt=(steps,github)=>{
+      const f=failedCriterion(t,platform,scripts),counter=countercheckFixture(t,f.root);
+      const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...steps,{text:counter.qaRecords.join(' ')}]});
+      return f.register({...f.base,...counter,researchAgent,noApplicableDomain:'a vendor format no domain covers',github});
+    };
+    const early='https://github.com/early/reader',found={url:early,ref:'v1',license:'MIT',updatedAt:'2026-11-01',use:'design'};
+    let r=attempt([{text:'Opened '+early},...searchedSteps],{queries:['tile batch reader'],found:[found]});
+    assert.equal(r.status,1,'a URL seen only before any search was not found by searching');assert.match(r.stderr,/github\.found 每項/);
+    r=attempt([{search:'tile batch reader'},{text:'Result: '+GH},{text:'Opened '+DOC}],{queries:['tile batch reader'],found:[],gap:'none fit'});
+    assert.equal(r.status,1);assert.match(r.stderr,/沒有搜 GitHub 的搜尋/);
+  });
+  test(platform+': research that also has a domain expert answer is covered by that expert and needs no github part',t=>{
+    const f=failedCriterion(t,platform,scripts),counter=countercheckFixture(t,f.root),expert=domainRecord(path.dirname(counter.countercheck.record),'結論：分批讀\n'+FOUND);
+    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...searchedSteps,{text:[expert,...counter.qaRecords].join(' ')}]});
+    const r=f.register({...f.base,...counter,qaRecords:[...counter.qaRecords,expert],researchAgent,noApplicableDomain:'part of it is a vendor format'});
+    assert.equal(r.status,0,r.stderr);
   });
   test(platform+': opening research with no applicable expert needs the same GitHub part',t=>{
     const root=fs.mkdtempSync(path.join(os.tmpdir(),'v133-open-'));
@@ -128,8 +173,14 @@ for(const [platform,scripts] of PLATFORMS){
     t.after(()=>{if(prior===undefined)delete process.env.LONG_TASK_TEMP_ROOT;else process.env.LONG_TASK_TEMP_ROOT=prior;});
     const run=path.join(root,'runs','run');
     assert.throws(()=>rework.openingResearch(run,conversation,input),/github:\{queries,found,gap\}/);
+    assert.throws(()=>rework.openingResearch(run,conversation,{...input,github:{queries:['ocr tile batch'],found:[]}}),/github:\{queries,found,gap\}/,'nothing found needs the gap');
+    assert.throws(()=>rework.openingResearch(run,conversation,{...input,github:{queries:['ocr tile batch'],found:[{url:'https://github.com/never/seen',ref:'v1',license:'MIT',updatedAt:'2026-10-01',use:'design'}]}}),/github\.found 每項/);
+    assert.equal(rework.openingResearch(run,conversation,{...input,github:{queries:['ocr tile batch'],found:[],gap:'none read local tiles'}}).github.gap,'none read local tiles');
     const record=rework.openingResearch(run,conversation,{...input,github:{queries:['ocr tile batch'],found:[{url:'https://github.com/example/ocr',ref:'v1.0',license:'MIT',updatedAt:'2026-10-01',use:'direct'}]}});
     assert.equal(record.github.found.length,1);
   });
 }
+test('both platforms run the same rework.cjs byte for byte, so a check added on one is never missing on the other',()=>{
+  assert.ok(fs.readFileSync(path.join(PLATFORMS[0][1],'rework.cjs')).equals(fs.readFileSync(path.join(PLATFORMS[1][1],'rework.cjs'))));
+});
 

@@ -362,8 +362,9 @@ const GITHUB_PART='GitHub 現成做法',GITHUB_SINCE=Date.parse('2026-12-09T17:0
 function needsGithubPart(file,body,created){
   const domain=path.basename(file).match(/^\d{4}-\d{2}-\d{2}_([^_]+)_/u)?.[1];
   const ask=body.match(/^##[ \t]*提問包原文[ \t]*\r?\n([\s\S]*?)(?=^##[ \t]+|(?![\s\S]))/m)?.[1]||'';
-  return created>=GITHUB_SINCE&&domain!=='腦殘專家'&&!/要不要上網\s*[:：]\s*(?:不要|否|不上網)/.test(ask);
+  return created>=GITHUB_SINCE&&domain!=='腦殘專家'&&!/要不要上網\s*[:：]\s*(?:不(?:要|需|必|用|上網)|否|免)/.test(ask);
 }
+const hasGithubPart=answer=>answer.replace(/\s+/g,'').toLowerCase().includes(GITHUB_PART.replace(/\s+/g,'').toLowerCase());
 function qaRecords(list,since,{mentioned=null,agent='',overview=false,label='qaRecords'}={}){
   need(Array.isArray(list),label+' 要是問答紀錄的絕對路徑陣列');
   const root=realPath(QA_ROOT());
@@ -373,9 +374,11 @@ function qaRecords(list,since,{mentioned=null,agent='',overview=false,label='qaR
     need(full.startsWith(root+path.sep)&&fs.existsSync(full),label+'：問答紀錄要在 '+root+' 底下：'+file);
     const stat=fs.statSync(full),body=fs.readFileSync(full,'utf8'),created=stat.birthtimeMs>0?stat.birthtimeMs:stat.mtimeMs;
     need(created>=since,label+'：這份問答紀錄建立於 '+new Date(created).toISOString()+'，早於這次要回答的 '+new Date(since).toISOString()+'，不是這次問的：'+file);
-    const answer=body.match(/^##[ \t]*回答全文[ \t]*\r?\n([\s\S]*?)(?=^##[ \t]+|(?![\s\S]))/m)?.[1]?.trim();
+    // The answer runs to the record's next top part. An expert answering several questions heads each one with「## Q…」
+    // inside the answer (2026-12-09 R4 record), so a nearer ## would cut its GitHub part off.
+    const answer=body.match(/^##[ \t]*回答全文[ \t]*\r?\n([\s\S]*?)(?=^##[ \t]*(?:擬寫回知識庫|提問包原文)|(?![\s\S]))/m)?.[1]?.trim();
     need(answer&&!answer.startsWith('作答中'),label+'：這份問答紀錄還是「作答中」，先請同一位專家收尾（開專家的方法第 5 點）：'+file);
-    need(!needsGithubPart(file,body,created)||answer.includes(GITHUB_PART),label+'：這份問答紀錄的回答全文沒有「'+GITHUB_PART+'」段。tech-experts 12/9 起每次上網都要寫這段，沒找到也要寫搜尋詞與差距；請同一位專家補寫這段，不必重問（開專家的方法第 5 點）：'+file);
+    need(!needsGithubPart(file,body,created)||hasGithubPart(answer),label+'：這份問答紀錄的回答全文沒有「'+GITHUB_PART+'」段。tech-experts 12/9 起每次上網都要寫這段，沒找到也要寫搜尋詞與差距；請同一位專家補寫這段，不必重問（開專家的方法第 5 點）：'+file);
     need(!overview||body.includes('全案面'),label+'：監督的決定要附監督以全案面問的問答紀錄（提問包「呼叫方與角度」寫監督，全案面）：'+file);
     need(!mentioned||[file,full,path.basename(file)].some(mentioned),label+'：這份問答紀錄沒有出現在研究子代理 '+agent+' 的執行紀錄裡，不是它這次拿到的：'+file);
     return {path:file,createdAt:new Date(created).toISOString(),body};
@@ -415,28 +418,43 @@ function researchCountercheck(input,records){
 // research already records the license of each reference; failure research had no place for it, so a candidate could
 // copy code from a project whose license nobody knew. Code is copied only under a known license; otherwise design only.
 // Which projects a candidate relies on, and whether a known license suits this case, are the research agent's reading.
-const REUSE_USE=['direct','design'],UNKNOWN_LICENSE=/^(?:不明|未知|無|沒有|none|unknown|noassertion|unlicensed)$/i;
+// A license is known when it is written as an SPDX id or expression (MIT, Apache-2.0, MIT OR Apache-2.0). Anything else,
+// in any language (無授權、未標示、N/A、NOASSERTION, GitHub's Other), is unknown: listing every way to write "unknown"
+// would always miss one.
+const REUSE_USE=['direct','design'],NOT_A_LICENSE=/^(?:noassertion|none|other|null|unknown|unlicensed|proprietary|custom|tbd|na)$/i;
+function knownLicense(value){
+  const words=String(value??'').replace(/[()]/g,' ').trim().split(/\s+/);
+  return words.length%2===1&&words.every((word,i)=>i%2?/^(?:AND|OR|WITH)$/.test(word):/^[A-Za-z0-9][A-Za-z0-9.+-]*$/.test(word)&&!NOT_A_LICENSE.test(word));
+}
+const LICENSE_DIRECT='授權不明或沒有授權只能標 design 借設計，不能直接用它的程式碼；授權要寫 SPDX 代號，例如 MIT、Apache-2.0、BSD-3-Clause';
 function reuseProblem(candidate,urls){
   if(candidate?.reuse===undefined)return null;
-  if(!Array.isArray(candidate.reuse)||!candidate.reuse.length)return 'reuse 要是陣列，每項寫 url、ref（版本或 commit）、license、updatedAt（最後更新日）、use（direct 直接用｜design 借設計）';
+  if(Array.isArray(candidate.reuse)&&!candidate.reuse.length)return 'reuse 是空的：這個候選方案沒用到 GitHub 專案就把 reuse 拿掉';
+  if(!Array.isArray(candidate.reuse))return 'reuse 要是陣列，每項寫 url、ref（版本或 commit）、license、updatedAt（最後更新日）、use（direct 直接用｜design 借設計）';
   for(const item of candidate.reuse){
     if(!(urls.has(item?.url)&&['ref','license','updatedAt'].every(key=>text(item[key]))&&Number.isFinite(Date.parse(item.updatedAt))&&REUSE_USE.includes(item.use)))
       return 'reuse 每項要有 url（要是 sources 列過的）、ref（版本或 commit）、license、updatedAt（日期）、use（direct 或 design）：'+JSON.stringify(item);
-    if(item.use==='direct'&&UNKNOWN_LICENSE.test(item.license.trim()))return item.url+' 的授權是「'+item.license+'」：授權不明只能標 design 借設計，不能直接用它的程式碼';
+    if(item.use==='direct'&&!knownLicense(item.license))return item.url+' 的授權是「'+item.license+'」：'+LICENSE_DIRECT;
   }
   return null;
 }
 // Jay 2026-12-09 3A: with no applicable domain no expert writes the GitHub part, so the research agent writes the same
-// part itself: what it found, each read in its own transcript after a search, or the search terms and the gap.
+// part itself: what it found, each read in its own transcript after a search, or the search terms and the gap. When
+// nothing was found, its transcript must show a search that went to GitHub, else the gap was never searched for. A
+// research that also has a domain expert's answer is covered by that expert's part.
 const GITHUB_USE=['direct','design','reference','unfit'];
-function selfGithub(input,trail){
-  if(!text(input.noApplicableDomain))return null;
+function selfGithub(input,trail,records){
+  if(!text(input.noApplicableDomain)||hasDomainAnswer(records))return null;
   const g=input.github;
   need(g&&Array.isArray(g.queries)&&g.queries.length&&g.queries.every(text)&&Array.isArray(g.found)&&(g.found.length||text(g.gap)),
     '五個領域皆不適用、研究代理自行查時，要附 github:{queries,found,gap}：queries 寫搜 GitHub 用的搜尋詞，found 列找到的項目；沒找到時 found 寫 []，gap 寫現有做法和題目的差距');
-  for(const item of g.found)
-    need(/^https:\/\/github\.com\//.test(item?.url)&&['ref','license','updatedAt'].every(key=>text(item[key]))&&GITHUB_USE.includes(item.use)&&trail.seen(item.url),
-      'github.found 每項要有 url（github.com 網址，要在研究代理自己搜尋之後的紀錄裡）、ref、license、updatedAt、use（direct、design、reference 或 unfit）：'+JSON.stringify(item));
+  need(g.found.length||trail.searches.some(search=>/github/i.test(JSON.stringify(search.queries))),
+    'github.found 是空的，但研究子代理 '+trail.agent+' 的執行紀錄裡沒有搜 GitHub 的搜尋（搜尋內容要含 github，例如加 site:github.com）：請先搜 GitHub 再寫 gap');
+  for(const item of g.found){
+    need(/^https:\/\/github\.com\//.test(item?.url)&&['ref','license','updatedAt'].every(key=>text(item[key]))&&Number.isFinite(Date.parse(item.updatedAt))&&GITHUB_USE.includes(item.use)&&trail.seen(item.url),
+      'github.found 每項要有 url（github.com 網址，要在研究代理自己搜尋之後的紀錄裡）、ref、license、updatedAt（日期）、use（direct、design、reference 或 unfit）：'+JSON.stringify(item));
+    need(item.use!=='direct'||knownLicense(item.license),'github.found 的 '+item.url+' 授權是「'+item.license+'」：'+LICENSE_DIRECT);
+  }
   return {queries:g.queries.map(query=>query.trim()),found:g.found,...(text(g.gap)?{gap:g.gap.trim()}:{})};
 }
 // 關卡二 (Jay 2026-11-23): research lists the direct cause of each failure and their common upstream cause, the excluded
@@ -555,10 +573,10 @@ function recordStudy(run,binding,mode,input,at){
     const countercheck=researchCountercheck(input,records);
     need(hasDomainAnswer(records)||text(input.noApplicableDomain)&&trail.searches.length,
       '研究要附適用領域的專家問答，或寫 noApplicableDomain 並由研究代理自行上網實查');
-    const github=selfGithub(input,trail);
+    const github=selfGithub(input,trail,records);
     if(continuing)row.kind='research-round';
     if(same&&prev.qaRecords)need(!prev.qaRecords.some(old=>records.some(record=>realPath(record.path)===realPath(old.path))),'追加輪次要附本輪重新取得的問答紀錄；同一份回執不得計入兩輪');
-    Object.assign(row,{requestHash,issueId,requiresExperiment:!seeking,...(text(input.noApplicableDomain)?{noApplicableDomain:input.noApplicableDomain,github}:{}),...(more?{followup:more}:{}),...(exhausted?{exhausted}:{}),escalate,commonCause:input.commonCause.trim(),excluded:input.excluded,environment:input.environment.trim(),software:input.software.trim(),countercheck,
+    Object.assign(row,{requestHash,issueId,requiresExperiment:!seeking,...(text(input.noApplicableDomain)?{noApplicableDomain:input.noApplicableDomain}:{}),...(github?{github}:{}),...(more?{followup:more}:{}),...(exhausted?{exhausted}:{}),escalate,commonCause:input.commonCause.trim(),excluded:input.excluded,environment:input.environment.trim(),software:input.software.trim(),countercheck,
       researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),sources,candidates,
       confidence:input.confidence,innerRounds:rounds,...(revising?{experimentFailure:input.experimentFailure.trim()}:{}),
       ...(chosen&&text(input.selectionReason)?{selected:chosen.approach,selectionReason:input.selectionReason.trim(),solution:chosen.approach}:{}),
@@ -727,7 +745,7 @@ function openingResearch(run,conversation,input,{inherited=false}={}){
   need(!unseen.length,'這些參考沒有出現在問答紀錄裡，也不在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、'));
   const countercheck=researchCountercheck(input,records);
   need(hasDomainAnswer(records)||text(input.noApplicableDomain)&&trail.searches.length,'開案研究要附相關領域專家的完成紀錄；五個領域皆不適用時，寫 noApplicableDomain 並由研究代理上網實查');
-  const github=selfGithub(input,trail);
+  const github=selfGithub(input,trail,records);
   const components=input.components,urls=new Set(references.map(item=>item.url));
   need(Array.isArray(components)&&(components.length||text(input.noComponents)),'priorArt.components 逐一列主要元件；無主要元件時附 noComponents 理由');
   const names=new Set();
