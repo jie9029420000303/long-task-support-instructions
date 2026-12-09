@@ -30,8 +30,9 @@
 | software | 用到的套件與軟體：名稱、版本與已知限制 |
 | researchAgent | 研究子代理的代號：Codex 的 /root/... 路徑或子代理對話 ID，Claude Code 的 agent ID |
 | qaRecords | 專家問答紀錄的絕對路徑；研究子代理自己上網查時寫 [] |
+| noApplicableDomain、github | 五個領域皆不適用、研究子代理自行查時填。github 寫 queries（搜 GitHub 的搜尋詞）、found（每項 url、ref、license、updatedAt、use：direct、design、reference 或 unfit，網址要在研究子代理搜尋之後的紀錄裡）；沒找到時 found 寫 []，gap 寫現有做法和題目的差距 |
 | sources | 專家或研究子代理查到的外部網址（每筆 url）；查閱時間由程式從問答紀錄或研究子代理的執行紀錄取 |
-| candidates | 候選方案，每項寫 approach（做法）、conditions（適用條件）、risks（風險）與 sources（依據的網址，要列在 sources 裡） |
+| candidates | 候選方案，每項寫 approach（做法）、conditions（適用條件）、risks（風險）與 sources（依據的網址，要列在 sources 裡）；用到 GitHub 專案時另附 reuse：每項寫 url（要列在 sources）、ref（版本或 commit）、license、updatedAt、use（direct 直接用｜design 借設計），授權不明、沒有或 NOASSERTION 的只能 design |
 | selected、selectionReason | 照抄選定候選方案的 approach，以及為什麼選它 |
 | confidence、innerRounds | 信心判定 high、low 或 none。每次研究只回交當輪；程式從同一問題的全案紀錄計輪，可省略 innerRounds。需問下一輪填 followup；無法試且無新證填 exhausted。詳見執行技能 execution.md。 |
 | workPackage | 已登記在派工表的後續工作包 ID |

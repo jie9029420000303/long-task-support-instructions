@@ -22,7 +22,7 @@
 4. **分輪問 Jay**：每輪把前提都已定的題目一次問完，每題照情境、現況、選項（標推薦）、效果四段寫。題目的答案要等同一輪另一題才能確定的，留到下一輪。事實不問 Jay。
 5. **樹走完才寫契約**：每個分支都定了，問 Jay 一句雙方理解是否一致，他確認後才寫契約、環境表、效率預期、部署登記（init 的 `deploy`）與區段表（每段的短測依賴圖 `smoke` 與要 Jay 當下配合的 `liveTests`，格式見 formats「區段表」）。研究結果推翻已定的分支，就補問一輪。
 
-每次開案先整合研究代理的查證與獨立反證。監督在 `priorArt.assessment` 說明這些結果如何支持目的、安全、效率及環境，`reviewedAt` 記實際判讀時間（含時區）；Jay 隨後確認，`intake.confirmed.at` 記下確認時間。開新區段或續接沿用開案紀錄。研究代理收回的領域專家與反證問答都列入 `priorArt.qaRecords`；五個技術領域全不適用時附 `noApplicableDomain` 並自行上網查。
+每次開案先整合研究代理的查證與獨立反證。監督在 `priorArt.assessment` 說明這些結果如何支持目的、安全、效率及環境，`reviewedAt` 記實際判讀時間（含時區）；Jay 隨後確認，`intake.confirmed.at` 記下確認時間。開新區段或續接沿用開案紀錄。研究代理收回的領域專家與反證問答都列入 `priorArt.qaRecords`；五個技術領域全不適用時附 `noApplicableDomain` 並自行上網查，另附同樣的 GitHub 段 `github:{queries,found,gap}`（欄位見 formal-cases 的研究登記；使用者 2026-12-09）。
 
 主要元件在 `priorArt.components` 逐一登記 `name`、`choice`（`adopt` 直接採用、`adapt` 改造、`build` 自建）、`reason` 及 `references`（引用同一份研究查核過的網址）。自建另寫 `gap` 說明現成選項與需求的差距；找不到任何現成選項時記 `priorArt.notFound`。無主要元件可評估時填空陣列並記 `noComponents` 理由。監督與專家判斷適用性，程式核對來源、選型與時間順序。
 

@@ -93,7 +93,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
       if(n===2||n===4){study(n/2);assert.equal(row().held,false,'a study lifts the hold at '+n);
         assert.match(row().next,n===2?/升兩檔/:/執行主線當下的模型/);}
       if(n===5){const record=path.join(qa,'2026-11-30_系統整合_C1.md');
-        fs.writeFileSync(record,'# C1\n\n- 呼叫方：會計監督，監督，全案面\n\n## 回答全文\n\n結論：改用新的報表格式\n');
+        fs.writeFileSync(record,'# C1\n\n- 呼叫方：會計監督，監督，全案面\n\n## 回答全文\n\nGitHub 現成做法：沒找到，搜尋詞 fixture，差距在本案設定。\n結論：改用新的報表格式\n');
         asSupervisor(()=>rework.decide(f.root,f.binding,{criterionId:'C1',decision:'改用新的報表格式',confidence:'high',qaRecords:[record]}));
         assert.equal(row().held,false,'the decision lifts the hold');assert.match(row().next,/監督已決定/);}
       assert.deepEqual(rework.alerts(f.root,f.binding),[],'no question to Jay before the 6th study');

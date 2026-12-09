@@ -43,7 +43,7 @@ function fixture(t,platform,scripts,{failures=2}={}){
   const fail=(id,offset=0)=>fs.appendFileSync(p('acceptance-history.jsonl'),JSON.stringify({kind:'verdict',criterionId:'C1',outcome:'FAIL',source:'executor',packageId:id,reason:'too slow',at:new Date(failedAt+offset).toISOString()})+'\n');
   for(let n=1;n<=failures;n++)fail('P'+n,n);
   const record=(name,text)=>{const file=path.join(qa,name);fs.writeFileSync(file,text);return file;};
-  const answer=(...urls)=>'# 2026-11-30 AI應用技術 讀單\n\n- 呼叫方：工區E，研究子代理，執行面\n\n## 提問包原文\n\n問題\n\n## 回答全文\n\n結論：分批讀\n'+urls.map((url,i)=>(i+1)+'.〔已查證・B〕（'+url+'，查證 2026-11-30）').join('\n')+'\n';
+  const answer=(...urls)=>'# 2026-11-30 AI應用技術 讀單\n\n- 呼叫方：工區E，研究子代理，執行面\n\n## 提問包原文\n\n問題\n\n## 回答全文\n\nGitHub 現成做法：沒找到，搜尋詞 fixture，差距在本案設定。\n結論：分批讀\n'+urls.map((url,i)=>(i+1)+'.〔已查證・B〕（'+url+'，查證 2026-11-30）').join('\n')+'\n';
   const base={criterionId:'C1',directCauses:['P1 too slow','P2 too slow'],commonCause:'tiles run one by one',excluded:'machine load excluded',
     environment:'Mac Studio, local run',software:'node 22, ocr 3.1',workPackage:'P9',confidence:'high',sources:[{url:URL_A},{url:URL_B}],
     candidates:[{approach:'batch tiles',conditions:'ocr 3.1 or later',risks:'more memory',sources:[URL_A,URL_B]}],selected:'batch tiles',selectionReason:'fits the version in use'};
