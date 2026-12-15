@@ -63,7 +63,7 @@ function save(file, object) {
   fs.writeFileSync(file + '.tmp', JSON.stringify(object, null, 2) + '\n');
   fs.renameSync(file + '.tmp', file);
 }
-function checkpoint() { state.updatedAt = now(); save(statePath, state); }
+function checkpoint(){require('./watch-flow.cjs').bundle(state);state.updatedAt = now(); save(statePath, state); }
 function unpack(result) {
   if (result.isError) throw Error(JSON.stringify(result));
   const block = result.content && result.content.find(item => item.type === 'text');
@@ -554,7 +554,8 @@ async function queueSkipped(latestId){
 function reviewPrompt(event) {
   // Preserve an unresolved old delivery byte-for-byte across upgrades.
   if(state.inflight?.key==='review-'+event.id && state.inflight.target===binding.supervisorId)return state.inflight.prompt;
-  return require('./review-context.cjs').prompt(run,event);
+  const context=require('./watch-flow.cjs').context(state);
+  return require('./review-context.cjs').prompt(run,event)+(context.deferredReviews?'\n本次一併交付先前保留的監看紀錄 '+JSON.stringify(context.deferredReviews):'');
 }
 // Three stops the program can judge without a model go straight back to the executor (Jay 2026-11-25 chose 甲): a wait
 // whose sources have all finished, a wait with no observable source, and a turn that ended with no event. Five runs had
@@ -789,6 +790,7 @@ async function pendingDecision() {
     // Questions and blocks queued behind the accepted submission close with it: context gave the supervisor their full
     // text for its closing list to Jay (Jay's ruling 2026-10-14). The executor is not read while an event is pending,
     // so the queue is the one the supervisor saw.
+    require('./task-policy.cjs').archive(binding,contract,decision);
     for (const item of state.eventQueue || []) { (state.resolved ||= {})[item.id] = {event:item,closedWithAcceptance:event.id}; state.seen.push(item.id); }
     state.eventQueue = [];
     // The task is accepted: every other lane stops with it.
@@ -1591,7 +1593,7 @@ async function watch() {
       // A question the mainline marked itself goes to the supervisor only once it says whether it is technical and, when
       // it is, carries the experts' records (Jay 2026-12-02). The watcher tells the mainline what is missing without
       // waking the supervisor; the same gap twice in a row goes to the supervisor, who asks the experts itself.
-      const gap=event.declaredQuestion&&!paused?require('./rework.cjs').questionGate(event):null;
+      const gap=event.declaredQuestion&&!paused?require('./rework.cjs').questionGate(event,Date.now(),binding):null;
       if(gap&&state.lastQuestionGate!==gap){
         await sendAndRead(binding.executorId,'LONG_TASK_QUESTION_GATE：'+gap,'question-gate-'+event.id);
         fs.appendFileSync(path.join(run,'auto-continue.jsonl'),JSON.stringify({at:now(),eventId:event.id,kind:'question_gate',sentTo:'executor'})+'\n');
@@ -1624,7 +1626,10 @@ async function watch() {
       }
       delete state.lastAutoContinue;
       if (event.kind === 'progress') {
-        const repeated = state.lastProgressAction === event.nextAction ? (state.repeatedProgress || 0) + 1 : 1;
+        if(require('./watch-flow.cjs').closed(run,binding,state,event)){
+          state.seen.push(turn.id);state.cursor=nextCursor;state.lastClosedProgress=event.id;checkpoint();continue;
+        }
+        const repeated = event.needsSupervisor?2:state.lastProgressAction === event.nextAction ? (state.repeatedProgress || 0) + 1 : 1;
         state.lastProgressAction = event.nextAction;
         state.repeatedProgress = repeated;
         // A named next step resumes the executor at once (Jay 2026-11-08); waitMinutes or waitFor no longer turn
@@ -1662,6 +1667,7 @@ async function watch() {
           baselineMissing:found?.baselineMissing||[],processStalled:found?.processStalled||[],executorBlocked:found?.executorBlocked||[],
           resourceUnderused:found?.resourceUnderused||[],failedCommands:found?.failedCommands||[],
           ...extra});
+        if(require('./watch-flow.cjs').defer(state,event)){checkpoint();continue;}
         state.pendingSupervisorInputMarker=state.lastSupervisorInputMarker||null;state.pending=event;state.phase='awaiting_decision';checkpoint();
         await sendAndRead(binding.supervisorId,reviewPrompt(event),'review-'+event.id);
         continue;

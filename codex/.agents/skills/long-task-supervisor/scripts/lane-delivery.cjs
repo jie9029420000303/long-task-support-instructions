@@ -192,6 +192,8 @@ function apply(run,action,x){
         need(wp&&wp.segment===b.segment&&wp.deliveryRole===x.kind&&version(run,wp.commit,b.repo)===b.commit&&wp.handle&&canonicalAgent(run,wp.handle)===agent&&
           criteria.every(id=>wp.acceptanceIds?.includes(id))&&[...(wp.resultEvidence||[]),...(wp.evidence||[])].includes(x.file),
           '回執須對到本版、本段、該角色的已收工作包、領件子代理、條文與報告原件');
+        if(x.kind==='test'&&binding(run).workflowVersion===11&&!criteria.every(id=>doc.blocked.includes(id)))
+          need(require('./verify-run.cjs').eligible(run,wp),'同版測試尚有未驗、缺陷或待真實串接，保留斷點');
         if(x.kind==='review'){
           const own=workers.filter(w=>w.handle&&w.deliveryRole!=='test'&&w.deliveryRole!=='review'&&w.segment===b.segment&&
             (w.acceptanceIds||[]).some(id=>criteria.includes(id))&&String(w.handle).replace(/^agent:/,'')!=='main'&&!String(w.handle).startsWith('resource:'));

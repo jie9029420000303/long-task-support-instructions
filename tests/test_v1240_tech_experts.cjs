@@ -69,7 +69,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     assert.equal(r.status,0,r.stderr);
     const row=f.history().find(item=>item.kind==='reset');
     assert.deepEqual(row.sources.map(item=>item.qaRecord),[file,file],'each source is traced to the record that names it');
-    assert.deepEqual([row.confidence,row.innerRounds,row.searches.length],['high',0,0]);
+    assert.deepEqual([row.confidence,row.innerRounds,row.searches.length],[undefined,0,0]);
     assert.match(JSON.parse(r.stdout).next,/驗證小實驗/);
   });
 
@@ -140,7 +140,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     assert.throws(()=>asExecutor(()=>rework.decide(f.root,f.binding(),{...decision})),/只能由監督登記/,'the executor cannot decide in the supervisor\'s place');
     assert.throws(()=>asSupervisor(()=>rework.decide(f.root,f.binding(),{...decision,qaRecords:[]})),/qaRecords/);
     assert.throws(()=>asSupervisor(()=>rework.decide(f.root,f.binding(),{...decision,qaRecords:[execution]})),/全案面/);
-    assert.throws(()=>asSupervisor(()=>rework.decide(f.root,f.binding(),{...decision,confidence:'none'})),/待決題/);
+    delete decision.confidence; // whole-case evidence, not a confidence label, permits the supervisor's decision
     const out=asSupervisor(()=>rework.decide(f.root,f.binding(),decision));
     assert.equal(out.trigger,'fifth');assert.match(out.next,/監督已決定/);
     assert.equal(status(f).held,false);

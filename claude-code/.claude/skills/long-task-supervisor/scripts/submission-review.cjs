@@ -51,6 +51,20 @@ function readyEvidence(input,files) {
   return {input:{...input,packageCriteria:selected,intent:subset(input.intent),evidence:subset(input.evidence),deferred:gaps},
     files:files.filter(file=>!missing.has(file)||!gapFiles.has(file))};
 }
+function citationNotes(citations,paths,criteria){
+  const notes={};
+  for(const id of criteria)for(const c of citations?.[id]||[]){
+    const note=msg=>(notes[id]||=[]).push({file:c?.file,msg});
+    if(!text(c?.file)){note('引用空白，請核對原件');continue;}
+    need(paths.includes(c.file)&&fs.statSync(c.file,{throwIfNoEntry:false})?.isFile(),id+'：送件線補引用檔 '+c.file);
+    const body=fs.readFileSync(c.file,'utf8');
+    if(!body.trim())note('檔案空白');
+    if(c.section&&!body.includes(c.section))note('查無段落 '+c.section);
+    if(c.callId&&!body.split(/[\s"'=,:]+/).includes(c.callId))note('編號可能截短或不存在 '+c.callId);
+    if(!text(c.section)&&!text(c.callId))note('未列引用位置');
+  }
+  return notes;
+}
 function build(run,binding,packages,ids,files,input) {
   const scope=scopeOf(packages,ids,input);
   const contract=require('./contract-state.cjs').effective(run,binding);
@@ -58,10 +72,13 @@ function build(run,binding,packages,ids,files,input) {
   const intent=input?.intent||Object.fromEntries(scope.criteria.map(id=>[id,'pass']));
   const evidence=input?.evidence||Object.fromEntries(scope.criteria.map(id=>[id,paths]));
   if(input?.evidenceOnly)need(object(input.intent)&&object(input.evidence),'只送證據時請逐條填寫 intent 與 evidence');
-  return {...scope,intent,evidence,contractStateSha256:version(contract,binding),
+  const notes=citationNotes(input?.citations,paths,scope.criteria);
+  if(Object.keys(notes).length)console.error('逐條核對原件（提示） '+JSON.stringify(notes));
+  return {...scope,intent,evidence,...(input?.citations?{citations:input.citations,notes}:{}),contractStateSha256:version(contract,binding),
     criterionVersions:Object.fromEntries(scope.criteria.map(id=>[id,criterionFingerprint(contract,id)])),
     authorizationVersions:(contract.authorizationUpdates||[]).map(row=>JSON.stringify(row)),
     ...(input?.integration?{integration:input.integration}:{}),
+    ...(input?.integrationProof?{integrationProof:input.integrationProof}:{}),
     ...(input?.deferred?{deferred:input.deferred}:{}),
     ...(input?.evidenceOnly?{evidenceOnly:true}:{}),...(input?.checks?{checks:input.checks}:{})};
 }
@@ -130,10 +147,31 @@ function registered(run,event) {
   if(event.segment)need(event.segment===receipt.segment,'事件區段與已登記送審清單不符');
   return read(event.manifest);
 }
+function realTests(run,binding,contract,manifest,passed){
+  if(binding.workflowVersion!==11||!passed.length)return;
+  const file=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
+  const packages=fs.existsSync(file)?Object.values(read(file).packages||{}).flat():[];
+  for(const id of passed){
+    const tests=packages.filter(p=>p.deliveryRole==='test'&&p.acceptanceIds?.includes(id)&&
+      (manifest.review?.packageCriteria?.[p.id]?.includes(id)||manifest.source?.commit&&p.commit===manifest.source.commit));
+    const c=contract.criteria.find(c=>c.id===id);
+    if(!tests.length&&!c?.verificationPlan?.requiresIntegration)continue;
+    const version=manifest.source?.commit||manifest.source?.revision;
+    const receipt=manifest.review?.integrationProof?.[id];
+    const integrationProof=Boolean(version&&receipt?.commit===version&&receipt.inputSource==='real'&&text(receipt.upstream)&&text(receipt.effects)&&
+      manifest.files.some(f=>f.path===receipt.file)&&manifest.review.evidence[id]?.includes(receipt.file));
+    // Integration can be delivered by another lane. It cannot clear an
+    // unrelated breakpoint or turn a test from another version into a pass.
+    const valid=tests.length?tests.some(p=>p.commit===version&&require('./verify-run.cjs').eligible(run,p,{integrationProof})&&
+      (!c?.verificationPlan?.requiresIntegration||integrationProof||p.testRun.results.some(v=>v.inputSource==='real'))):integrationProof;
+    need(valid,id+'：缺當版測試或真實串接原件，先列待補');
+  }
+}
 function closeReview(config,contract,decision,manifest,run) {
+  if(config.workflowVersion===11)realTests(run,config,contract,manifest,decision.results.filter(r=>r.status==='PASS').map(r=>r.id));
   need(!manifest.review?.evidenceOnly,'只送證據的事件不能結束整項任務');
   verifyChecks(contract,manifest,'eachSubmission',run,config);
   verifyChecks(contract,manifest,'final',run,config);
   require('./acceptance-protocol.cjs').assertHuman(run,config,contract,decision);
 }
-module.exports={proof,scopeOf,readyEvidence,build,checkManifest,criterionFingerprint,record,registrationTime,registered,sectionBatches,replay,closeReview,verifyChecks,version};
+module.exports={realTests,citationNotes,proof,scopeOf,readyEvidence,build,checkManifest,criterionFingerprint,record,registrationTime,registered,sectionBatches,replay,closeReview,verifyChecks,version};

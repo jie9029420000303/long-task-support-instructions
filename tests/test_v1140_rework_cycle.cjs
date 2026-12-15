@@ -86,7 +86,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     // Jay 2026-11-30 D33: the 5th waits for the supervisor, who asks the experts from the whole case and decides.
     const qa=fs.mkdtempSync(path.join(os.tmpdir(),'v1140-qa-')),qaBefore=process.env.LONG_TASK_QA_ROOT;process.env.LONG_TASK_QA_ROOT=qa;
     t.after(()=>{fs.rmSync(qa,{recursive:true,force:true});if(qaBefore===undefined)delete process.env.LONG_TASK_QA_ROOT;else process.env.LONG_TASK_QA_ROOT=qaBefore;});
-    const expected=[[1,false,/交回剛交件的子代理/],[2,true,/先派研究子代理/],[3,false,/交回第 3 次/],[4,true,/先派研究子代理/],[5,true,/等監督/],[6,true,/先派研究子代理/]];
+    const expected=[[1,false,/交回剛交件的子代理/],[2,true,/第 2、4 次只問一位/],[3,false,/交回第 3 次/],[4,true,/第 2、4 次只問一位/],[5,true,/等監督/],[6,true,/研究子代理/]];
     for(const [n,heldNow,next] of expected){
       f.fail('P'+n);
       assert.equal(row().failures,n);assert.equal(row().held,heldNow,'failure '+n);assert.match(row().next,next,'failure '+n);

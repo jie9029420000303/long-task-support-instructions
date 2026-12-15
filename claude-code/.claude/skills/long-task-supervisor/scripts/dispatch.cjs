@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 const fs=require('node:fs');
+const wp=require('./work-package.cjs');
 const contractState=require('./contract-state.cjs');
 const path=require('node:path');
 const {parse,planningBasis,planReview}=require('./dispatch-audit.cjs');
@@ -23,7 +24,7 @@ const USAGE='Usage: dispatch.cjs write ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | summar
 const NEGATIVE=new Set(['','-','無','none','n/a','na','null','disabled','禁止','not-used','not_use','not-use']);
 const KINDS={worktree:'worktree','工作區':'worktree',browser:'browser','瀏覽器':'browser',account:'account','帳號':'account',database:'database',db:'database',
   '資料庫':'database','資料':'database',host:'test_environment','主機':'test_environment',test_environment:'test_environment',env:'test_environment',environment:'test_environment','測試環境':'test_environment'};
-const NOTE=/（[^（）]*）|\([^()]*\)/g,CLAIM=/^([A-Za-z_\u4e00-\u9fff]+)[:：](\S+)$/u;
+const NOTE=/(?:（[^（）]*）|\([^()]*\))(?=\s*(?:[、，,;；]|$))/g,CLAIM=/^([A-Za-z_\u4e00-\u9fff]+)[:：](\S+)$/u;
 const claims=text=>{
   return section(text,'共用資源').split('\n').flatMap(line=>line.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/,'').replace(NOTE,'').split(/[、，,;；]/))
     .map(part=>part.trim().replace(/^[`\s]+|[`\s。]+$/g,'').match(CLAIM)).filter(Boolean)
@@ -57,7 +58,7 @@ function collected(file){
   const paths=[...(state.evidence||[]),...updates.flatMap(item=>item?.evidence||[])].filter(item=>typeof item==='string'&&item.startsWith('/'));
   const missing=paths.filter(item=>!fs.existsSync(item));
   if(missing.length)throw Error('RESULT_JSON evidence does not exist: '+missing.join(', '));
-  return {state,updates,ruling:input.ruling,verdict:input.verdict,commit:input.commit};
+  return {input,state,updates,ruling:input.ruling,verdict:input.verdict,commit:input.commit};
 }
 // A delivery from a subagent: the package leaves flight from a subagent handle, or is judged failed and stays in flight
 // to go back to the same subagent (the 1st, 3rd and 5th failure, decision 33), and no supervisor ruling is applied.
@@ -120,7 +121,7 @@ function applyAcceptance(value,updates){
     if(update.lastAttempt)item.lastAttempt=update.lastAttempt;
   }
 }
-function packagesFrom(stateDir,overrides){
+function packagesFrom(stateDir,overrides,strict=false){
   const dir=path.join(stateDir,'wp');
   const realDir=fs.realpathSync(dir);
   const files=fs.readdirSync(dir).filter(name=>name.endsWith('.md')).sort().map(name=>{const file=path.join(dir,name);
@@ -138,7 +139,16 @@ function packagesFrom(stateDir,overrides){
     if(tagLine(text,'區段動作'))record.segmentAction=tagLine(text,'區段動作');
     // [缺陷] names the smoke-test defects a fix package fixes (segment-tests.cjs deployCheck, v1.29.0).
     const defects=listOf(tagLine(text,'缺陷'));if(defects.length)record.defects=defects;
-    const editable=editableOf(text);if(editable.length)record.editable=editable;
+    if(strict&&list==='inFlight'&&extra.handle!=='main'&&!String(extra.handle).startsWith('resource:')){
+      const parts=section(text,'共用資源').replace(NOTE,'').split(/[\n、，,;；]/).map(x=>x.trim().replace(/^[-*+]\s+|^\x60|\x60$/g,'')).filter(Boolean);
+      if(!parts.length||parts.some(s=>!NEGATIVE.has(s.toLowerCase())&&!CLAIM.test(s)))throw Error(record.id+'：共用資源寫「種類:名稱」或「無」');
+      if(!section(text,'可修改範圍').trim()||!section(text,'工作區').trim())throw Error(record.id+'：工作區與可修改範圍必填，唯讀寫無');
+      record.exclusiveResources=claims(text);
+    }
+    const editable=editableOf(text);
+    if(editable.length||/^\[可修改範圍\]/m.test(text))record.editable=editable;
+    if(section(text,'工作區'))record.workspace=wp.fromText(section(text,'工作區'));
+    if(tagLine(text,'驗證規格'))record.instructions=JSON.parse(tagLine(text,'驗證規格'));
     if(workerStart && list==='inFlight' && !record.baseline && !record.activeTurnId){
       const fromFile=workerStart.declared(tagLine(text,'baseline'));
       if(fromFile && (!record.startedAt || Date.parse(record.startedAt)===Date.parse(fromFile.startedAt)))record.baseline=fromFile;
@@ -194,7 +204,7 @@ function build(run,binding,stateDir,options,overrides,packageDir){
   const file=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
   const previous=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{},base=options.base?JSON.parse(fs.readFileSync(options.base,'utf8')):{};
   if(!previous.capacity&&!base.capacity)throw Error('The first snapshot needs --base ABSOLUTE_JSON with capacity (and acceptance when this run tracks it)');
-  const packages=packagesFrom(stateDir,overrides);
+  const packages=packagesFrom(stateDir,overrides,binding.workflowVersion===11);
   // Defaults keep missed dispatch visible: nothing in flight reads as waiting, so ready work still raises a review.
   const activity=options.activity||(packages.inFlight.length?'working':packages.returned.some(item=>!item.integrated)?'integrating':'waiting');
   return {...previous,...base,schemaVersion:1,executorId:binding.executorId,planningRevision:options.revision||base.planningRevision||previous.planningRevision||'wp',
@@ -240,6 +250,7 @@ function save(run,binding,value){
   acquire(run);
   const previous=fs.existsSync(output)?JSON.parse(fs.readFileSync(output,'utf8')):null;
   if(workerStart){workerStart.fill(value,previous,binding,run);parse(value,binding);}
+  if(command==='write')wp.preflight(run,binding,value,previous);
   validateGlmAdoptions(value,previous,binding);
   review?.validateSnapshot(value,previous,run,binding);
   require('./segment-actions.cjs').dispatchCheck(run,value,previous);
@@ -247,6 +258,12 @@ function save(run,binding,value){
   rework.dispatchCheck(run,value,previous);
   require('./efficiency.cjs').dispatchCheck(run,value,previous);
   acceptance.record(run,value.acceptance,output,value.packages,value.acceptance?.change?contractState.effective(run,binding):null);
+  if(value.acceptance)acceptance.mirror(run,value);
+  const ledger=new Map(rework.status(run).map(r=>[r.criterionId,r.directions]));
+  for(const w of [...value.packages.ready,...value.packages.inFlight]){
+    const records=(w.acceptanceIds||[]).filter(id=>ledger.get(id)?.list.length);
+    if(records.length)w.directions=Object.fromEntries(records.map(id=>[id,ledger.get(id)]));
+  }
   fs.writeFileSync(temporary,JSON.stringify(value,null,2)+'\n',{flag:'wx'});
   fs.renameSync(temporary,output);
   // A short line per write, so a finished run shows when work waited while packages were ready or criteria open.
@@ -254,7 +271,7 @@ function save(run,binding,value){
   // writer: which conversation wrote it (2026-11-22 a subagent's writes read as the mainline's in its own audit).
   const {thread,session}=rework.caller();
   fs.appendFileSync(path.join(run,'dispatch-history.jsonl'),JSON.stringify({at:new Date().toISOString(),writer:{thread,session},planningRevision:value.planningRevision,activity:value.activity,
-    ready:ids(value.packages.ready),inFlight:(value.packages.inFlight||[]).map(item=>({id:item.id,handle:item.handle})),blocked:ids(value.packages.blocked),
+    capacity:value.capacity?.verified,ready:ids(value.packages.ready),inFlight:(value.packages.inFlight||[]).map(item=>({id:item.id,handle:item.handle})),blocked:ids(value.packages.blocked),
     openCriteria:(value.acceptance?.items||[]).filter(item=>!['PASS','EXCLUDED'].includes(item.status)).map(item=>item.id)})+'\n');
   return output;
 }
@@ -272,15 +289,6 @@ try{
   if(!['summary','reconcile'].includes(command))rework.mainlineOnly('改派工狀態（'+command+'）');
   const run=path.resolve(runArg),binding=JSON.parse(fs.readFileSync(path.join(run,'binding.json'),'utf8'));
   if(!binding.dispatchAudit?.enabled&&!fs.existsSync(path.join(run,'DISPATCH_AUDIT')))throw Error('Dispatch auditing is not attached to this run');
-  if(command==='summary'){const snapshot=checked(run,binding,JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')));
-    console.log(JSON.stringify(acceptance.summarize(run,snapshot.acceptance)));}
-  else if(command==='reconcile'){const snapshot=checked(run,binding,JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')));
-    console.log(JSON.stringify(planReview(snapshot,binding,run)));}
-  else if(command==='write'){const value=checked(run,binding,reviewed(run,JSON.parse(fs.readFileSync(positional[2],'utf8')),binding,flag('reviewed')));
-    console.log(JSON.stringify({written:true,path:save(run,binding,value),planningRevision:value.planningRevision,reconciliation:planReview(value,binding,run)}));}
-  else{
-    const stateDir=path.resolve(positional[2]),options={activity:flag('activity'),revision:flag('revision'),base:flag('base')};
-    const packageDir=trustedPackageDir(binding,stateDir);
     // Staggered starts: when this machine sets "stagger" (machine.cjs), marking a subagent in flight waits here, before
     // the write lock, so the delay costs no model turn and blocks no other dispatch command.
     const machine=require('./machine.cjs');let staggeredMs=0;
@@ -289,6 +297,16 @@ try{
       if(state.list!=='inFlight'||state.handle==='main'||String(state.handle||'').startsWith('resource:'))return false;
       try{return !JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')).packages.inFlight.some(item=>item.id===positional[3]&&item.handle===state.handle);}catch{return true;}})();
     if(starting){staggeredMs=machine.staggerWait(run);if(staggeredMs>0)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,staggeredMs);}
+  if(command==='summary'){const snapshot=checked(run,binding,JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')));
+    console.log(JSON.stringify(acceptance.summarize(run,snapshot.acceptance)));}
+  else if(command==='reconcile'){const snapshot=checked(run,binding,JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')));
+    console.log(JSON.stringify(planReview(snapshot,binding,run)));}
+  else require('./lanes.cjs').withTaskLock(require('./lanes.cjs').taskRun(run),'workspaces.lock',()=>{
+  if(command==='write'){const value=checked(run,binding,reviewed(run,JSON.parse(fs.readFileSync(positional[2],'utf8')),binding,flag('reviewed')));
+    console.log(JSON.stringify({written:true,path:save(run,binding,value),planningRevision:value.planningRevision,reconciliation:planReview(value,binding,run)}));}
+  else{
+    const stateDir=path.resolve(positional[2]),options={activity:flag('activity'),revision:flag('revision'),base:flag('base')};
+    const packageDir=trustedPackageDir(binding,stateDir);
     acquire(run);
     const overrides=[],updates=[],counted=[],submittedSegments=[];
     const reviewScope=require('./submission-review.cjs');
@@ -384,10 +402,13 @@ try{
           result.state.independentAcceptancePackage??=before.independentAcceptancePackage;
           result.state.glmAcceptance=before.glmAcceptance;
         }
+        if(command==='collect'&&!result.ruling&&before.list==='inFlight'&&before.handle!=='main'&&!String(before.handle).startsWith('resource:')){
+          wp.receive(run,binding,tracked||before,result);
+        }
         if(command==='collect'&&fromSubagent(before,result))
           counted.push(...rework.verdictRows(run,binding,{id,verdict:result.verdict,before,tagIds:listOf(tagLine(text,'驗收條目')),handle:before.handle}));
         const line='[狀態] '+JSON.stringify(result.state);
-        overrides.push({file:wpFile,state:result.state,
+        overrides.push({file:wpFile,state:result.state,collectedId:id,
           text:/^\[狀態\].*$/m.test(text)?text.replace(/^\[狀態\].*$/m,()=>line):/^\[工作包\].*$/m.test(text)?text.replace(/^\[工作包\].*$/m,match=>match+'\n'+line):line+'\n'+text});
         updates.push(...result.updates);
       }
@@ -408,6 +429,7 @@ try{
     if(notes.length)draft.readCollectionNotes=[...(draft.readCollectionNotes||[]),...notes.map(n=>n.eventId)];
     workerStart?.fill(draft,previous,binding,run);
     const value=checked(run,binding,draft);
+    wp.preflight(run,binding,value,previous,command==='collect'?overrides.map(i=>i.collectedId):[]);
     validateGlmAdoptions(value,previous,binding);
     review?.validateSnapshot(value,previous,run,binding);
     require('./segment-actions.cjs').dispatchCheck(run,value,previous);
@@ -445,9 +467,11 @@ try{
     console.log(JSON.stringify({written:true,path:written,planningRevision:value.planningRevision,activity:value.activity,packages:counts,reconciliation:planReview(value,binding,run),
       ...(staggeredMs>0?{staggeredSeconds:Math.round(staggeredMs/1000)}:{}),
       ...(notes.length?{collectionNotes:notes}:{}),
+      directions:value.packages.inFlight.filter(w=>w.directions).map(w=>({id:w.id,directions:w.directions})),
       ...(submission?{submission,...segmentOf,event:'LONG_TASK_EVENT '+JSON.stringify({kind:'submission',...submission,...segmentOf})}:{}),
       ...(rework_.length?{rework:rework_.map(r=>({criterionId:r.criterionId,failures:r.failures,held:r.held,next:r.next}))}:{}),
       ...(command==='collect'?{acceptance:updates.map(item=>({id:item.id,status:item.status}))}:{})}));
   }
+  });
 }catch(error){console.error(error.message);process.exitCode=1;}
 finally{if(lock)fs.unlinkSync(lock);}

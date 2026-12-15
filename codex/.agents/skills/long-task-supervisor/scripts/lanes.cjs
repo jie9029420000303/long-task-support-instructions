@@ -57,6 +57,7 @@ function finish(run){
   if(pending.actionable.length||pending.waiting.length||require('./lane-coordination.cjs').open(run).some(i=>i.owner===lane.id))return false;
   const binding=read(path.join(run,'binding.json'),{}),packages=read(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),{})?.packages||{};
   if(packages.ready?.length||packages.inFlight?.length||packages.returned?.some(p=>!p.integrated))return false;
+  if(binding.workflowVersion===11&&!require('./watch-flow.cjs').closed(run,binding,read(path.join(run,'daemon-state.json'),{}),{kind:'progress'}))return false;
   fs.writeFileSync(path.join(run,'STOP'),new Date().toISOString()+' '+FINISHED+': '+lane.id+'\n');
   return true;
 }

@@ -106,12 +106,13 @@ for(const [platform, directory] of platforms){
     const agent=researchTranscript({t,root,scripts,startAt:Date.now()-4000,steps:[{search:'existing integration approaches'},{text:url},{text:consult.qaRecords.join(' ')}]});
     const now=new Date().toISOString(),source=path.join(root,'need.md'),f=path.join(root,'input.json'),run=path.join(root,'new');
     fs.writeFileSync(source,'Deliver a reliable entry point.');
-    const cfg={...ids,executorMarker:marker,executorPrompt:marker+' QA',supervisorDesktopId:'local_'+crypto.randomUUID(),executorDesktopId:'local_'+crypto.randomUUID(),
+    for(const file of consult.qaRecords)fs.appendFileSync(file,'\nopening-Q\n');
+    const cfg={...ids,expertDesk:{id:'desk',root:path.dirname(consult.qaRecords[0]),authorization:'isolated research'},executorMarker:marker,executorPrompt:marker+' QA',supervisorDesktopId:'local_'+crypto.randomUUID(),executorDesktopId:'local_'+crypto.randomUUID(),
       projectRoot:root,allowedRoots:[root],production:[],deploy:null,loginSites:[],
       contract:{goal:'usable interface',authorization:'isolated',sources:[{path:source,sha256:crypto.createHash('sha256').update(fs.readFileSync(source)).digest('hex')}],
-        criteria:[{id:'C1',requirement:'usable interface',source:'need.md',verify:'local test'}]},
+        criteria:[{id:'C1',mainPath:true,requirement:'usable interface',source:'need.md',verify:'local test'}]},
       intake:{branches:['business','need','lanes'].map(id=>({id,question:id,answer:'confirmed',settledBy:'jay',quote:'yes',at:now})),lanes:1,confirmed:{quote:'confirmed after research',at:now}},
-      priorArt:{...consult,documented:true,researchAgent:agent,environment:'test runner 2, isolated',
+      priorArt:{...consult,consultation:{mode:'full',questionId:'opening-Q',deskId:'desk',assistance:'counterexample',recommendation:'先用同一輸入實測目前的整合候選'},documented:true,researchAgent:agent,environment:'test runner 2, isolated',
         assessment:'existing library meets the purpose, workload and boundaries',reviewedAt:now,
         references:[{url,license:'MIT',maintenance:'maintained upstream; users verified',fit:'supports the interface'}],
         components:[{name:'adapter',choice:'build',references:[url],reason:'regulated device',gap:'library lacks the device protocol'}]}};

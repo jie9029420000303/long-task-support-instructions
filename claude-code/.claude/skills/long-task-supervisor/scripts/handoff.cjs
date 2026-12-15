@@ -21,7 +21,7 @@ async function prepare(){
   // event keeps the outcome it had.
   if(fs.existsSync(eventFile)){const saved=read(eventFile);if(saved.questionGate)event.questionGate=saved.questionGate;}
   else{
-    const gap=event.kind==='question'?require('./rework.cjs').questionGate(event):null;
+    const gap=event.kind==='question'?require('./rework.cjs').questionGate(event,Date.now(),binding):null;
     if(gap&&!(fs.existsSync(gateFile)&&read(gateFile).gap===gap)){save(gateFile,{gap,eventId:event.id,at:now()});throw Error('LONG_TASK_QUESTION_GATE：'+gap);}
     if(gap)event.questionGate=gap;
     if(fs.existsSync(gateFile))fs.unlinkSync(gateFile);

@@ -312,8 +312,12 @@ function deployCheck(run,input,now=Date.now()){
     append(run,CHECKS,[row]);
     return row;
   }
-  const last=rows(run,CHECKS).filter(row=>row.ok&&row.segment===segment.id&&!sameCommit(row.commit,commit)).at(-1);
-  if(last&&!runs.some(row=>sameCommit(row.commit,last.commit)))problems.push('上一次部署的版本 '+last.commit+' 還沒登記短測：先用 segment-tests.cjs record 登記那一場的結果');
+  // Only a permit actually consumed by an observed deployment requires smoke.
+  const permits=rows(run,CHECKS).filter(row=>row.ok);
+  const last=lanes.all(run).flatMap(lane=>[...pairDeploys(permits.filter(x=>x.lane===lane.id),
+    readJson(path.join(lane.run,'daemon-state.json'),{})?.deploys||[])])
+    .filter(([,row])=>row?.segment===segment.id).sort(([a],[b])=>Date.parse(a.at)-Date.parse(b.at)).at(-1)?.[1];
+  if(last&&!sameCommit(last.commit,commit)&&!runs.some(row=>sameCommit(row.commit,last.commit)))problems.push('上一次部署的版本 '+last.commit+' 還沒登記短測：先用 segment-tests.cjs record 登記那一場的結果');
   const saved=segment.smoke.handoffs.map(item=>item.samples).filter(dir=>files(dir).length);
   if(saved.length){
     const summary=path.isAbsolute(input.contractTest||'')?readJson(input.contractTest,null):null;

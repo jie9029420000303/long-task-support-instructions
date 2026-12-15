@@ -19,11 +19,17 @@ for(const [platform,scripts] of [['codex','codex/.agents/skills/long-task-superv
     pkg('A','容器:無\n套件:不安裝\n帳號:jay-uat');pkg('B','容器:無\nDB:none\n拋棄式 postgres:17（名稱加 wpb 前綴）');pkg('C','帳號:jay-uat（拋棄式 postgres:17）');
     pkg('D','拋棄式 postgres:17（名稱加 wpd 前綴）\n- 容器:wpd-pg（自建自停）、工作電腦:win-1');
     const base=path.join(root,'base.json');save(base,{capacity:{verified:3,evidence:['platform:list_agents']}});
-    execFileSync(process.execPath,[path.join(ROOT,scripts,'dispatch.cjs'),'from-wp',run,path.join(root,'state'),'--base',base,'--revision','p1'],{stdio:'pipe'});
+    const start=()=>execFileSync(process.execPath,[path.join(ROOT,scripts,'dispatch.cjs'),'from-wp',run,path.join(root,'state'),'--base',base,'--revision','p1'],{stdio:'pipe'});
+    assert.throws(start,e=>/resource_conflict/.test(e.stderr),'reject before saving');
+    assert.equal(fs.existsSync(path.join(run,'dispatch.json')),false);
+    pkg('C','帳號:other');
+    start();
     const snap=JSON.parse(fs.readFileSync(path.join(run,'dispatch.json'),'utf8'));
     const byId=Object.fromEntries(snap.packages.inFlight.map(item=>[item.id,item.exclusiveResources.map(claim=>claim.key)]));
     // v1.28.2: written before the gate sent prose back, "拋棄式 postgres:17（…）" is no claim and notes in brackets are not read.
-    assert.deepEqual(byId,{A:['帳號:jay-uat'],B:[],C:['帳號:jay-uat'],D:['容器:wpd-pg','工作電腦:win-1']});
+    assert.deepEqual(byId,{A:['帳號:jay-uat'],B:[],C:['帳號:other'],D:['容器:wpd-pg','工作電腦:win-1']});
+    // The audit still catches a damaged snapshot outside the dispatch writer.
+    snap.packages.inFlight.find(i=>i.id==='C').exclusiveResources[0].key='帳號:jay-uat';
     const conflicts=require(path.join(ROOT,scripts,'dispatch-audit.cjs')).derive(snap).filter(item=>item.kind==='resource_conflict');
     assert.deepEqual(conflicts.map(item=>[item.detail.resource,item.affected]),[['帳號:jay-uat',['A','C']]]);
   });

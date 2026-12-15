@@ -276,6 +276,10 @@ function record(run,progress,snapshotFile=path.join(run,'dispatch.json'),package
       need(!prior||JSON.stringify(prior)===JSON.stringify(row),'Recorded attempt is immutable: '+item.id+'/'+row.id);
       if(!prior)add.push(row);
     }
+    if(previous?.items.find(i=>i.id===item.id)?.status==='PASS'&&item.status!=='PASS'){
+      const w={kind:'withdrawal',criterionId:item.id,revision:progress.revision};
+      if(rows.findLast(r=>r.criterionId===item.id&&['withdrawal','adjudicated'].includes(r.kind))?.kind==='adjudicated')add.push(w);
+    }
     if(states.get(item.id+'\0'+progress.revision)?.status!==item.status)add.push({kind:'status',criterionId:item.id,status:item.status,revision:progress.revision,evidence:item.evidence});
   }
   // Efficiency expectations (efficiency.cjs, Jay 2026-11-27): a run over its limit counts as a failure of its criterion,
@@ -329,11 +333,58 @@ function summarize(run,progress,details=false){
 // the last one collected 30 minutes ago or more, and nothing submitted since (a package's submission, or from a lane a
 // lane_ready for its segment). WebRPA submitted 6 times in 2.5 days and S2A never. A package collected before v1.29.0 has
 // no collection time and is not judged.
+// A supervisor's adoption is independent of each lane's work-in-progress
+// checklist. Mirror it separately so it cannot turn an untested item into PASS.
+function effectiveItems(run,snapshot,rows=history(run)){
+  const accepted=new Map();
+  for(const r of rows){
+    if(r.kind==='adjudicated'){
+      if(r.status==='PASS')accepted.set(r.criterionId,r);
+      else accepted.delete(r.criterionId);
+    }else if(r.kind==='change'){
+      for(const id of r.affectedCriterionIds||[])accepted.delete(id);
+      for(const a of rows)if(a.kind==='attempt'&&[...r.affectedCaseIds,...r.requiredRegressionCaseIds].includes(a.caseId))accepted.delete(a.criterionId);
+    }else if(r.kind==='withdrawal')accepted.delete(r.criterionId);
+  }
+  if(accepted.size){
+    const binding=JSON.parse(fs.readFileSync(path.join(run,'binding.json')));
+    const contract=require('./contract-state.cjs').effective(run,binding);
+    for(const [id,r] of accepted)if(!contract.criteria.some(x=>x.id===id)||r.fingerprint!==require('./submission-review.cjs').criterionFingerprint(contract,id))accepted.delete(id);
+  }
+  return (snapshot?.acceptance?.items||[]).map(i=>accepted.has(i.id)?{...i,status:'PASS',adopted:accepted.get(i.id)}:i);
+}
+function mirror(run,snapshot){
+  const adopted=effectiveItems(run,snapshot).filter(i=>i.adopted).map(i=>i.adopted);
+  if(adopted.length||snapshot.taskAcceptance)snapshot.taskAcceptance=adopted;
+}
+function adjudicate(run,event,d){
+  if(!d.packageRulings?.length||event.kind!=='submission')return;
+  const lanes=require('./lanes.cjs'),binding=JSON.parse(fs.readFileSync(path.join(run,'binding.json')));
+  if(!binding.workflowVersion&&!lanes.registry(lanes.taskRun(run)).lanes.length)return;
+  lanes.withTaskLock(lanes.taskRun(run),'workspaces.lock',()=>{
+    const contract=require('./contract-state.cjs').effective(run,binding),rows=history(run),updates=[];
+    for(const r of d.packageRulings)for(const key of ['accepted','failed'])for(const id of r[key]||[]){
+      if([...rows,...updates].some(x=>x.kind==='adjudicated'&&x.eventId===event.id&&x.criterionId===id))continue;
+      updates.push({kind:'adjudicated',eventId:event.id,revision:event.revision,criterionId:id,
+        fingerprint:require('./submission-review.cjs').criterionFingerprint(contract,id),status:key==='accepted'?'PASS':'FAIL'});
+    }
+    if(updates.length)fs.appendFileSync(lanes.taskFile(run,'acceptance-history.jsonl'),updates.map(x=>JSON.stringify(x)+'\n').join(''));
+    for(const lane of lanes.all(run)){
+      const f=path.join(lane.run,'binding.json');if(!fs.existsSync(f))continue;
+      const b=JSON.parse(fs.readFileSync(f)),file=path.join(lane.run,b.dispatchAudit?.snapshot||'dispatch.json');
+      if(!fs.existsSync(file))continue;
+      const snap=JSON.parse(fs.readFileSync(file));if(!snap.acceptance)continue;
+      mirror(lane.run,snap);
+      const tmp=file+'.adopt-'+process.pid;
+      fs.writeFileSync(tmp,JSON.stringify(snap,null,2)+'\n');fs.renameSync(tmp,file);
+    }
+  });
+}
 function submissionDue(run,snapshot,now=Date.now()){
   if(!snapshot?.acceptance)return [];
   const {DUE_MS}=require('./segment-tests.cjs'),packages=Object.entries(snapshot.packages||{}).flatMap(([list,items])=>(items||[]).map(item=>({list,item})));
   const received=require('./lane-delivery.cjs').receiptLookup(run);
-  return snapshot.acceptance.items.filter(criterion=>{
+  return effectiveItems(run,snapshot).filter(criterion=>{
     if(['PASS','EXCLUDED'].includes(criterion.status))return false;
     const covering=packages.filter(({item})=>(item.acceptanceIds||[]).includes(criterion.id)),collected=covering.map(({item})=>Date.parse(item.collectedAt));
     if(!covering.length||covering.some(({list})=>!['returned','completed'].includes(list))||!collected.every(Number.isFinite))return false;
@@ -341,7 +392,8 @@ function submissionDue(run,snapshot,now=Date.now()){
     return now-last>=DUE_MS&&!received(criterion.id,last);
   }).map(criterion=>criterion.id);
 }
-function issues(run,progress){
+function issues(run,progress,packages){
+  const owners=Object.values(packages||{}).flat(),effective=new Map(effectiveItems(run,{acceptance:progress}).map(i=>[i.id,i]));
   const summary=summarize(run,progress,true);if(!summary)return [];
   const result=[];
   // A criterion held for research (rework.cjs: its 2nd, 4th and 6th unsuccessful delivery, Jay 2026-11-26) shows once
@@ -351,17 +403,17 @@ function issues(run,progress){
   // after two more rounds, two outside causes in a row; Jay 2026-11-30) wakes it to ask the experts and decide.
   for (const row of require('./rework.cjs').status(run).filter(row=>row.waitsForSupervisor)) {
     result.push({kind:'acceptance_supervisor', affected:[row.criterionId], episode:[row.criterionId, row.rulings, row.failures, row.waitsForSupervisor, row.decisions],
-      detail:{finding:require('./rework.cjs').TRIGGERS[row.waitsForSupervisor]+'，工具已擋下這條的派工與送審，等監督決定。從最初需求的角度照 tech-experts 的「開專家的方法」問專家（附最初需求文件與商業目的、功能需求、相關契約條文、環境表、已試過的方案與失敗證據、執行那一輪的問答紀錄），自己判信心：有信心或信心不足就用 rework.cjs decide 登記決定；沒有信心就登記待決題交 Jay。',
+      detail:{finding:require('./rework.cjs').TRIGGERS[row.waitsForSupervisor]+'，工具已擋下這條的派工與送審，等監督決定。從最初需求的角度照 tech-experts 的「開專家的方法」問專家（附最初需求文件與商業目的、功能需求、相關契約條文、環境表、已試過的方案與失敗證據、執行那一輪的問答紀錄），由監督依契約、實驗與證據，用 rework.cjs decide 登記決定；保留事項登記待決題交 Jay。',
         criterionId:row.criterionId, trigger:row.waitsForSupervisor, failures:row.current}});
   }
   for (const row of require('./rework.cjs').status(run).filter(row=>row.held&&!row.waitsForJay&&!row.waitsForSupervisor)) {
     result.push({kind:'acceptance_rework', affected:[row.criterionId], episode:[row.criterionId, row.rulings, row.failures],
-      detail:{finding:'同一驗收條文累計第 '+row.failures+' 次不合格，工具已擋下這條的下一次派工與送審。核對執行主線已派研究子代理（或登記不需研究的理由）；做法由執行端決定。',
+      detail:{finding:'同一驗收條文累計第 '+row.failures+' 次不合格，工具已擋下這條的下一次派工與送審。核對執行主線已派研究子代理，第二、四次直接問一位領域專家並以小實驗驗證。',
         criterionId:row.criterionId, failures:row.current}});
   }
   for(const item of summary.items){
-    if(item.wasPass&&item.status!=='PASS')result.push({kind:'acceptance_withdrawn',affected:[item.id],episode:item.passGeneration,detail:{finding:'先前通過證據已撤回；核對變更影響與必要重測',evidence:item.evidence}});
+    if(item.wasPass&&effective.get(item.id)?.status!=='PASS'&&(!packages||require('./lanes.cjs').all(run).length===1||owners.some(w=>w.acceptanceIds?.includes(item.id))))result.push({kind:'acceptance_withdrawn',affected:[item.id],episode:item.passGeneration,detail:{finding:'先前通過證據已撤回；核對變更影響與必要重測',evidence:item.evidence}});
   }
   return result;
 }
-module.exports={validate,validateFailureBasis,record,summarize,issues,submissionDue,checkSubmission,checkDecisionVersion};
+module.exports={adjudicate,effectiveItems,mirror,validate,validateFailureBasis,record,summarize,issues,submissionDue,checkSubmission,checkDecisionVersion};

@@ -109,7 +109,7 @@ function record(run, input) {
       memory: () => fileIn(evidence, binding.projectRoot),
       github: () => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull\/\d+|commit\/[a-f0-9]{40})\/?$/i.test(evidence || ''),
       skill: () => fileIn(evidence, task),
-      expert: () => fileIn(evidence, rework.QA_ROOT()) &&
+      expert: () => fileIn(evidence, binding.expertDesk?.root||rework.QA_ROOT()) &&
         /^-?[ \t]*知識庫寫回[：:][ \t]*\d{4}-\d{2}-\d{2}[^\r\n]*\b[A-Z]{2,10}-\d{8}-\d{2,}\b/m.test(fs.readFileSync(evidence, 'utf8'))
     };
     need(valid[destination](), '附上這個去處可核對的檔案、GitHub PR／提交，或已回填寫回結果的專家問答紀錄');

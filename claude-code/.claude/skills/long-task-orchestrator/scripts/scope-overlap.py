@@ -105,6 +105,7 @@ def _workspace_items(body):
         m = LINE_KV.match(_clean(raw))
         if m:
             values[m.group(1).strip().lower()] = m.group(2).strip().strip("`").strip()
+    values = {key: re.sub(r"(?:（[^（）]*）|\([^()]*\))\s*$", "", value).strip() for key, value in values.items()}
     missing = [k for k in ("path", "worktree", "base") if not values.get(k)]
     if missing:
         return None, "[工作區] 缺 " + "／".join(missing)
@@ -113,7 +114,7 @@ def _workspace_items(body):
         return None, f"[工作區] path 必須是絕對路徑（目前：{path}）"
     if not BASE.match(values["base"]):
         return None, f"[工作區] base 必須是 commit 或 SHA-256（目前：{values['base']}）"
-    path = os.path.normpath(path).lower()
+    path = os.path.realpath(path).lower()
     return {f"共用:工作區路徑:{path}", f"共用:worktree:{values['worktree'].lower()}"}, None
 
 
@@ -136,11 +137,17 @@ def scope_of(path):
     shared, unreadable = _shared_items(s.group(1))
     if shared is None:
         return None, unreadable
-    return _scope_items(m.group(1)) | shared | ws, None
+    edits = _scope_items(m.group(1))
+    if not edits:
+        ws = {"唯讀:" + key for key in ws}
+    return edits | shared | ws, None
 
 
 def covers(a, b):
     """a 是否涵蓋 b（相等，或 a 是 dir/** / dir/* 前綴）。"""
+    if a.startswith("唯讀:") and b.startswith("唯讀:"):
+        return False
+    a, b = a.removeprefix("唯讀:"), b.removeprefix("唯讀:")
     if a == b:
         return True
     for suf in ("/**", "/*"):

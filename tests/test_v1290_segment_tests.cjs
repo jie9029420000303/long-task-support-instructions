@@ -154,6 +154,9 @@ test('a deploy passes its check only with the last deploy smoke-tested, the cont
   assert.deepEqual(check.problems,[]);
   const next=f.commit('src/app.js','v3\n','next');
   check=tests.deployCheck(f.run,{segment:'S1',commit:next,contractTest:fixSummary});
+  assert.ok(!check.problems.some(p=>/還沒登記短測/.test(p)),'preflight alone is not a deployment');
+  fs.writeFileSync(path.join(f.run,'daemon-state.json'),JSON.stringify({deploys:[{at:new Date(Date.now()+1).toISOString()}]}));
+  check=tests.deployCheck(f.run,{segment:'S1',commit:next,contractTest:fixSummary});
   assert.ok(check.problems.some(problem=>problem.includes(fix)&&/還沒登記短測/.test(problem)),'the version deployed last is smoke-tested before the next deploy');
   assert.ok(check.problems.some(problem=>/不是這次要部署的/.test(problem)),'a contract test of another commit does not count');
   smoke(f,fix,[{id:'login',outcome:'PASS',evidence:['log']},{id:'order',outcome:'PASS',evidence:['log']}],{startedAt:iso(1)});
@@ -162,7 +165,7 @@ test('a deploy passes its check only with the last deploy smoke-tested, the cont
   fs.writeFileSync(path.join(f.samples,'late.json'),'{"order":3}\n');
   assert.ok(tests.deployCheck(f.run,{segment:'S1',commit:next,contractTest:nextSummary}).problems.some(problem=>/樣本和目前存下的不一致/.test(problem)),
     'samples saved after the contract test were never checked');
-  assert.equal(jsonl(path.join(f.run,'deploy-checks.jsonl')).length,6,'every check is recorded, passed or not');
+  assert.equal(jsonl(path.join(f.run,'deploy-checks.jsonl')).length,7,'every check is recorded, passed or not');
 });
 
 test('a blocking defect fixed on another branch does not count, and one the supervisor deferred needs no fix',t=>{

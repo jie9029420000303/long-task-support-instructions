@@ -38,14 +38,14 @@ function load(run){
 function store(run,ledger){const file=require('./lanes.cjs').taskFile(run,FILE);fs.writeFileSync(file+'.tmp',JSON.stringify(ledger,null,2)+'\n');fs.renameSync(file+'.tmp',file);}
 // An acceptance question names the criterion (or the contract goal, which has no ID) the problem blocks; the IDs must
 // be in the effective contract (Jay 2026-11-24 子題丙: two checks, no new required fields on a delegation).
-function check(value,key,active){
+function check(value,key,active,binding){
   need(Object.hasOwn(KINDS,value.kind),key+': kind must be one of '+Object.keys(KINDS).join(', ')+'; the supervisor decides anything else itself');
   need(value.kind!=='routine',key+': routine（一般處置）由監督自己決定，用 delegate 登記');
   for(const field of ['ask','recommend','why'])need(text(value[field]),key+': a pending item needs '+field);
   const options=value.options===undefined?[]:value.options;
   need(Array.isArray(options)&&options.every(text),key+': options must be a list of choices');
   const out={kind:value.kind,ask:value.ask.trim(),recommend:value.recommend.trim(),why:value.why.trim(),options:options.map(option=>option.trim()),
-    ...(value.kind==='rework_decision'?{}:technicalOf(value,key,value.kind))};
+    ...(value.kind==='rework_decision'?{}:technicalOf(value,key,value.kind,binding))};
   if(value.kind!=='acceptance')return out;
   const ids=active();
   need(Array.isArray(value.criteria)&&value.criteria.length&&value.criteria.every(id=>id==='goal'||ids.has(id)),
@@ -61,7 +61,7 @@ function check(value,key,active){
 // around or replaces an existing mechanism. It also names the records of the experts the supervisor asked on the
 // whole case, each question naming this item's key. The program raises rework_decision itself after the research loop.
 const FIRST=['origin','whyWrong','fixLayer'];
-function technicalOf(item,key,kind){
+function technicalOf(item,key,kind,binding){
   need(typeof item.technical==='boolean',key+': 要寫 technical：在技術做法之間選擇（技術路線、架構、工具、呼叫方式、繞過或改動既有檢查）寫 true，其他寫 false');
   need(item.technical||kind!=='design',key+': design 是技術路線的選擇，technical 要寫 true');
   if(!item.technical)return {technical:false};
@@ -69,7 +69,7 @@ function technicalOf(item,key,kind){
   need(fp&&typeof fp==='object'&&FIRST.every(name=>text(fp[name])),key+': technical 為 true 要寫 firstPrinciples：origin（問題最早在哪一步產生）、whyWrong（既有機制為什麼給出錯的答案）、fixLayer（推薦做法在哪一層修）與 bypass');
   need(fp.bypass===false||Boolean(fp.bypass&&text(fp.bypass.mechanism)&&text(fp.bypass.whyNotRoot)),
     key+': firstPrinciples.bypass 寫 false，或推薦做法繞過、另開或取代既有機制時寫 {"mechanism":那個機制,"whyNotRoot":為什麼不能在根因那一層修}');
-  const records=require('./rework.cjs').qaRecords(Array.isArray(item.qaRecords)?item.qaRecords:[],0,{overview:true,label:key+': qaRecords'});
+  const records=require('./rework.cjs').qaRecords(Array.isArray(item.qaRecords)?item.qaRecords:[],0,{desk:binding?.expertDesk,overview:true,label:key+': qaRecords'});
   need(records.length,key+': technical 為 true 要先以全案面問專家，qaRecords 寫問答紀錄的絕對路徑（提問包的「問題」或「案情」寫這題的代號 '+key+'）');
   const unnamed=records.filter(record=>!record.body.includes(key)).map(record=>record.path);
   need(!unnamed.length,key+': 這些問答紀錄的提問沒寫這題的代號 '+key+'，認不出是這題問的：'+unnamed.join('、'));
@@ -152,8 +152,19 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
   // delegatedKeys: the keys this change decided for Jay; view's delegated lists every such decision in full.
   const result={raised:[],updated:[],unchanged:[],reopened:[],withdrawn:[],answered:[],delegatedKeys:[]};
   const once=key=>{need(typeof key==='string'&&KEY.test(key)&&!touched.has(key),'Each item needs one stable key (letters, digits, - or _), once per change: '+key);touched.add(key);return key;};
+  if(binding.workflowVersion===11){
+    const policy=require('./task-policy.cjs'),contract=contractState.effective(run,binding);
+    for(const item of [...(change.raise||[]),...(change.reopen||[]),...(change.answer||[]),...(change.delegate||[])]){
+      policy.compare(contract,item,item.criteria||byKey.get(item.key)?.criteria);
+      if(item.choice){
+        const previous=byKey.get(item.key)?.delegated;
+        if(previous)need(text(item.originalBasis),'修訂代決須附原決定的原話依據');
+        for(const k of ['choice','basis','revert'])if(item[k])item[k]=policy.sourced(item[k],item,contract);
+      }
+    }
+  }
   for(const item of change.raise||[]){
-    const key=once(item?.key),old=byKey.get(key),value=check(item,key,active);
+    const key=once(item?.key),old=byKey.get(key),value=check(item,key,active,binding);
     need(!old||isOpen(old),key+' is already '+old?.status+'; if a new fact changes the question, reopen it');
     twin(ledger,key,value.ask);
     if(!old){const added={key,...value,status:'open',raisedAt:at,updatedAt:at,presentedAt:null,answer:null,withdrawn:null,history:[]};
@@ -166,7 +177,7 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
     const key=once(item?.key),old=byKey.get(key);
     need(old&&!isOpen(old),key+(old?' is still open; update it with raise':' is not in the ledger; raise it'));
     need(text(item.fact),key+': reopen needs the new fact that changes the question');
-    const value=check(Object.fromEntries(FIELDS.map(field=>[field,item[field]===undefined?old[field]:item[field]])),key,active);
+    const value=check(Object.fromEntries(FIELDS.map(field=>[field,item[field]===undefined?old[field]:item[field]])),key,active,binding);
     twin(ledger,key,value.ask);
     (old.history||=[]).push({at,...pick(old),status:old.status,answer:old.answer,withdrawn:old.withdrawn,fact:item.fact.trim()});
     Object.assign(old,value,{status:'open',updatedAt:at,answer:null,withdrawn:null});result.reopened.push(key);
@@ -211,7 +222,7 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
     const kind=item.kind??(old&&isOpen(old)?old.kind:null);
     need(Object.hasOwn(KINDS,kind),key+': 代決要寫 kind：design（契約範圍內的重大設計、技術路線或做法選擇，另寫 impact 與 claims）、major_change（沒有明確推薦的超出範圍變更），或 routine（其他一般處置）');
     need(!MUST_ASK.includes(kind) && !MUST_ASK.includes(old?.kind),key+': this recommendation needs Jay’s answer; record it with raise or answer (a delegation takes '+delegable.join(', ')+')');
-    const delegated={choice:item.choice.trim(),basis:item.basis.trim(),revert:item.revert.trim(),...technicalOf(item,key,kind),...delegateDetail({...item,kind},key),at};
+    const delegated={...(binding.workflowVersion===11?{bases:item.bases,originalBasis:item.originalBasis,principleReview:item.principleReview,reconsidered:item.reconsidered}:{}),choice:item.choice.trim(),basis:item.basis.trim(),revert:item.revert.trim(),...technicalOf(item,key,kind,binding),...delegateDetail({...item,kind},key),at};
     if(old){(old.history||=[]).push({at,...pick(old),status:old.status,...(old.delegated?{delegated:old.delegated}:{})});
       Object.assign(old,{status:'delegated',ask:item.ask.trim(),kind,delegated,updatedAt:at});}
     else{twin(ledger,key,item.ask);

@@ -36,12 +36,13 @@ const watchStartedAt=Date.now();
 const now=()=>new Date().toISOString();
 const settleMs=Number(process.env.CLAUDE_WATCH_SETTLE_MS||15000);
 function save(file,value){fs.writeFileSync(file+'.tmp',JSON.stringify(value,null,2)+'\n');fs.renameSync(file+'.tmp',file);}
-function checkpoint(){state.updatedAt=now();save(statePath,state);}
+function checkpoint(){require('./watch-flow.cjs').bundle(state);state.updatedAt=now();save(statePath,state);}
 function stopped(){return fs.existsSync(path.join(run,'STOP'));}
 // The background notification carries a locator, not the event body: the supervisor reads it with one context call.
 function wake(event){
+  require('./watch-flow.cjs').bundle(state);
   const {text,pace:_pace,...rest}=event;
-  console.log('LONG_TASK_WAKE '+JSON.stringify({...rest,...(typeof text==='string'?{textChars:text.length}:{}),
+  console.log('LONG_TASK_WAKE '+JSON.stringify({...rest,...require('./watch-flow.cjs').context(state),...(typeof text==='string'?{textChars:text.length}:{}),
     context:[process.execPath,path.join(__dirname,'supervise.cjs'),'context',run,event.id].map(value=>"'"+String(value).replaceAll("'","'\\''")+"'").join(' ')}));
 }
 // Waiting on the supervisor's own ruling is a question for the supervisor, whatever kind the executor marked it
@@ -343,7 +344,7 @@ function supervisorClock(){
   // A background job running alone is still idle capacity: only the executor's own work and its subagents count;
   // a turn that only polls a job or sleeps is not work. Waiting for the supervisor's ruling is not idle (lastDecisionAt).
   const idleSince=Math.max(state.lastExecutorWorkAt||0,state.lastSubagentActivityAt||0,state.lastDecisionAt||0)||Date.parse(binding.createdAt)||Date.now();
-  const openCriteria=(snapshot?.acceptance?.items||[]).filter(item=>['FAIL','PENDING','INCONCLUSIVE'].includes(item.status)).map(item=>item.id);
+  const openCriteria=require('./acceptance-audit.cjs').effectiveItems(run,snapshot).filter(item=>['FAIL','PENDING','INCONCLUSIVE'].includes(item.status)).map(item=>item.id);
   const readyPackages=(snapshot?.packages?.ready||[]).map(item=>item.id);
   const idle=awake(idleSince)>=IDLE_WORK_MS&&Boolean(openCriteria.length||readyPackages.length)&&!idleSilenced&&!limited&&!executorBusy(state);
   const idleWork=idle&&once('idle:'+idleSince)?{idleMinutes:Math.round(awake(idleSince)/60000),openCriteria,readyPackages}:null;
@@ -557,9 +558,12 @@ async function watch(){
       }
     }
     if(event.kind==='progress'){
+      if(require('./watch-flow.cjs').closed(run,binding,state,event)){
+        state.seen.push(event.id);state.lastClosedProgress=event.id;checkpoint();return false;
+      }
       state.repeatedProgress=state.lastProgressAction===event.nextAction?(state.repeatedProgress||0)+1:1;
       state.lastProgressAction=event.nextAction;
-      if(state.repeatedProgress>=2)event.kind='stalled';
+      if(event.needsSupervisor||state.repeatedProgress>=2)event.kind='stalled';
       // A registered next step resumes through the executor's own watcher at once. An unregistered progress has no
       // direct path, so it reaches the supervisor like any other stop, with or without waitMinutes (Jay 2026-11-08).
       else if(event.executionWatch){state.progressWait={event,deadline:writtenAt};state.seen.push(event.id);checkpoint();return false;}
@@ -730,6 +734,7 @@ async function watch(){
         ...(parallelTest?{parallelTestReview:parallelTest}:{}),
         ...Object.fromEntries(['noEventHour','unplannedCriteria','allBlocked','instructionOverdue','permission','permissionChanged','automations','loggedOut','rateLimit','platformError','executorModel','docBudget']
           .filter(key=>clock?.[key]).map(key=>[key,clock[key]])),at:now()};
+      if(require('./watch-flow.cjs').defer(state,event)){checkpoint();await waitChange();continue;}
       state.pendingSupervisorOffset=binding.supervisorLog?fs.statSync(binding.supervisorLog).size:null;state.pending=event;state.phase='awaiting_decision';checkpoint();
       wake(event);
       return;
