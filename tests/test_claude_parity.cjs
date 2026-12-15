@@ -94,17 +94,19 @@ test('an overdue review stays current if the package produces again before the s
   }finally{await stopWatch(child);f.done();}
 });
 
-test('an hour without a real executor event asks once, even while work looks busy; an approval wait does not',async()=>{
+test('an hour without a real executor event queues once, even while work looks busy; an approval wait does not',async()=>{
   const f=fixture();
   f.patch(state=>{state.lastRealEventAt=Date.now()-61*60000;});
   agent(f.subagents,'busy',{minutes:5,tokens:5000,done:false});
   let child=start(f);
   try{
-    await until(()=>pending(f)?.kind==='progress_review');
-    assert.ok(pending(f).reasons.includes('no_event_hour'));assert.ok(pending(f).noEventHour.awakeMinutes>=60);
-    await stopWatch(child);observe(f,pending(f));
+    await until(()=>read(f.statePath).deferredReviews?.length===1);
+    const [hour]=read(f.statePath).deferredReviews;
+    assert.ok(hour.reasons.includes('no_event_hour'));assert.ok(hour.noEventHour.awakeMinutes>=60);
+    assert.ok(!pending(f));
+    await stopWatch(child);
     child=start(f);await watching(f);await sleep(400);
-    assert.equal(pending(f),null,'one question per quiet stretch');
+    assert.ok(!pending(f));assert.equal(read(f.statePath).deferredReviews.length,1,'restart keeps a single observation');
     await stopWatch(child);
     const g=fixture();
     try{

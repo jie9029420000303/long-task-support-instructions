@@ -84,12 +84,14 @@ function effective(run,binding){
       const original=contract.criteria.find(item=>item.id===change.id)||added.get(change.id);
       if(change.action==='authorization'){authorizationUpdates.set(change.id,{...change,authority:row.authority});continue;}
       if(change.action==='add'){
-        const item={id:change.id,requirement:change.requirement,verify:change.verify,source:row.authority.locator,amendmentId:row.id,authority:row.authority,added:true};
+        const item={id:change.id,requirement:change.requirement,verify:change.verify,
+        ...Object.fromEntries(['mainPath','protectedBy','premise','restriction','verificationPlan'].filter(k=>Object.hasOwn(change,k)).map(k=>[k,change[k]])),source:row.authority.locator,amendmentId:row.id,authority:row.authority,added:true};
         added.set(change.id,item);known.add(change.id);criteria.set(change.id,{...item});continue;
       }
       if(change.action==='exclude'){excluded.set(change.id,{...(criteria.get(change.id)||excluded.get(change.id)||original),amendmentId:row.id,authority:row.authority});criteria.delete(change.id);}
       else if(change.action==='restore'){criteria.set(change.id,{...original});excluded.delete(change.id);}
-      else {criteria.set(change.id,{...original,requirement:change.requirement,verify:change.verify,source:row.authority.locator,amendmentId:row.id,authority:row.authority});excluded.delete(change.id);}
+      else {criteria.set(change.id,{...original,requirement:change.requirement,verify:change.verify,
+        ...Object.fromEntries(['mainPath','protectedBy','premise','restriction','verificationPlan'].filter(k=>Object.hasOwn(change,k)).map(k=>[k,change[k]])),source:row.authority.locator,amendmentId:row.id,authority:row.authority});excluded.delete(change.id);}
     }
   }
   need(criteria.size,'An empty effective scope cannot establish acceptance');
@@ -153,11 +155,11 @@ function lockOf(value,label){
 function append(run,binding,input,options={}){
   safePoint(run,binding,options);
   const contract=base(run,binding),file=require('./lanes.cjs').taskFile(run,'contract-amendments.jsonl');
-  effective(run,binding);
   const rows=journal(run);
   const prior=rows.find(row=>row.id===input.id);
   if(prior){const {previousSha256,...saved}=prior;need(JSON.stringify(saved)===JSON.stringify(input),'Recorded amendment is immutable');return {recorded:true,alreadyRecorded:true};}
   const current=effective(run,binding);
+  if(binding.workflowVersion===11)require('./task-policy.cjs').amendment(current,input);
   validateRow(input,binding,contract,new Set([...current.criteria,...(current.excluded||[])].map(item=>item.id)));
   for(const change of input.changes)if(change.action==='authorization'&&(change.lock!=null||locksVersion(change.scope,change.instruction)))lockOf(change.lock,change.id);
   // A new row only: rows already in the journal replay as recorded (an OPS row of 2026-11-10 holds the warning text).

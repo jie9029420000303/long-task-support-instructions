@@ -91,6 +91,11 @@ function validateContract(contract, context = {}) {
 }
 // queue: executor events waiting behind this one (native-watch eventQueue); empty for a decision already processed.
 function validateDecision(config, contract, event, decision, queue = [], run) {
+  if(config.workflowVersion===11&&decision){
+    // Delivery formatting must never mutate signed decisionRaw.
+    decision=structuredClone(decision);
+    require('./task-policy.cjs').decision(config,contract,event,decision);
+  }
   need(decision && decision.eventId === event.id, 'Decision belongs to another event');
   need(['accept', 'reject', 'reply', 'needs_user', 'observe'].includes(decision.disposition), 'Unknown disposition');
   // Pending decisions moved to the run ledger (pending-decisions.cjs); a decision that still carries them would lose them.
@@ -154,13 +159,23 @@ function validateDecision(config, contract, event, decision, queue = [], run) {
     }
     for (const criterion of contract.criteria) {
       const row = rows.get(criterion.id);
-      need(row && row.status === 'PASS', 'Criterion not independently passed: ' + criterion.id);
+      need(row && (row.status === 'PASS'||config.workflowVersion===11&&row.status==='DEFERRED'), 'Criterion not independently passed: ' + criterion.id);
       need(typeof row.method === 'string' && row.method.trim(), 'Missing verification method: ' + criterion.id);
       need(Object.prototype.hasOwnProperty.call(row, 'expected') && Object.prototype.hasOwnProperty.call(row, 'actual'), 'Missing expected or actual: ' + criterion.id);
       need(Array.isArray(row.evidence) && row.evidence.length > 0, 'Missing evidence: ' + criterion.id);
       for (const proof of row.evidence) {
         need(proof && path.isAbsolute(proof.path) && config.allowedRoots.some(root => inside(proof.path, root)), 'Evidence outside allowed roots');
         need(fs.existsSync(proof.path) && /^[a-f0-9]{64}$/.test(proof.sha256) && hash(proof.path) === proof.sha256, 'Evidence missing or changed: ' + criterion.id);
+      }
+    }
+    if(config.workflowVersion===11){
+      require('./task-policy.cjs').confirm(config,contract,decision,run);
+      if(config.expertDesk&&config.platform==='codex'){
+        const a=decision.expertArchive;
+        need(a?.id===config.expertDesk.id&&a.archived===true&&a.receipt&&fs.existsSync(a.receipt)&&
+          [...config.allowedRoots,config.expertDesk.root].some(root=>inside(fs.realpathSync(a.receipt),fs.realpathSync(root))),'先核對本案專家採用回報與封存回執');
+        const r=read(a.receipt);
+        need(r.id===a.id&&r.archived===true&&Array.isArray(r.adoptions)&&r.recovery,'封存回執須對到本案，含採用項目與回收結果');
       }
     }
     need(rows.size === contract.criteria.length, 'Unknown acceptance criterion');

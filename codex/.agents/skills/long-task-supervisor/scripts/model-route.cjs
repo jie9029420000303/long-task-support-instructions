@@ -34,6 +34,8 @@ function orderOf(role,catalog,fourth){
   return [...closed,...open];
 }
 function resolve(input) {
+  if([input.executorModel,input.supervisorModel,input.model].some(require('./work-package.cjs').lowModel))
+    throw Error('模型低於 Sonnet，交監督調整路線');
   const main=identity(input.supervisorModel);
   if(!input.supervisorModel)throw Error('Provide the observed supervisor model ID');
   if(!Array.isArray(input.roles)||!input.roles.length||input.roles.some(r=>!Object.hasOwn(roles,r)))throw Error('Request known roles');
@@ -87,6 +89,7 @@ function resolve(input) {
     const floorAt=subscriptionMainline?0:Math.min(floors[side]||0,Math.max(0,...usable.map(item=>stopIndex(item.id,side)??0)));
     const allowed=usable.filter(item=>(stopIndex(item.id,side)??0)>=floorAt);
     let basis=Object.keys(override).length?'explicit-user-override':'role-policy', selected, restoreAfter;
+    if(require('./work-package.cjs').lowModel(override.model))throw Error('監督指定模型不得低於 Sonnet');
     if(override.model)selected=catalog.find(x=>x.id===override.model);
     else if(worker&&(step===MAINLINE_AT||step===SUPERVISOR_AT||research)){
       // The 4th, the 5th after the supervisor's decision, and every research: the executor's own model and effort.
@@ -117,6 +120,7 @@ function resolve(input) {
     if(!override.model&&order[0]&&selected.id!==order[0].id&&refused(order[0].id))restoreAfter=limits[keyOf(order[0].id)]?.until;
     if(!override.model&&order[0]&&selected.id!==order[0].id&&basis==='role-policy')basis=floorAt>0?'quota-ladder':'rate-limit-fallback';
     if(subscriptionMainline&&basis==='role-policy')basis='subscription-mainline';
+    if(require('./work-package.cjs').lowModel(selected.id))throw Error('派工路線低於 Sonnet');
     const open=isOpen(selected.id);
     const supported=open?['max']:efforts.filter(e=>selected.efforts.includes(e));
     const rank=e=>efforts.indexOf(e);

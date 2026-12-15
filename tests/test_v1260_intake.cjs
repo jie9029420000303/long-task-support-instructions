@@ -28,7 +28,7 @@ function fixture(t){
   const source=path.join(root,'需求文件.md');
   fs.writeFileSync(source,'# 需求\n\n商業目的：讓業務在拜訪前\n五分鐘內查到客戶的歷史交易。\n');
   const record=path.join(qa,'2026-12-02 系統整合 同步方式.md');
-  fs.writeFileSync(record,'# 2026-12-02 系統整合 同步方式\n\n## 回答全文\n\n用每日增量同步。\n');
+  fs.writeFileSync(record,'# 2026-12-02 系統整合 同步方式\n\n## 回答全文\n\nGitHub 現成做法：沒找到，搜尋詞 fixture，差距在本案設定。\n用每日增量同步。\n');
   const env={LONG_TASK_QA_ROOT:qa,LONG_TASK_TEMP_ROOT:path.join(root,'elsewhere')};
   const tree=()=>({branches:[
     {id:'business',question:'為什麼要做',answer:'業務拜訪前五分鐘內查到客戶歷史交易',settledBy:'source',source,quote:'讓業務在拜訪前 五分鐘內查到客戶的歷史交易'},

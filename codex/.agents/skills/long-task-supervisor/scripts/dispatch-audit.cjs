@@ -1,3 +1,4 @@
+const workPackage=require('./work-package.cjs');
 const fs=require('node:fs');
 const contractState=require('./contract-state.cjs');
 const path=require('node:path');
@@ -5,7 +6,7 @@ const crypto=require('node:crypto');
 const acceptance=require('./acceptance-audit.cjs');
 const machine=require('./machine.cjs');
 
-const kinds=['ready_capacity','segment_ready','lane_delivery_due','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn','snapshot_mismatch','untracked_agent','self_work','subagent_build','production_write','unrecorded_activity_review','planning_review','dependency_ready_review',
+const kinds=['model_floor','ready_capacity','segment_ready','lane_delivery_due','returned_unintegrated','resource_conflict','snapshot_missing','snapshot_invalid','acceptance_rework','acceptance_supervisor','acceptance_withdrawn','snapshot_mismatch','untracked_agent','self_work','subagent_build','production_write','unrecorded_activity_review','planning_review','dependency_ready_review',
   'submission_due','deploy_due','smoke_ungated','deploy_unchecked','live_test_unscheduled','knowledge_recovery'];
 // Document time budget (Jay 2026-10-15: document work takes at most 1.5x the development time).
 const DOC_BUDGET_RATIO=1.5;
@@ -78,9 +79,9 @@ function planningBasis(binding,run){return digest({contractSha256:binding.contra
 // run: the run directory; with it the limit also respects this machine's shared total (machine.cjs).
 function planReview(snapshot,binding,run){
   const p=snapshot.packages,completed=new Set(p.completed.map(item=>item.id));
-  const occupied=new Set(p.inFlight.flatMap(item=>(item.exclusiveResources||[]).map(claim=>claim.key)));
+  const {others}=workPackage.otherLanes(run);
   const eligible=p.ready.filter(item=>item.independent&&item.safe&&item.dependencies.every(id=>completed.has(id))&&
-    (item.exclusiveResources||[]).every(claim=>!occupied.has(claim.key))).map(item=>item.id);
+    ![...p.inFlight,...others].some(other=>workPackage.conflict(item,other))).map(item=>item.id);
   // A resolved prerequisite is a lead to verify, never permission to clear a separate human/data/resource block.
   const dependenciesReady=p.blocked.filter(item=>/^(dependency|依賴)(?:$|[：:\s])/i.test(item.kind||'')&&
     Array.isArray(item.dependencies)&&item.dependencies.length&&item.dependencies.every(id=>completed.has(id)))
@@ -96,9 +97,9 @@ function planReview(snapshot,binding,run){
 function derive(snapshot,binding,run){
   const p=snapshot.packages,issues=[];
   const completed=new Set(p.completed.map(item=>item.id));
-  const occupied=new Set(p.inFlight.flatMap(item=>(item.exclusiveResources||[]).map(claim=>claim.key)));
+  const {others}=workPackage.otherLanes(run);
   const eligible=p.ready.filter(item=>item.independent&&item.safe&&item.dependencies.every(id=>completed.has(id))&&
-    (item.exclusiveResources||[]).every(claim=>!occupied.has(claim.key))).map(item=>item.id).sort();
+    ![...p.inFlight,...others].some(other=>workPackage.conflict(item,other))).map(item=>item.id).sort();
   const free=Math.max(0,machine.dispatchLimit(binding,run,snapshot.capacity.throttle?.limit??snapshot.capacity.verified).limit-agentSeatCount(p.inFlight));
   const readyById=new Map(p.ready.map(item=>[item.id,item])),readyClaims=new Map();
   for(const id of eligible)for(const claim of readyById.get(id).exclusiveResources){const ids=readyClaims.get(claim.key)||[];ids.push(id);readyClaims.set(claim.key,ids);}
@@ -115,6 +116,12 @@ function derive(snapshot,binding,run){
   const claims=new Map();
   for(const item of p.inFlight)for(const claim of item.exclusiveResources||[]){const values=claims.get(claim.key)||[];values.push({id:item.id,kind:claim.kind});claims.set(claim.key,values);}
   for(const [resource,values] of [...claims].sort(([a],[b])=>a.localeCompare(b))){if(values.length>1)issues.push(issue('resource_conflict',values.map(value=>value.id),{resource,kinds:[...new Set(values.map(value=>value.kind))].sort()}));}
+  for(const [i,a] of p.inFlight.entries()){
+    for(const b of [...p.inFlight.slice(0,i),...others]){
+      const resource=workPackage.conflict(a,b);
+      if(resource&&!issues.some(x=>x.detail?.resource===resource))issues.push(issue('resource_conflict',[a.id,b.id],{resource,kinds:[resource.startsWith('worktree:')?'worktree':'other']}));
+    }
+  }
   for(const item of p.blocked.filter(item=>item.kind==='resource_conflict'))issues.push(issue('resource_conflict',[item.id],{resources:(item.exclusiveResources||[]).map(value=>value.key).sort()}));
   return issues;
 }
@@ -186,6 +193,11 @@ function inspect(run,binding,state){
     else if(binding.dispatchAudit?.acceptance||fs.existsSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl')))throw Error('Acceptance progress is missing from the current snapshot');
     issues=derive(snapshot,binding,run);
     agents=require('./pace.cjs').agentRuns(binding);
+    for(const p of snapshot.packages.inFlight){
+      const actual=agents.find(a=>[a.id,a.path].filter(Boolean).includes(p.handle.replace(/^agent:/,'')))?.model;
+      if([p.model,p.baseline?.model,actual].some(workPackage.lowModel))
+        issues.push(issue('model_floor',[p.id],{actual:actual||p.model||p.baseline?.model}));
+    }
     for(const lead of crossCheck(run,binding,snapshot,state,agents,coverage)){
       const type=({active_agent_unlisted:'untracked_agent',executor_activity_after_empty_snapshot:'unrecorded_activity_review'})[lead.kind]||'snapshot_mismatch';
       const value=issue(type,[lead.id],lead);
@@ -211,7 +223,7 @@ function inspect(run,binding,state){
     for(const item of require('./knowledge-recovery.cjs').issues(run,state,snapshot))issues.push(issue(item.kind,item.affected,item.detail));
     const deployed=state.deployUncheckedEscalated;
     if(deployed){const value=issue('deploy_unchecked',['executor'],{turnId:deployed.turnId,deploys:deployed.deploys,at:deployed.at});value.key=deployed.key;issues.push(value);}
-    for(const item of acceptance.issues(run,snapshot.acceptance)){const value=issue(item.kind,item.affected,item.detail);value.key=digest({kind:item.kind,affected:item.affected,cases:item.cases,episode:item.episode});issues.push(value);}validSnapshot=true;}catch(error){
+    for(const item of acceptance.issues(run,snapshot.acceptance,snapshot.packages)){const value=issue(item.kind,item.affected,item.detail);value.key=digest({kind:item.kind,affected:item.affected,cases:item.cases,episode:item.episode});issues.push(value);}validSnapshot=true;}catch(error){
     const kind=error.code==='ENOENT'?'snapshot_missing':'snapshot_invalid';
     let sha256=null;try{sha256=crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');}catch{}
     issues=[issue(kind,[],{message:kind==='snapshot_missing'?'派工快照或相關資料無法找到':'派工快照或相關資料無法讀取或驗證',source:file,...(sha256?{sha256}:{})})];

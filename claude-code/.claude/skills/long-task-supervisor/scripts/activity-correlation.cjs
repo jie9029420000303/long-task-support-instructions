@@ -49,10 +49,11 @@ function selfWorkOf(block){
   if(EDIT_TOOLS.includes(block.name)){
     const file=input.file_path||input.notebook_path||input.path;
     const result=typeof file==='string'&&/\.json$/i.test(file)&&DISPATCH_RESULT.test(String(input.content??input.new_string??''));
-    return typeof file==='string'&&!NOT_CODE.test(file)&&!OWN_FILES.test(file)&&!result&&!(path.isAbsolute(file)&&inRun(file))?{kind:'edit',item:file}:null;
+    return typeof file==='string'&&!require('./work-package.cjs').bookkeeping(file)&&!NOT_CODE.test(file)&&!OWN_FILES.test(file)&&!result&&!(path.isAbsolute(file)&&inRun(file))?{kind:'edit',item:file}:null;
   }
   if(block.name!=='Bash'||typeof input.command!=='string')return null;
   const kind=commandKind(input.command);
+  if(kind==='edit'&&require('./work-package.cjs').bookkeeping(input.command.trim()))return null;
   return kind?{kind,item:input.command.replace(/\s+/g,' ').trim().slice(0,160)}:null;
 }
 function selfWorkPrompt(hits){
@@ -112,7 +113,10 @@ function incremental(file,kind){
       let row;try{row=JSON.parse(buffer.subarray(start,end).toString('utf8'));}catch{throw Object.assign(Error('invalid source row'),{code:'INVALID_SOURCE'});}
       if(kind==='agent'){
         const at=Date.parse(row.timestamp);if(Number.isFinite(at)){entry.value.startedAt??=at;entry.value.lastAt=at;}
-        if(row.type==='assistant'&&row.message&&!row.isApiErrorMessage)entry.value.done=row.message.stop_reason==='end_turn';
+        if(row.type==='assistant'&&row.message&&!row.isApiErrorMessage){
+          if(row.message.model)entry.value.model=row.message.model;
+          entry.value.done=row.message.stop_reason==='end_turn';
+        }
       }else if(row.agentId){const value=entry.value.get(row.agentId)||{};
         if(row.type==='started')value.label=row.label??null;else if(row.type==='result')value.result=true;else if(row.type==='failed')value.failed=true;
         entry.value.set(row.agentId,value);}

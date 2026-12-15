@@ -42,6 +42,20 @@ function fixture(t,platform,scripts){
 }
 const searched=[{search:'ocr tiles slow batch'},{text:'Result: '+URL_A+' batch mode'},{text:'Opened '+URL_B}];
 for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
+  test(platform+': actual second failure can reach a trial with a single domain record and no integration',t=>{
+    const f=fixture(t,platform,scripts),cfg=path.join(f.root,'binding.json');
+    const answer=path.join(f.root,'direct.md');
+    fs.writeFileSync(answer,'# 問答紀錄\n領域：測試工具\n## 提問包原文\nQ-A\n## 回答全文\nGitHub 現成做法：沒找到，搜尋詞 test，差距為版本。\n'+URL_A+' '+URL_B);
+    save(cfg,{...JSON.parse(fs.readFileSync(cfg)),workflowVersion:11,expertDesk:{id:'desk',root:f.root}});
+    const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[{text:answer}]});
+    const {confidence,excluded,...rest}=f.base;
+    const req={...rest,researchAgent,qaRecords:[answer],passCondition:'finish before timeout',
+      consultation:{mode:'single',questionId:'Q-A',deskId:'desk',domain:'測試工具',counterexample:'old release',method:'time the batch'}};
+    let result=f.register({...req,consultation:{...req.consultation,mode:'full'}});assert.equal(result.status,1);
+    result=f.register(req);assert.equal(result.status,0,result.stderr);
+    const row=f.history().at(-1);assert.equal(row.consultation.mode,'single');assert.ok(row.requiresExperiment);
+    assert.equal(row.passCondition,req.passCondition);assert.equal(row.countercheck,undefined);
+  });
   test(platform+': research whose subagent never searched is refused, even when its sources are in the transcript',t=>{
     const f=fixture(t,platform,scripts);
     const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[{text:'From memory: '+URL_A+' '+URL_B}]});
@@ -71,7 +85,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     r=f.register({...f.base,researchAgent,selected:'something the research did not find'});
     assert.equal(r.status,1);assert.match(r.stderr,/selected/);
     r=f.register({...f.base,researchAgent,candidates:[]});
-    assert.equal(r.status,1);assert.match(r.stderr,/沒有信心/);
+    assert.equal(r.status,1);assert.match(r.stderr,/無法試做/);
   });
   test(platform+': registered research keeps the searches, when each source was seen and the chosen candidate',t=>{
     const f=fixture(t,platform,scripts);
@@ -91,7 +105,7 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
   });
   // Jay 2026-11-30 D32: research without confidence asks the experts again, at most two more rounds; only then is it
   // registered, and the criterion waits for the supervisor.
-  test(platform+': research without confidence registers only after two more rounds and then waits for the supervisor',t=>{
+  test(platform+': an unresolved research question registers only after two more rounds and then waits for the supervisor',t=>{
     const f=fixture(t,platform,scripts);
     const counter=domainConsultation(t,f.root);
     const researchAgent=researchTranscript({t,root:f.root,scripts,steps:[...searched,{text:counter.qaRecords.join(" ")}]});
@@ -104,14 +118,14 @@ for(const [platform,scripts] of [['codex',CODEX],['claude',CLAUDE]]){
     for(let round=0;round<=2;round++){
       const consult=domainConsultation(t,f.root),agent=researchTranscript({t,root:f.root,scripts,agent:'round'+round,steps:[...searched,{text:consult.qaRecords.join(' ')}]});
       r=f.register({...rest,...consult,researchAgent:agent,confidence:'none',innerRounds:round,noConfidenceReason:reason,
-        ...(round<2?{followup:{question:'does upstream support the local environment?',previousFinding:'version gap persists',nextEvidence:'upstream comparison '+round}}:{})});
+        ...(round<2?{followup:{question:'does upstream support the local environment?',previousFinding:'version gap persists',nextEvidence:'upstream comparison '+round}}:{exhausted:{whyNoExperiment:reason,whyNoEvidence:'all relevant versions checked'}})});
       assert.equal(r.status,0,r.stderr);
     }
     assert.equal(r.status,0,r.stderr);
     assert.match(JSON.parse(r.stdout).next,/等監督/);
     const row=f.history().find(item=>item.kind==='reset');
     assert.equal(f.history().filter(item=>item.kind==='research-round').length,2);
-    assert.match(row.solution,/^沒有信心/);assert.deepEqual([row.confidence,row.innerRounds,row.candidates],['none',2,[]]);
+    assert.match(row.solution,/^轉問監督/);assert.deepEqual([row.confidence,row.innerRounds,row.candidates],[undefined,2,[]]);
   });
   test(platform+': researchAgent has to be a subagent of this execution mainline',t=>{
     const f=fixture(t,platform,scripts);

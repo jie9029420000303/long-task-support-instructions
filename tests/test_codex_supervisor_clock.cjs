@@ -479,14 +479,15 @@ test('reading keeps checking active work locally without waking a model',async()
 
 // Jay 2026-10-11: an executor can report a baseline so long that a stuck package never counts as overdue. An hour
 // with no real executor event is asked about once, even while subagents look busy.
-test('an hour without a real executor event wakes the supervisor once even when an inflated baseline hides the stall',async()=>{
+test('an hour without a real executor event is queued once even when an inflated baseline hides the stall',async()=>{
   const f=fixture({createdMinutesAgo:70});
   subagent(f.home,'executor-qa','/root/inflated',{turns:[{start:minutesAgo(65),tokens:10},{start:minutesAgo(0.5),tokens:10}]});
   save(path.join(f.run,'dispatch.json'),{packages:{inFlight:[{id:'WP-INFLATED',handle:'/root/inflated',evidence:['wp'],baseline:{minutes:600,startedAt:minutesAgo(65),basis:'executor estimate'}}]}});
   f.start();
   try{
-    await until(()=>pending(f)?.kind==='progress_review');
-    const event=pending(f);
+    await until(()=>read(f.statePath).deferredReviews?.length===1);
+    const event=read(f.statePath).deferredReviews[0];
+    assert.ok(!pending(f),'a quiet hour alone cannot wake the supervisor');
     assert.deepEqual(event.reasons,['no_event_hour'],'the inflated package is not overdue, so only the hour catches it');
     assert.ok(event.noEventHour.awakeMinutes>=60);
     assert.equal(read(f.statePath).clockAnnounced['no_event_hour:'+Date.parse(f.binding.createdAt)]!==undefined,true,'one question per quiet stretch');

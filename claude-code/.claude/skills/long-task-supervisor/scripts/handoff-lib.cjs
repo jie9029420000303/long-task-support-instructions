@@ -76,7 +76,7 @@ function promoteNext(run,state){
     if(state.seen?.includes(event.id)||state.resolved?.[event.id]){fs.unlinkSync(next.file);continue;} // a processed event sent again
     const binding=read(path.join(run,'binding.json'));
     if(binding.supervisorLog)state.pendingSupervisorOffset=fs.statSync(binding.supervisorLog).size;
-    (state.handoffEvents||={})[event.id]=eventHash;state.pending=event;state.phase='awaiting_decision';state.lastRealEventAt=Date.now();
+    (state.handoffEvents||={})[event.id]=eventHash;state.pending=event;require('./watch-flow.cjs').bundle(state);state.phase='awaiting_decision';state.lastRealEventAt=Date.now();
     save(path.join(run,'daemon-state.json'),state);
     save(path.join(run,'handoff-ack-'+event.id+'.json'),{pending:true,eventHash,at:new Date().toISOString()});
     if(fs.existsSync(next.file))fs.unlinkSync(next.file);

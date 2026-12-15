@@ -388,7 +388,7 @@ for(const [platform,scripts] of Object.entries(PLATFORMS)){
     const f=decisionRun(t),change=value=>pending.apply(f.run,value,{binding:f.binding,at:'2026-11-30T05:00:00Z'});
     // A design decision is technical: it carries first principles and the supervisor's own expert record (Jay 2026-12-02).
     const qa=path.join(f.root,'qa','2026-11');fs.mkdirSync(qa,{recursive:true});const record=path.join(qa,'tile-read.md');
-    fs.writeFileSync(record,'# 問答紀錄\n呼叫方與角度：監督，全案面\n問題：tile-read 讀單要切格還是整頁\n## 回答全文\n切格讀\n');
+    fs.writeFileSync(record,'# 問答紀錄\n呼叫方與角度：監督，全案面\n問題：tile-read 讀單要切格還是整頁\n## 回答全文\nGitHub 現成做法：沒找到，搜尋詞 fixture，差距在本案設定。\n切格讀\n');
     const old=process.env.LONG_TASK_QA_ROOT;process.env.LONG_TASK_QA_ROOT=path.join(f.root,'qa');
     t.after(()=>{if(old===undefined)delete process.env.LONG_TASK_QA_ROOT;else process.env.LONG_TASK_QA_ROOT=old;});
     const firstPrinciples={origin:'讀單時整頁送給模型',whyWrong:'整頁時欄位對不齊',fixLayer:'送模型前的切圖',bypass:false};

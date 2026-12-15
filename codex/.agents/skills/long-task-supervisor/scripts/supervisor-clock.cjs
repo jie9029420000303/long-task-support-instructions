@@ -88,7 +88,7 @@ function selfWorkOf(payload){
   if(payload.name==='apply_patch'||/apply_patch\s*\(/.test(input))for(const file of patchFiles(input))out.push({kind:'edit',item:file});
   for(const command of commandsOf(payload)){
     const kind=commandKind(command);
-    if(kind)out.push({kind,item:command.replace(/\s+/g,' ').trim().slice(0,160)});
+    if(kind)out.push({kind,item:command.replace(/\s+/g,' ').trim().slice(0,160),...(kind==='edit'&&require('./work-package.cjs').bookkeeping(command.trim())?{bookkeeping:true}:{})});
   }
   if(payload.type==='function_call'&&/sleep/i.test(payload.name||''))out.push({kind:'sleep',item:payload.name});
   else if(payload.type==='custom_tool_call'&&/\bsleep\s*\(|clock__sleep|setTimeout\s*\(\s*\w+\s*,\s*[1-9]\d{4,}/.test(input)&&!commandsOf(payload).length)out.push({kind:'sleep',item:payload.name||'sleep'});
@@ -99,7 +99,7 @@ function selfWorkOf(payload){
 const NOT_CODE=/\.(?:md|markdown|txt|log|png|jpe?g|gif|webp|pdf|csv)$/i;
 function selfWorkHits(work,run,workPackageDirectory){
   const inside=(file,root)=>Boolean(root)&&path.isAbsolute(file)&&(file===root||file.startsWith(root+path.sep));
-  return (work?.hits||[]).filter(hit=>hit.kind!=='edit'||!(NOT_CODE.test(hit.item)&&!/\s/.test(hit.item)||inside(hit.item,run)||inside(hit.item,workPackageDirectory)||
+  return (work?.hits||[]).filter(hit=>hit.kind!=='edit'||!(hit.bookkeeping||require('./work-package.cjs').bookkeeping(hit.item,run,workPackageDirectory)||NOT_CODE.test(hit.item)&&!/\s/.test(hit.item)||inside(hit.item,run)||inside(hit.item,workPackageDirectory)||
     /(?:^|\/)(?:wp|evidence|證據)[^/]*\//i.test(hit.item)));
 }
 function selfWorkPrompt(hits){
@@ -371,7 +371,7 @@ function check(run,binding,state,force=false){
   const noEventHour=quietEvent&&!idleSilenced&&once('no_event_hour:'+lastEvent);
   // A background job running alone is still idle capacity: only the executor's own turns and its subagents count.
   const idleSince=Math.max(state.lastExecutorActivityAt||0,state.lastExecutorWorkAt||0,state.lastSubagentActivityAt||0,state.lastDecisionAt||0)||Date.parse(binding.createdAt)||Date.now();
-  const openCriteria=(snapshot?.acceptance?.items||[]).filter(item=>['FAIL','PENDING','INCONCLUSIVE'].includes(item.status)).map(item=>item.id);
+  const openCriteria=require('./acceptance-audit.cjs').effectiveItems(run,snapshot).filter(item=>['FAIL','PENDING','INCONCLUSIVE'].includes(item.status)).map(item=>item.id);
   const readyPackages=(snapshot?.packages?.ready||[]).map(item=>item.id);
   const idle=awakeSince(state,idleSince)>=IDLE_WORK_MS&&Boolean(openCriteria.length||readyPackages.length)&&!idleSilenced&&!executorBusy(state);
   const idleWork=idle&&once('idle:'+idleSince)?{idleMinutes:Math.round(awakeSince(state,idleSince)/60000),openCriteria,readyPackages}:null;

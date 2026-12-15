@@ -73,11 +73,21 @@ function init() {
   const deploy = input.deploy === undefined ? undefined : segmentTests.validateDeploy(input.deploy);
   if (checkedSegments && deploy) segmentTests.requireSmoke(null, checkedSegments, deploy);
   // The supervisor's opening research of outside references and the environment (Jay 2026-11-28), from its own subagent.
-  const priorArt = require('./rework.cjs').openingResearch(run, { executorId: input.supervisorId, platform: 'codex',
+  const expertDesk=require('./consultation.cjs').desk(input.expertDesk||inherited?.binding?.expertDesk,'codex');
+  const priorArt = require('./rework.cjs').openingResearch(run, { expertDesk,executorId: input.supervisorId, platform: 'codex',
     createdAt: new Date(Date.now() - 7 * 24 * 3600 * 1000).toISOString() }, input.priorArt, { inherited: Boolean(inherited) });
   // The opening interview's decision tree (Jay 2026-12-02 11A): every branch settled, the two roots by Jay, and his confirmation.
   const intake = require('./rework.cjs').openingIntake(run, input.intake, { inherited: Boolean(inherited), priorArt,
-    binding: {platform: 'codex', supervisorId: input.supervisorId, allowedRoots: input.allowedRoots, sources: contract.sources} });
+    binding: {expertDesk, platform: 'codex', supervisorId: input.supervisorId, allowedRoots: input.allowedRoots, sources: contract.sources} });
+  // A continued task keeps its consent and original schema. All new formal
+  // openings carry the research and interview checked above.
+  const workflowVersion=inherited?inherited.binding.workflowVersion:(intake&&priorArt||contract.criteria.some(c=>c.mainPath!==undefined)?11:undefined);
+  const policy=require('./task-policy.cjs');
+  if(workflowVersion===11){
+    policy.lock(contract);
+    if(!inherited&&input.priorArt&&!input.priorArt.noApplicableDomain)need(expertDesk,'先綁定已授權的本案專家紀錄 expertDesk');
+  }
+  const opening=workflowVersion===11?{clauses:policy.clauses(contract),principles:contract.principles||[],backlog:policy.backlog(input.projectRoot)}:{};
   const fourth=input.fourthExecutorModel && require('./model-fallback.cjs').availableFourth(input.fourthExecutorModel);
   if(input.fourthExecutorModel)need(fourth,'The fourth executor model and effort must be in the current Codex catalog');
   const modelPolicy=require('./model-fallback.cjs').modelPolicy(input.modelPolicy!==undefined || input.modelFallback!==undefined ? input : inherited?.binding||{});
@@ -98,6 +108,7 @@ function init() {
   // One page of formats and commands to reread after compaction instead of the whole skill (Jay 2026-10-29).
   fs.copyFileSync(path.join(__dirname, '..', 'references', 'formats.md'), path.join(run, '格式摘要.md'));
   const binding = {
+    workflowVersion,expertDesk,
     ...(fourth?{fourthExecutorModel:fourth}:{}),
     modelPolicy, platform: 'codex', projectRoot: input.projectRoot, allowedRoots: input.allowedRoots.concat(run),
     executorId: input.executorId, supervisorId: input.supervisorId,
@@ -110,7 +121,7 @@ function init() {
     phase: 'starting', cursor: input.executorCursor || null, seen: input.executorBaselineTurnId ? [input.executorBaselineTurnId] : [], messages: [], pending: null,
     inflight: null, reads: 0, starts: 0
   });
-  return { run, executorId: binding.executorId, supervisorId: binding.supervisorId, criteria: contract.criteria.length, logins: input.loginSites.length, production: hosts || read(path.join(run, 'production.json')).hosts, ...(inherited ? { inherited: inherited.summary } : {}) };
+  return { run, executorId: binding.executorId, supervisorId: binding.supervisorId, ...opening,criteria:contract.criteria.length,logins: input.loginSites.length, production: hosts || read(path.join(run, 'production.json')).hosts, ...(inherited ? { inherited: inherited.summary } : {}) };
 }
 function status() {
   const { binding } = load();
@@ -199,7 +210,7 @@ function brief() {
   const crossChecks = snapshot ? require('./dispatch-audit.cjs').crossCheck(run,binding,snapshot,state,observedAgents||[],checkCoverage) : [];
     // The system clock, for every time written this turn (2026-11-10): copy it, never estimate or convert by hand.
   return {now:{utc:new Date().toISOString(), taipei:require('./execution-wake.cjs').taipei()},
-    status:status(), pending:require('./review-context.cjs').summary(state.pending), pace:paced, sleeps:(state.sleeps || []).slice(-5),
+    ...require('./watch-flow.cjs').context(state),status:status(), pending:require('./review-context.cjs').summary(state.pending), pace:paced, sleeps:(state.sleeps || []).slice(-5),
     // Jay is online for 10 minutes after typing in this chat: one of the two times to ask the whole pending ledger.
     user:{online:Boolean(state.lastUserInputAt && Date.now() - state.lastUserInputAt < require('./guard.cjs').ONLINE_MS), lastInputAt:iso(state.lastUserInputAt)},
     threads:state.threadTitles || null, paused:fs.existsSync(path.join(run, 'PAUSED.json')) ? read(path.join(run, 'PAUSED.json')) : null,

@@ -120,13 +120,14 @@ def _workspace_items(body):
         match = RESOURCE.match(line)
         if match:
             values[match.group(1).strip().lower()] = match.group(2).strip().strip("`")
+    values = {key: re.sub(r"(?:（[^（）]*）|\([^()]*\))\s*$", "", value).strip() for key, value in values.items()}
     missing = [key for key in ("path", "worktree", "base") if not values.get(key)]
     if missing:
         return None, "工作區:" + ",".join(missing)
     if not os.path.isabs(values["path"]):
         return None, "工作區:path 必須是絕對路徑"
     return {
-        f"共用:工作區路徑:{values['path'].lower()}",
+        f"共用:工作區路徑:{os.path.realpath(values['path']).lower()}",
         f"共用:worktree:{values['worktree'].lower()}",
     }, None
 
@@ -150,11 +151,17 @@ def scope_of(path):
     shared_items, unreadable = _shared_items(shared.group(1))
     if shared_items is None:
         return None, unreadable
-    return _scope_items(section.group(1)) | shared_items | workspace_items, None
+    edits = _scope_items(section.group(1))
+    if not edits:
+        workspace_items = {"唯讀:" + key for key in workspace_items}
+    return edits | shared_items | workspace_items, None
 
 
 def covers(left, right):
     """left 是否覆蓋 right（相等，或 left 是 dir/** / dir/* 前綴）。"""
+    if left.startswith("唯讀:") and right.startswith("唯讀:"):
+        return False
+    left, right = left.removeprefix("唯讀:"), right.removeprefix("唯讀:")
     if left == right:
         return True
     for suffix in ("/**", "/*"):

@@ -46,7 +46,7 @@ function remember(state,decision,binding){
 function release(state,wait,reasons,now){
   const review=!reasons.every(reason=>reason==='executor_activity');
   delete state.checkedWait;
-  state.waitReleased={eventId:wait.eventId||null,kind:wait.kind,reasons,at:now,review};
+  state.waitReleased={sources:(wait.conditions||[]).map(c=>c.path),eventId:wait.eventId||null,kind:wait.kind,reasons,at:now,review};
   if(review)state.lastProgressReviewAt=0;
 }
 function unchanged(state,now=Date.now()){

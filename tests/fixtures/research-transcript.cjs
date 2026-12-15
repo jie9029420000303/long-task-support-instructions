@@ -48,7 +48,7 @@ function countercheckFixture(t,root,qaRoot=path.join(root,'qa')){
 function domainConsultation(t,root){
   const result=countercheckFixture(t,root);
   const file=path.join(path.dirname(result.countercheck.record),'2026-12-04_系統整合_'+crypto.randomUUID()+'.md');
-  fs.writeFileSync(file,'# 系統整合 專家諮詢\n\n## 回答全文\n\n先用同一輸入實測目前的整合候選。\n');
+  fs.writeFileSync(file,'# 系統整合 專家諮詢\n\n## 回答全文\n\nGitHub 現成做法：沒找到，搜尋詞 fixture，差距在本案設定。\n先用同一輸入實測目前的整合候選。\n');
   result.qaRecords.push(file);return result;
 }
 module.exports={researchTranscript,countercheckFixture,domainConsultation};

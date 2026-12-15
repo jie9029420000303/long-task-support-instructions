@@ -8,8 +8,8 @@
 // workspace E's criterion I04 failed ten times in 21 hours without research. A supervisor's "not passed this time"
 // counts toward the same criterion (Jay 2026-11-23 23:03). Rows live in acceptance-history.jsonl next to the
 // criterion statuses; the readers there skip kinds they do not know.
-// v1.24.0 (Jay 2026-11-30, 技術專家架構 D25-D38): research asks the technical experts first and records how sure it is;
-// the 5th failure, research still without confidence after two more rounds, and the 2nd outside cause in a row wait for
+// v1.24.0 (Jay 2026-11-30, 技術專家架構 D25-D38): research asks the technical experts and checks experimental evidence;
+// the 5th failure, research without a viable experiment after two more rounds, and the 2nd outside cause in a row wait for
 // the supervisor, who asks the experts from the whole case and registers a decision; two outside causes in a row after a
 // supervisor decision go to Jay.
 'use strict';
@@ -21,7 +21,7 @@ const contract=require('./contract-state.cjs');
 const HISTORY='acceptance-history.jsonl';
 // The failures at which the criterion waits for research; the last one then waits for Jay.
 const STUDY_AT=[2,4,6],SUPERVISOR_AT=5,JAY_AT=6,LIMIT=STUDY_AT[0],EXTERNAL_LIMIT=2,INNER_ROUNDS=2;
-const CONFIDENCE={high:'有信心',low:'信心不足',none:'沒有信心'};
+const consult=require('./consultation.cjs');
 // Where the experts keep a record of every consultation (tech-experts SKILL「問答紀錄」).
 const QA_ROOT=()=>process.env.LONG_TASK_QA_ROOT||path.join(os.homedir(),'我的雲端硬碟','jjdigi','JAY檔案交換資料夾(同步Nas)','一般代理任務','技術專家','問答紀錄');
 const need=(ok,message)=>{if(!ok)throw Error(message);};
@@ -36,10 +36,10 @@ function append(run,list){if(list.length)fs.appendFileSync(require('./lanes.cjs'
 // then, the outside causes in a row (an adoption or a quality failure starts them again), every resume and every failure
 // ever recorded. A study counts for the failures before it; the count itself goes on. Jay's ruling on outside causes
 // after a supervisor decision starts only the outside count and the decisions again.
-const COUNTED=new Set(['verdict','reset','resume','external','adopt','decide','research-open','research-round','research-input','research-experiment']);
+const COUNTED=new Set(['direction','verdict','reset','resume','external','adopt','decide','research-open','research-round','research-input','research-experiment']);
 function tally(history){
   const seenSupervisor=new Set();
-  const map=new Map(),get=id=>map.get(id)||map.set(id,{failures:[],resets:[],resumes:[],decisions:[],external:[],all:[],research:[],inputs:[],experiments:[]}).get(id);
+  const map=new Map(),get=id=>map.get(id)||map.set(id,{failures:[],resets:[],resumes:[],decisions:[],external:[],all:[],notes:[],research:[],inputs:[],experiments:[]}).get(id);
   for(const row of history){
     if(!COUNTED.has(row.kind)||(row.kind==='verdict'&&row.outcome!=='FAIL'))continue;
     if(row.kind==='verdict'&&row.source==='supervisor'&&row.eventId){
@@ -49,6 +49,7 @@ function tally(history){
     }
     const t=get(row.criterionId);
     if(row.kind==='verdict'){t.failures.push(row);t.all.push(row);t.external=[];}
+    else if(row.kind==='direction')t.notes.push(row);
     else if(row.kind==='research-experiment')t.experiments.push(row);
     else if(row.kind==='research-input')t.inputs.push(row);
     else if(row.kind==='research-open'||row.kind==='research-round')t.research.push(row);
@@ -75,11 +76,11 @@ function jayTrigger(t){
 }
 const waitsForJay=t=>Boolean(jayTrigger(t));
 // The supervisor decides, after asking the experts from the whole case (Jay 2026-11-30 D29, D32, D33): the 5th quality
-// failure, research that registered no confidence after two more rounds, and the 2nd outside cause in a row.
+// failure, research with no further evidence or viable experiment, and the 2nd outside cause in a row.
 function supervisorTrigger(t){
   if(jayTrigger(t)||waitsForStudy(t))return null;
   const last=t.resets.at(-1);
-  if((last?.confidence==='none'||last?.escalate)&&last.after===t.failures.length&&!t.decisions.some(d=>d.studies>=t.resets.length))return 'no_confidence';
+  if(last?.escalate&&last.after===t.failures.length&&!t.decisions.some(d=>d.studies>=t.resets.length))return 'no_confidence';
   if(t.failures.length===SUPERVISOR_AT&&!t.decisions.some(d=>d.after===SUPERVISOR_AT))return 'fifth';
   if(!t.decisions.length&&t.external.length>=EXTERNAL_LIMIT)return 'external';
   return null;
@@ -103,7 +104,7 @@ function nextStep(t){
   if(trial?.result)return '驗證小實驗未通過，帶實測原件回到同一問題 '+trial.study.issueId+' 續問專家；其他條文可繼續';
   if(trial)return '研究方案先由 '+trial.study.workPackage+' 的子代理做驗證小實驗，登記同一候選的實跑結果後才正式實作';
   if(t.research?.at(-1)?.kind==='research-round')return '接續同一問題的問答，依已記錄的缺口與新證來源再問；剩餘可追加 '+(INNER_ROUNDS-t.research.at(-1).innerRounds)+' 輪';
-  if(waitsForStudy(t))return '先派研究子代理（用執行主線當下的模型與推理）：開工就照 tech-experts 派一位腦殘專家協答，計入既有名額；並行定位問題、挑領域，照 tech-experts 的「開專家的方法」每個相關領域開一位專家（Claude Code 的子代理不能再開子代理，由主線開專家、研究子代理整合）；五領域均不適用時，另自行查證。研究子代理附反方問答紀錄、已查實的基本前提及下一個待拆前提，整合後判信心：有信心就交主線派工，信心不足由主線判斷做不做，沒有信心就帶理由再問專家，最多再 '+INNER_ROUNDS+' 輪。只做唯讀查核，研究工作包不列這條。研究交回用 rework.cjs research 登記（qaRecords 寫問答紀錄路徑、confidence、innerRounds），researchAgent 寫研究子代理的代號';
+  if(waitsForStudy(t))return '派同主線模型的研究子代理。第 2、4 次只問一位領域專家，附反例與驗法。其他完整研究另附反證與整合推薦。以 rework.cjs research 登記，主線派小實驗。';
   const decided=t.decisions.at(-1);
   if(decided&&decided.after===n&&n%2===1)return '監督已決定（'+decided.decision+'）：照監督的決定開新的子代理，用執行主線當下的模型與推理，附決定、問答紀錄與前幾次的錯誤摘要；第一步先做驗證小實驗';
   // A failed smoke scenario has no delivery to hand back: its defect gets a fix package (segment-tests.cjs, v1.29.0).
@@ -115,8 +116,28 @@ function nextStep(t){
     '交回第 3 次做的子代理，同模型同推理重做，附這次的具體指正',
     '研究已登記：開新的子代理，用執行主線當下的模型與推理，附研究選定的方案與前四次的錯誤摘要；第一步先做專家寫的驗證小實驗，沒過就帶失敗證據交回研究子代理再問專家'][n]||'照常派工';
 }
+// Every failure has a stable location in the existing criterion history. The
+// owner supplies the meaning; no text similarity classifier or extra strike.
+function directions(t){
+  const list=t.all.map((r,i)=>({attempt:i+1,...(r.failureBasis?.direction||r.direction),failure:r.reason||r.defect||r.packageId}));
+  for(const r of t.notes)if(list[r.attempt-1])Object.assign(list[r.attempt-1],r.direction);
+  const [a,b]=list.slice(-2);
+  return {list,missing:list.filter(r=>!r.approach||!r.result||!r.closedBecause).map(r=>r.attempt),
+    changeRequired:Boolean(a?.approach&&a.approach===b.approach&&a.result===b.result)};
+}
+function noteDirection(run,input){
+  mainlineOnly('補方向帳');
+  return researchLock(run,()=>{
+    const t=tally(rows(run)).get(input.criterionId);
+    need(t&&Number.isInteger(input.attempt)&&input.attempt>0&&input.attempt<=t.all.length,'指定條文及原退件序號');
+    const d=input.direction;
+    need(['approach','result','closedBecause'].every(k=>text(d?.[k])),'方向帳要列做法、結果及關閉原因');
+    append(run,[{kind:'direction',criterionId:input.criterionId,attempt:input.attempt,direction:d,at:new Date().toISOString()}]);
+    return directions(tally(rows(run)).get(input.criterionId));
+  });
+}
 function status(run){
-  return [...tally(rows(run))].map(([criterionId,t])=>({criterionId,failures:t.failures.length,held:waitsForStudy(t)||waitsForSupervisor(t)||waitsForJay(t),
+  return [...tally(rows(run))].map(([criterionId,t])=>({criterionId,directions:directions(t),failures:t.failures.length,held:waitsForStudy(t)||waitsForSupervisor(t)||waitsForJay(t),
     waitsForJay:waitsForJay(t),waitsForSupervisor:supervisorTrigger(t),externalInRow:t.external.length,decisions:t.decisions.length,
     experiment:experimentFor(t)?{workPackage:experimentFor(t).study.workPackage,status:experimentFor(t).result?.outcome||'pending'}:null,
     research:t.research.length?{issueId:t.research.at(-1).issueId,kind:t.research.at(-1).kind,
@@ -234,6 +255,7 @@ function scope(run,binding,event,decision){
 
   }
   const passed=[...outcomes].filter(([,v])=>v==='accepted').map(([id])=>id);
+  if(binding.workflowVersion===11&&manifest&&passed.length)reviewScope.realTests(run,binding,contract.effective(run,binding),manifest,passed);
   if(manifest&&passed.length)require('./acceptance-audit.cjs').checkDecisionVersion(run,binding,fs.existsSync(file)?read(file):null,manifest,passed,decision,event);
   if(passed.length){
     const segments=require('./segments.cjs'),table=segments.read(run)||[];
@@ -262,6 +284,7 @@ function rulingRows(event,decision,at=new Date().toISOString()){
 }
 function recordRuling(run,event,decision){
   require('./lane-delivery.cjs').recordRuling(run,event,decision);
+  require('./acceptance-audit.cjs').adjudicate(run,event,decision);
   const verdicts=rulingRows(event,decision);
   if(!verdicts.length)return;
   return require('./lanes.cjs').withTaskLock(run,'ruling-history.lock',()=>{
@@ -334,15 +357,20 @@ function researchTrail(binding,handle,since){
   const agent=pace.agentRuns(binding).filter(item=>[item.path,item.id].includes(key)).sort((a,b)=>(b.lastAt||0)-(a.lastAt||0))[0];
   need(agent,'researchAgent '+handle+' 不是'+(binding.role==='supervisor'?'這個監督對話':'這個執行主線')+'派出的子代理：寫研究子代理的代號（Codex 的 /root/... 路徑或子代理對話 ID，Claude Code 的 agent ID）');
   const files=pace.sessionFiles?pace.sessionFiles(agent.id):[];
-  const searches=[],after=[],lines=[];
+  const searches=[],after=[],lines=[],ghCalls=new Set();let web=false;
   for(const file of files.length?files:[agent.sourceFile])for(const line of fs.readFileSync(file,'utf8').split('\n')){
     let row;try{row=JSON.parse(line);}catch{continue;}
     const at=Date.parse(row.timestamp);
     if(!Number.isFinite(at)||at<since)continue;
     lines.push(line);
     const queries=searchOf(row);
-    if(queries)searches.push({at:new Date(at).toISOString(),queries});
-    if(searches.length)after.push({at,line});
+    const gh=consult.gh(row);
+    if(gh){
+      searches.push({at:new Date(at).toISOString(),queries:gh.queries});
+      if(gh.call)ghCalls.add(gh.call);
+    }else if(queries){web=true;searches.push({at:new Date(at).toISOString(),queries});}
+    if(web)after.push({at,line});
+    else for(const [id,output] of consult.outputs(row))if(ghCalls.has(id))after.push({at,line:output});
   }
   const seen=url=>{const bare=url.replace(/#.*$/,'').replace(/\/+$/,''),hit=after.find(item=>item.line.includes(bare));return hit?new Date(hit.at).toISOString():null;};
   // Whether the research subagent saw a text at all since then: an expert's answer names its record's path.
@@ -353,20 +381,36 @@ function researchTrail(binding,handle,since){
 // was created after the failure or decision point it answers, holds its answer (not「作答中」), and its path appears in the
 // research subagent's own transcript (the expert's answer names it). A source counts as read when a record names it.
 const realPath=file=>{try{return fs.realpathSync(file);}catch{return path.resolve(file);}};
-function qaRecords(list,since,{mentioned=null,agent='',overview=false,label='qaRecords'}={}){
+// Jay 2026-12-09 1A (tech-experts D54): every web check by an expert also searches GitHub, and its answer carries a
+// 「GitHub 現成做法」part, written even when nothing is found (the search terms and the gap). The part is checked, not a
+// find, so a topic GitHub has nothing on never blocks. Records made before the rule went live (12/9 17:00 Taipei; the 65
+// records before it have no such part, the 5 after it all do), records asked not to go online, and the counter-expert's
+// records (it goes online only when a premise needs outside data) are exempt.
+const GITHUB_PART='GitHub 現成做法',GITHUB_SINCE=Date.parse('2026-12-09T17:00:00+08:00');
+function needsGithubPart(file,body,created){
+  const domain=path.basename(file).match(/^\d{4}-\d{2}-\d{2}_([^_]+)_/u)?.[1];
+  const ask=body.match(/^##[ \t]*提問包原文[ \t]*\r?\n([\s\S]*?)(?=^##[ \t]+|(?![\s\S]))/m)?.[1]||'';
+  return created>=GITHUB_SINCE&&domain!=='腦殘專家'&&!/要不要上網\s*[:：]\s*(?:不(?:要|需|必|用|上網)|否|免)/.test(ask);
+}
+const hasGithubPart=answer=>answer.replace(/\s+/g,'').toLowerCase().includes(GITHUB_PART.replace(/\s+/g,'').toLowerCase());
+function qaRecords(list,since,{mentioned=null,agent='',overview=false,label='qaRecords',desk=null}={}){
   need(Array.isArray(list),label+' 要是問答紀錄的絕對路徑陣列');
-  const root=realPath(QA_ROOT());
+  const root=realPath(desk?.root||QA_ROOT());
   return list.map(file=>{
     need(typeof file==='string'&&path.isAbsolute(file),label+' 每項是問答紀錄的絕對路徑：'+file);
     const full=realPath(file);
     need(full.startsWith(root+path.sep)&&fs.existsSync(full),label+'：問答紀錄要在 '+root+' 底下：'+file);
     const stat=fs.statSync(full),body=fs.readFileSync(full,'utf8'),created=stat.birthtimeMs>0?stat.birthtimeMs:stat.mtimeMs;
     need(created>=since,label+'：這份問答紀錄建立於 '+new Date(created).toISOString()+'，早於這次要回答的 '+new Date(since).toISOString()+'，不是這次問的：'+file);
-    const answer=body.match(/^##[ \t]*回答全文[ \t]*\r?\n([\s\S]*?)(?=^##[ \t]+|(?![\s\S]))/m)?.[1]?.trim();
+    // The answer runs to the record's next top part. An expert answering several questions heads each one with「## Q…」
+    // inside the answer (2026-12-09 R4 record), so a nearer ## would cut its GitHub part off.
+    const answer=body.match(/^##[ \t]*回答全文[ \t]*\r?\n([\s\S]*?)(?=^##[ \t]*(?:擬寫回知識庫|提問包原文)|(?![\s\S]))/m)?.[1]?.trim();
     need(answer&&!answer.startsWith('作答中'),label+'：這份問答紀錄還是「作答中」，先請同一位專家收尾（開專家的方法第 5 點）：'+file);
+    const counter=/^[ \t]*(?:[-*][ \t]+)?領域\s*[:：]\s*腦殘專家\s*[,，]\s*協答\s*$/m.test(body);
+    need(!counter&&!needsGithubPart(desk?'receipt':file,body,created)||counter||hasGithubPart(answer),label+'：這份問答紀錄的回答全文沒有「'+GITHUB_PART+'」段。tech-experts 12/9 起每次上網都要寫這段，沒找到也要寫搜尋詞與差距；請同一位專家補寫這段，不必重問（開專家的方法第 5 點）：'+file);
     need(!overview||body.includes('全案面'),label+'：監督的決定要附監督以全案面問的問答紀錄（提問包「呼叫方與角度」寫監督，全案面）：'+file);
     need(!mentioned||[file,full,path.basename(file)].some(mentioned),label+'：這份問答紀錄沒有出現在研究子代理 '+agent+' 的執行紀錄裡，不是它這次拿到的：'+file);
-    return {path:file,createdAt:new Date(created).toISOString(),body};
+    return {path:file,createdAt:new Date(created).toISOString(),body,counter,local:Boolean(desk)};
   });
 }
 // A question the mainline sends the supervisor says whether it asks for a choice between technical approaches, and a
@@ -375,17 +419,18 @@ function qaRecords(list,since,{mentioned=null,agent='',overview=false,label='qaR
 // way around the Jev check, and the failure loop never saw it because nothing had failed. Records made within the day
 // before the question count. Returns what the mainline must do first, or null when the question may go on.
 const QUESTION_QA_MS=24*3600*1000;
-function questionGate(event,now=Date.now()){
+function questionGate(event,now=Date.now(),binding={}){
   if(typeof event.technical!=='boolean')return '提問事件的 LONG_TASK_EVENT 要寫 "technical"：要監督或 Jay 在技術做法之間選擇時寫 true，其他寫 false。';
   if(!event.technical)return null;
   let records=[];
-  try{records=qaRecords(Array.isArray(event.qaRecords)?event.qaRecords:[],now-QUESTION_QA_MS);}catch(error){return error.message;}
+  try{records=qaRecords(Array.isArray(event.qaRecords)?event.qaRecords:[],now-QUESTION_QA_MS,{desk:binding.expertDesk});}catch(error){return error.message;}
   return records.length?null:'技術提問要先問專家：照 tech-experts 的「開專家的方法」問相關領域，請專家回答根因三題（問題最早在哪一步產生、既有機制為什麼給出錯的答案、推薦做法在哪一層修，有沒有繞過或取代既有機制），提問包附現象、錯誤證據、已試過的做法和打算採用的做法，整合回答後把問答紀錄的絕對路徑寫進 LONG_TASK_EVENT 的 "qaRecords" 再送 question。其他不受影響的工作照做。';
 }
 const named=(records,url)=>{const bare=url.replace(/#.*$/,'').replace(/\/+$/,'');return records.find(record=>record.body.includes(bare));};
 // Tech-experts names every answer <date>_<domain>_<subject>. Two answers by the counterexpert still count as one role.
 function hasDomainAnswer(records){
   return records.some(record=>{
+    if(record.local)return !record.counter;
     const domain=path.basename(record.path).match(/^\d{4}-\d{2}-\d{2}_([^_]+)_/u)?.[1];
     return domain&&domain!=='腦殘專家';
   });
@@ -393,11 +438,54 @@ function hasDomainAnswer(records){
 function researchCountercheck(input,records){
   const report=input?.countercheck;
   const record=typeof report?.record==='string'&&path.isAbsolute(report.record)&&records.find(row=>realPath(row.path)===realPath(report.record)&&
-    /_腦殘專家_/.test(path.basename(row.path))&&
+    (row.local||/_腦殘專家_/.test(path.basename(row.path)))&&
     /^[ \t]*(?:[-*][ \t]+)?領域\s*[:：]\s*腦殘專家\s*[,，]\s*協答\s*$/m.test(row.body));
   need(record&&Array.isArray(report.verifiedPremises)&&report.verifiedPremises.every(text)&&text(report.nextPremise),
     '研究回交要在 qaRecords 附本次腦殘專家協答的紀錄，並填 countercheck:{record,verifiedPremises,nextPremise}。沒有已查實的前提時 verifiedPremises 填 []');
   return {record:record.path,verifiedPremises:report.verifiedPremises.map(value=>value.trim()),nextPremise:report.nextPremise.trim()};
+}
+// Jay 2026-12-09 2A: a candidate built on a GitHub project the experts marked usable carries it as reuse. The opening
+// research already records the license of each reference; failure research had no place for it, so a candidate could
+// copy code from a project whose license nobody knew. Code is copied only under a known license; otherwise design only.
+// Which projects a candidate relies on, and whether a known license suits this case, are the research agent's reading.
+// A license is known when it is written as an SPDX id or expression (MIT, Apache-2.0, MIT OR Apache-2.0). Anything else,
+// in any language (無授權、未標示、N/A、NOASSERTION, GitHub's Other), is unknown: listing every way to write "unknown"
+// would always miss one.
+const REUSE_USE=['direct','design'],NOT_A_LICENSE=/^(?:noassertion|none|other|null|unknown|unlicensed|proprietary|custom|tbd|na)$/i;
+function knownLicense(value){
+  const words=String(value??'').replace(/[()]/g,' ').trim().split(/\s+/);
+  return words.length%2===1&&words.every((word,i)=>i%2?/^(?:AND|OR|WITH)$/.test(word):/^[A-Za-z0-9][A-Za-z0-9.+-]*$/.test(word)&&!NOT_A_LICENSE.test(word));
+}
+const LICENSE_DIRECT='授權不明或沒有授權只能標 design 借設計，不能直接用它的程式碼；授權要寫 SPDX 代號，例如 MIT、Apache-2.0、BSD-3-Clause';
+function reuseProblem(candidate,urls){
+  if(candidate?.reuse===undefined)return null;
+  if(Array.isArray(candidate.reuse)&&!candidate.reuse.length)return 'reuse 是空的：這個候選方案沒用到 GitHub 專案就把 reuse 拿掉';
+  if(!Array.isArray(candidate.reuse))return 'reuse 要是陣列，每項寫 url、ref（版本或 commit）、license、updatedAt（最後更新日）、use（direct 直接用｜design 借設計）';
+  for(const item of candidate.reuse){
+    if(!(urls.has(item?.url)&&['ref','license','updatedAt'].every(key=>text(item[key]))&&Number.isFinite(Date.parse(item.updatedAt))&&REUSE_USE.includes(item.use)))
+      return 'reuse 每項要有 url（要是 sources 列過的）、ref（版本或 commit）、license、updatedAt（日期）、use（direct 或 design）：'+JSON.stringify(item);
+    if(item.use==='direct'&&!knownLicense(item.license))return item.url+' 的授權是「'+item.license+'」：'+LICENSE_DIRECT;
+  }
+  return null;
+}
+// Jay 2026-12-09 3A: with no applicable domain no expert writes the GitHub part, so the research agent writes the same
+// part itself: what it found, each read in its own transcript after a search, or the search terms and the gap. When
+// nothing was found, its transcript must show a search that went to GitHub, else the gap was never searched for. A
+// research that also has a domain expert's answer is covered by that expert's part.
+const GITHUB_USE=['direct','design','reference','unfit'];
+function selfGithub(input,trail,records){
+  if(!text(input.noApplicableDomain)||hasDomainAnswer(records))return null;
+  const g=input.github;
+  need(g&&Array.isArray(g.queries)&&g.queries.length&&g.queries.every(text)&&Array.isArray(g.found)&&(g.found.length||text(g.gap)),
+    '相關領域皆不適用、研究代理自行查時，要附 github:{queries,found,gap}：queries 寫搜 GitHub 用的搜尋詞，found 列找到的項目；沒找到時 found 寫 []，gap 寫現有做法和題目的差距');
+  need(g.found.length||trail.searches.some(search=>/github/i.test(JSON.stringify(search.queries))),
+    'github.found 是空的，但研究子代理 '+trail.agent+' 的執行紀錄裡沒有搜 GitHub 的搜尋（搜尋內容要含 github，例如加 site:github.com）：請先搜 GitHub 再寫 gap');
+  for(const item of g.found){
+    need(/^https:\/\/github\.com\//.test(item?.url)&&['ref','license','updatedAt'].every(key=>text(item[key]))&&Number.isFinite(Date.parse(item.updatedAt))&&GITHUB_USE.includes(item.use)&&trail.seen(item.url),
+      'github.found 每項要有 url（github.com 網址，要在研究代理自己搜尋之後的紀錄裡）、ref、license、updatedAt（日期）、use（direct、design、reference 或 unfit）：'+JSON.stringify(item));
+    need(item.use!=='direct'||knownLicense(item.license),'github.found 的 '+item.url+' 授權是「'+item.license+'」：'+LICENSE_DIRECT);
+  }
+  return {queries:g.queries.map(query=>query.trim()),found:g.found,...(text(g.gap)?{gap:g.gap.trim()}:{})};
 }
 // 關卡二 (Jay 2026-11-23): research lists the direct cause of each failure and their common upstream cause, the excluded
 // causes, and (Jay 2026-11-27 decision 50) the development and test/acceptance environment conditions and the packages
@@ -458,6 +546,7 @@ function recordStudy(run,binding,mode,input,at){
   const replay=t?.research.findLast(r=>r.requestHash===requestHash&&r.failureCount===t.failures.length);
   if(mode==='research'&&replay)return {registered:input.criterionId,replayed:true,issueId:replay.issueId,innerRounds:replay.innerRounds,next:nextStep(t),waitsForJay:waitsForJay(t)};
   need(text(input?.criterionId)&&t&&(waitsForStudy(t)||early||revising),'只有等研究的驗收條文能登記（也可先 research-open 登記反證；小實驗失敗附 experimentFailure）：'+(input?.criterionId||'（沒寫 criterionId）')+' 目前 '+(t?.failures.length||0)+' 次'+(t&&studied(t)?'，這次已登記過':''));
+  need(mode!=='waived'||binding.workflowVersion!==11||![2,4].includes(t.failures.length),'第 2、4 次品質不合格須直接諮詢一位領域專家');
   need(mode!=='waived'||!pending,'已經登記的產品反證或續問要接續原研究，不能直接免研究');
   const same=early||revising;
   // A failed experiment after the last allowed follow-up goes straight to the existing supervisor exit.
@@ -477,49 +566,60 @@ function recordStudy(run,binding,mode,input,at){
     directCauses:causes.map(c=>c.trim()),at};
   if(mode==='research'){
     need(text(input.commonCause),'commonCause 要寫各次失敗共同的上游原因');
-    need(Object.hasOwn(CONFIDENCE,input.confidence),'confidence 寫研究子代理整合專家回答後的信心判定：high（有信心）、low（信心不足，主線已決定照做）或 none（沒有信心）');
+    const single=[2,4].includes(t.failures.length)&&binding.workflowVersion===11;
     const rounds=same&&prev.kind!=='research-open'?(prev.innerRounds||0)+1:0;
     need(rounds<=INNER_ROUNDS&&(input.innerRounds===undefined||input.innerRounds===rounds),'同一問題依已收問答自動累計，目前 '+rounds+' 輪，最多再問 '+INNER_ROUNDS+' 輪；不能跳輪或歸零');
-    const none=input.confidence==='none',more=input.followup,exhausted=input.exhausted;
+    const more=input.followup,exhausted=input.exhausted;
     need(!(more&&exhausted),'有新證可取與無新證可取不能同時登記');
-    const seeking=none||Boolean(more||exhausted);
-    need(!seeking||input.confidence!=='high','有信心時交由主線派工驗證小實驗');
+    const seeking=Boolean(more||exhausted);
     need(!more||['question','previousFinding','nextEvidence'].every(k=>text(more[k])),'續問 followup 要寫未解問題 question、上輪查實結果 previousFinding、下一輪可取得的新證 nextEvidence');
     need(!exhausted||text(exhausted.whyNoExperiment)&&text(exhausted.whyNoEvidence),'提早升監督要列出為什麼無法試做 whyNoExperiment 及無新證可取 whyNoEvidence');
-    need(!none||more||exhausted||rounds===INNER_ROUNDS,'沒有信心須填可取得新證的 followup，或無法試做且無新證的 exhausted，最多再問 '+INNER_ROUNDS+' 輪');
     const escalate=Boolean(exhausted)||seeking&&rounds===INNER_ROUNDS;
     const continuing=seeking&&!escalate;
-    need(['excluded','environment','software','researchAgent'].every(k=>text(input[k]))&&(seeking||text(input.workPackage))&&
+    need(['environment','software','researchAgent'].every(k=>text(input[k]))&&(seeking||text(input.workPackage))&&
       Array.isArray(input.sources)&&(seeking||input.sources.length)&&input.sources.every(x=>/^https?:\/\//.test(x?.url)),
-      '研究登記要有 excluded、environment、software、researchAgent、sources、qaRecords（含反方）、countercheck、candidates；要試做時附 workPackage');
+      '研究登記要有 environment、software、researchAgent、sources、qaRecords、candidates（完整諮詢另附 countercheck）；要試做時附 workPackage');
     if(continuing&&same&&prev.followup)
       need(['question','previousFinding','nextEvidence'].some(k=>prev.followup[k]!==more[k])||text(input.experimentFailure),
         '與上一輪相同的疑問、查實結果和取證路徑沒有新訊息；沿用原待辦，無法試做且無新證可取時填 exhausted');
     const sinceAt=Math.max(Date.parse(covered.at(-1)?.at)||0,same?Date.parse(prev.at)||0:0);
     const trail=researchTrail(binding,input.researchAgent.trim(),sinceAt);
-    const records=qaRecords(input.qaRecords??[],sinceAt,{mentioned:trail.mentioned,agent:trail.agent});
-    need(records.length||trail.searches.length,'研究子代理 '+trail.agent+' 在 '+new Date(sinceAt).toISOString()+' 之後沒有專家問答紀錄（qaRecords），自己的執行紀錄也沒有網路搜尋：研究先照 tech-experts 的「開專家的方法」問專家，問題不屬五個領域才自己上網搜尋。請派研究子代理照這個順序重做');
+    const records=qaRecords(input.qaRecords??[],sinceAt,{mentioned:trail.mentioned,agent:trail.agent,desk:binding.expertDesk});
+    need(records.length||trail.searches.length,'研究子代理 '+trail.agent+' 在 '+new Date(sinceAt).toISOString()+' 之後沒有專家問答紀錄（qaRecords），自己的執行紀錄也沒有網路搜尋：研究先照 tech-experts 的「開專家的方法」問專家，問題不屬相關領域才自己上網搜尋。請派研究子代理照這個順序重做');
     const sources=input.sources.map(x=>{const record=named(records,x.url);return {url:x.url,seenAt:record?record.createdAt:trail.seen(x.url),...(record?{qaRecord:record.path}:{})};});
     const unseen=sources.filter(x=>!x.seenAt).map(x=>x.url);
     need(!unseen.length,'這些來源沒有出現在問答紀錄裡，也不在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、')+'。來源要是專家或研究子代理查到、讀到的網址');
     const urls=new Set(sources.map(x=>x.url)),candidates=Array.isArray(input.candidates)?input.candidates:[];
-    need(candidates.length||seeking,'candidates 要列研究找到的候選方案；查不到可行方案就是沒有信心，帶理由再問專家');
+    need(candidates.length||seeking,'candidates 要列研究找到的候選方案；無法試做時寫 followup 或 exhausted');
     need(candidates.every(c=>['approach','conditions','risks'].every(k=>text(c?.[k]))&&Array.isArray(c.sources)&&c.sources.length&&c.sources.every(url=>urls.has(url))),
       '每個候選方案要寫 approach（做法）、conditions（適用條件）、risks（風險），sources 列它依據的外部網址（至少一個，要是 sources 列過的）');
+    const reuse=candidates.map(c=>reuseProblem(c,urls)).find(Boolean);
+    need(!reuse,reuse);
     const chosen=candidates.find(c=>c.approach===input.selected);
+    const closed=directions(t);
+    if(closed.changeRequired)row.directionReminder='同一方向結果相同，下一輪換類或補新證據；不增加退件次數';
+    if(chosen&&closed.list.some(r=>r.approach===chosen.approach)){
+      row.reopen=input.reopen||{};
+      if(!text(row.reopen.newEvidence)||!text(row.reopen.reason))row.directionReminder='改換方向或補重開理由與新證據，實驗與原計次照常';
+    }
     need(seeking||chosen&&text(input.selectionReason),'selected 照抄選定候選方案的 approach，selectionReason 寫為什麼選它');
-    need(!escalate||exhausted||text(input.noConfidenceReason),'noConfidenceReason 寫已達輪數後仍無可行路線的理由');
     need(seeking||registered(run,binding,input.workPackage),'workPackage '+input.workPackage+' 還沒登記在派工表');
-    const countercheck=researchCountercheck(input,records);
-    need(hasDomainAnswer(records)||text(input.noApplicableDomain)&&trail.searches.length,
+    if(binding.workflowVersion===11){
+      if(single||!input.noApplicableDomain)row.consultation=consult.validate(input,records,single?'single':'full',binding);
+      need(seeking||text(input.passCondition),'寫明小實驗通過條件');
+      if(!seeking)row.passCondition=input.passCondition;
+    }
+    const countercheck=single?undefined:researchCountercheck(input,records);
+    need(single||hasDomainAnswer(records)||text(input.noApplicableDomain)&&trail.searches.length,
       '研究要附適用領域的專家問答，或寫 noApplicableDomain 並由研究代理自行上網實查');
+    const github=selfGithub(input,trail,records);
     if(continuing)row.kind='research-round';
     if(same&&prev.qaRecords)need(!prev.qaRecords.some(old=>records.some(record=>realPath(record.path)===realPath(old.path))),'追加輪次要附本輪重新取得的問答紀錄；同一份回執不得計入兩輪');
-    Object.assign(row,{requestHash,issueId,requiresExperiment:!seeking,...(text(input.noApplicableDomain)?{noApplicableDomain:input.noApplicableDomain}:{}),...(more?{followup:more}:{}),...(exhausted?{exhausted}:{}),escalate,commonCause:input.commonCause.trim(),excluded:input.excluded,environment:input.environment.trim(),software:input.software.trim(),countercheck,
+    Object.assign(row,{requestHash,issueId,requiresExperiment:!seeking,...(text(input.noApplicableDomain)?{noApplicableDomain:input.noApplicableDomain}:{}),...(github?{github}:{}),...(more?{followup:more}:{}),...(exhausted?{exhausted}:{}),escalate,commonCause:input.commonCause.trim(),excluded:binding.workflowVersion===11?closed.list:input.excluded||closed.list,environment:input.environment.trim(),software:input.software.trim(),countercheck,
       researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),sources,candidates,
-      confidence:input.confidence,innerRounds:rounds,...(revising?{experimentFailure:input.experimentFailure.trim()}:{}),
+      innerRounds:rounds,...(revising?{experimentFailure:input.experimentFailure.trim()}:{}),
       ...(chosen&&text(input.selectionReason)?{selected:chosen.approach,selectionReason:input.selectionReason.trim(),solution:chosen.approach}:{}),
-      ...(escalate?{noConfidenceReason:exhausted?.whyNoEvidence||input.noConfidenceReason,solution:'沒有信心，轉問監督：'+(exhausted?.whyNoEvidence||input.noConfidenceReason)}:{}),
+      ...(escalate?{solution:'轉問監督：'+(exhausted?.whyNoEvidence||more.question)}:{}),
       ...(seeking?{}:{workPackage:input.workPackage,workPackageLane:require('./lanes.cjs').laneOf(run)?.id||'main'})});
   }else{
     need(text(input.reason),'不需研究要寫 reason：為什麼這兩次不合格不必上網研究（只限錯字、設定值這類不涉及技術判斷的小修，或補做實測就能佐證）');
@@ -528,7 +628,7 @@ function recordStudy(run,binding,mode,input,at){
   }
   append(run,[row]);
   const after=tally(rows(run)).get(row.criterionId);
-  return {registered:row.criterionId,mode,...(mode==='research'?{issueId:row.issueId,innerRounds:row.innerRounds,waitingForMore:row.kind==='research-round',waitsForSupervisor:supervisorTrigger(after)}:{}),cycle:row.cycle,failures:row.failureCount,next:nextStep(after),waitsForJay:waitsForJay(after)};
+  return {registered:row.criterionId,mode,directions:directions(after),directionReminder:row.directionReminder,...(mode==='research'?{issueId:row.issueId,innerRounds:row.innerRounds,waitingForMore:row.kind==='research-round',waitsForSupervisor:supervisorTrigger(after)}:{}),cycle:row.cycle,failures:row.failureCount,next:nextStep(after),waitsForJay:waitsForJay(after)};
 }
 // The dispatched worker fixes the experiment's version before running it. Read its receipt and
 // hash the underlying observations. The model judges what those observations establish.
@@ -552,6 +652,7 @@ function experiment(run,binding,input,at=new Date().toISOString()){
     need(contract.exactTime(record.ranAt)!==null&&contract.notLater(contract.exactTime(record.ranAt))&&Date.parse(record.ranAt)>=Date.parse(trial.study.at),
       '小實驗 ranAt 要是本輪研究交件後的實跑時間');
     need(['pass','fail'].includes(record.outcome)&&text(record.expected)&&text(record.actual),'小實驗回執要有 outcome（pass/fail）、expected、actual');
+    if(trial.study.passCondition)need(record.expected===trial.study.passCondition,'小實驗須照已登記的通過條件驗證');
     const artifact=researchEvidence(binding,record.evidence);
     need(artifact.sha256===record.sha256&&artifact.evidence!==receipt.evidence,'小實驗原件不存在、已更動或指回回執');
     const result={kind:'research-experiment',criterionId:record.criterionId,issueId:record.issueId,studyAt:trial.study.at,workPackage:record.workPackage,
@@ -559,7 +660,7 @@ function experiment(run,binding,input,at=new Date().toISOString()){
     const events=[result];
     if(result.outcome==='fail'&&trial.study.innerRounds===INNER_ROUNDS)
       events.push({...trial.study,at,escalate:true,requiresExperiment:false,experimentFailure:result.actual,experimentEvidence:artifact,
-        noConfidenceReason:result.actual,solution:'最後一次研究的小實驗未通過，交監督：'+result.actual});
+        solution:'最後一次研究的小實驗未通過，交監督：'+result.actual});
     append(run,events);
     const updated=tally(rows(run)).get(record.criterionId);
     return {result,waitsForSupervisor:supervisorTrigger(updated),next:nextStep(updated)};
@@ -569,7 +670,8 @@ function reuseResearch(run,binding,input,at=new Date().toISOString()){
   mainlineOnly('沿用研究');
   return researchLock(run,()=>{
     const t=tally(rows(run)).get(input?.criterionId);
-    const previous=t?.research.findLast(row=>row.issueId===input.issueId&&row.kind==='reset'&&row.selected&&!row.escalate&&row.confidence!=='none');
+    need(!(binding.workflowVersion===11&&[2,4].includes(t?.failures.length)),'正式第 2、4 次須問一位領域專家，不沿用舊研究');
+    const previous=t?.research.findLast(row=>row.issueId===input.issueId&&row.kind==='reset'&&row.selected&&!row.escalate);
     need(previous&&text(input.applicability)&&registered(run,binding,input.workPackage),'沿用研究須有同一條文已完成的方案、適用理由及已登記的後續工作包');
     const proof=researchEvidence(binding,input.evidence);
     const last=t.resets.at(-1);
@@ -593,21 +695,18 @@ function resume(run,binding,input,at=new Date().toISOString()){
   append(run,[row]);
   return {resumed:row.criterionId,trigger,failures:trigger==='external'?t.failures.length:0};
 }
-// The supervisor's decision on a criterion waiting for it (Jay 2026-11-30 D32, D33): it asked the experts from the
-// whole case, with the first requirement, the contract and what was tried (D30), and judged its own confidence. High or
-// low confidence decides under the spec; no confidence goes to Jay as a pending question, and his words are registered
-// here with confidence "jay". The mainline then dispatches on the decision; the count goes on.
+// The supervisor reviews the whole case. Reserved decisions still need Jay's own words.
 function decide(run,binding,input,at=new Date().toISOString()){
   try{contract.supervisorOnly(binding);}catch{throw Error('監督的決定只能由監督登記：執行主線把這條的交付、退件理由、研究與問答紀錄交監督，等監督用 rework.cjs decide 登記');}
   const t=tally(rows(run)).get(input?.criterionId),trigger=t&&supervisorTrigger(t);
   need(text(input?.criterionId)&&trigger,'只有等監督的驗收條文能登記決定（'+['fifth','no_confidence','external'].map(key=>TRIGGERS[key]).join('、')+'）：'+(input?.criterionId||'（沒寫 criterionId）')+' 目前不在等監督');
   need(text(input.decision),'decision 寫監督的決定：照哪個做法重派、換什麼路線或調整什麼');
-  need(['high','low','jay'].includes(input.confidence),'confidence 寫 high（有信心）或 low（信心不足），依規格代決；沒有信心時不登記決定，用 supervise.cjs pending 登記待決題（kind rework_decision）交 Jay，他回覆後照錄原話寫 ruling、confidence 寫 jay');
+  const byJay=text(input.ruling);
   const since=Date.parse(trigger==='fifth'?t.failures[SUPERVISOR_AT-1].at:trigger==='no_confidence'?t.resets.at(-1).at:t.external.at(-1).at)||0;
-  const records=qaRecords(input.qaRecords??[],since,{overview:true});
-  need(records.length||input.confidence==='jay','qaRecords 寫監督這次以全案面問專家的問答紀錄路徑（提問附最初需求文件與商業目的、功能需求、相關契約條文、環境表、已試過的方案與失敗證據、執行那一輪的問答紀錄）');
-  need(input.confidence!=='jay'||text(input.ruling),'confidence 是 jay 時，ruling 照錄 Jay 的原話');
-  const row={kind:'decide',criterionId:input.criterionId,trigger,confidence:input.confidence,decision:input.decision.trim(),
+  const records=qaRecords(input.qaRecords??[],since,{overview:true,desk:binding.expertDesk});
+  need(records.length||byJay,'qaRecords 寫監督這次以全案面問專家的問答紀錄路徑（提問附最初需求文件與商業目的、功能需求、相關契約條文、環境表、已試過的方案與失敗證據、執行那一輪的問答紀錄）');
+  if(binding.workflowVersion===11&&(trigger==='fifth'||!byJay))consult.validate(input,records,'full',binding);
+  const row={kind:'decide',criterionId:input.criterionId,trigger,consultation:input.consultation,decision:input.decision.trim(),
     qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),failures:t.failures.length,
     ...(text(input.ruling)?{ruling:input.ruling.trim()}:{}),...(text(input.pendingKey)?{pendingKey:input.pendingKey.trim()}:{}),at};
   append(run,[row]);
@@ -650,7 +749,7 @@ function raiseAlerts(run,binding,{title}={}){
     options:a.trigger==='external'?['排除外部原因後照原決定重派','我要調整方向（請寫明）']:['照研究結論再做一輪','我要調整方向（請寫明）']}))},{binding});
   return fresh.map(a=>a.key);
 }
-module.exports={needsExperiment,openingResearch,openingIntake,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,qaRecords,questionGate,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
+module.exports={noteDirection,directions,needsExperiment,openingResearch,openingIntake,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,qaRecords,questionGate,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
 // Opening research (Jay 2026-11-28「監督任務今天如果被觸發了時候，他第一件事情應該是要先去看給他的這個計畫內容，有沒有先做外部
 // 開源 GitHub 或是一些技術文件 ... 的引用」, then「大部分的狀況我應該在事前就會先做完 ... 如果有疏漏的話，就是進到監督任務後他
 // 再做一次 ... 如果裡面已經有做過的話，那他就是再做一次驗證」). Before a new run exists the supervisor's own research subagent
@@ -677,13 +776,15 @@ function openingResearch(run,conversation,input,{inherited=false}={}){
     '每項參考要有 url、license（授權，商用產品要能用）、maintenance（維護狀況與評分）、fit（要改什麼才合用，或為什麼不合用）');
   const trail=researchTrail({...conversation,role:'supervisor'},input.researchAgent.trim(),0);
   // The experts answer first (Jay 2026-11-30 D27): their records stand for the search; a subagent that searched itself still counts.
-  const records=qaRecords(input.qaRecords??[],0,{mentioned:trail.mentioned,agent:trail.agent,label:'priorArt.qaRecords'});
-  need(records.length||trail.searches.length,'研究子代理 '+trail.agent+' 沒有專家問答紀錄（priorArt.qaRecords），執行紀錄也沒有網路搜尋：開案研究先照 tech-experts 的「開專家的方法」問專家，問題不屬五個領域才自己上網搜尋，再回來對照需求文件');
+  const records=qaRecords(input.qaRecords??[],0,{mentioned:trail.mentioned,agent:trail.agent,label:'priorArt.qaRecords',desk:conversation.expertDesk});
+  need(records.length||trail.searches.length,'研究子代理 '+trail.agent+' 沒有專家問答紀錄（priorArt.qaRecords），執行紀錄也沒有網路搜尋：開案研究先照 tech-experts 的「開專家的方法」問專家，問題不屬相關領域才自己上網搜尋，再回來對照需求文件');
   const seen=references.map(item=>{const record=named(records,item.url);return {...item,seenAt:record?record.createdAt:trail.seen(item.url),...(record?{qaRecord:record.path}:{})};});
   const unseen=seen.filter(item=>!item.seenAt).map(item=>item.url);
   need(!unseen.length,'這些參考沒有出現在問答紀錄裡，也不在研究子代理 '+trail.agent+' 搜尋之後的執行紀錄裡：'+unseen.join('、'));
+  if(conversation.expertDesk&&!input.noApplicableDomain)consult.validate(input,records,'full',conversation);
   const countercheck=researchCountercheck(input,records);
-  need(hasDomainAnswer(records)||text(input.noApplicableDomain)&&trail.searches.length,'開案研究要附相關領域專家的完成紀錄；五個領域皆不適用時，寫 noApplicableDomain 並由研究代理上網實查');
+  need(hasDomainAnswer(records)||text(input.noApplicableDomain)&&trail.searches.length,'開案研究要附相關領域專家的完成紀錄；相關領域皆不適用時，寫 noApplicableDomain 並由研究代理上網實查');
+  const github=selfGithub(input,trail,records);
   const components=input.components,urls=new Set(references.map(item=>item.url));
   need(Array.isArray(components)&&(components.length||text(input.noComponents)),'priorArt.components 逐一列主要元件；無主要元件時附 noComponents 理由');
   const names=new Set();
@@ -696,7 +797,7 @@ function openingResearch(run,conversation,input,{inherited=false}={}){
   }
   const reviewed=contract.exactTime(input.reviewedAt);
   need(text(input.assessment)&&contract.notLater(reviewed)&&records.every(record=>Date.parse(record.createdAt)<=reviewed),'監督讀完本次研究及專家回答後，寫 assessment（依目的、安全、效率判讀）及 reviewedAt（含時區）');
-  return {components,noComponents:input.noComponents,noApplicableDomain:input.noApplicableDomain,assessment:input.assessment,reviewedAt:input.reviewedAt,documented:input.documented,researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),references:seen,environment:input.environment.trim(),countercheck,
+  return {components,...(conversation.expertDesk?{consultation:input.consultation}:{}),noComponents:input.noComponents,noApplicableDomain:input.noApplicableDomain,...(github?{github}:{}),assessment:input.assessment,reviewedAt:input.reviewedAt,documented:input.documented,researchAgent:trail.agent,searches:trail.searches,qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),references:seen,environment:input.environment.trim(),countercheck,
     ...(text(input.notFound)?{notFound:input.notFound.trim()}:{}),at:new Date().toISOString()};
 }
 // The opening interview (Jay 2026-12-02 9A, 11A; the decision tree and its rounds adapted from Matt Pocock's grilling,
@@ -729,13 +830,13 @@ function openingIntake(run,input,{inherited=false,priorArt=null,binding=null}={}
       need(text(branch.quote)&&!Number.isNaN(Date.parse(branch.at||'')),name+' 用 Jay 的回答定：寫 quote（原話）與 at（時間）');
       Object.assign(out,{quote:branch.quote.trim(),at:branch.at});
     }else if(branch.settledBy==='expert'){
-      out.qaRecords=qaRecords(branch.qaRecords??[],0,{label:name+' 的 qaRecords'}).map(record=>record.path);
+      out.qaRecords=qaRecords(branch.qaRecords??[],0,{desk:binding?.expertDesk,label:name+' 的 qaRecords'}).map(record=>record.path);
       need(out.qaRecords.length,name+' 用專家定：qaRecords 寫問答紀錄的絕對路徑');
     }else{
       need(text(branch.basis)&&text(branch.revert)&&typeof branch.technical==='boolean',name+' 由監督代決：寫 basis（契約條文或代決原則）、revert（怎麼改回）與 technical（是不是在技術做法之間選擇）');
       Object.assign(out,{basis:branch.basis.trim(),revert:branch.revert.trim(),technical:branch.technical});
       if(branch.technical){
-        out.qaRecords=qaRecords(branch.qaRecords??[],0,{label:name+' 的 qaRecords'}).map(record=>record.path);
+        out.qaRecords=qaRecords(branch.qaRecords??[],0,{desk:binding?.expertDesk,label:name+' 的 qaRecords'}).map(record=>record.path);
         need(out.qaRecords.length,name+' 是技術做法的選擇：先問專家，qaRecords 寫問答紀錄的絕對路徑');
       }
     }
@@ -768,9 +869,9 @@ function openingIntake(run,input,{inherited=false,priorArt=null,binding=null}={}
 if(require.main===module){
   const [command,run,inputFile]=process.argv.slice(2);
   try{
-    need(['status','research-open','research-reuse','experiment','research','waive','resume','decide'].includes(command)&&path.isAbsolute(run||'')&&(command==='status'||path.isAbsolute(inputFile||'')),
-      'Usage: rework.cjs status ABSOLUTE_RUN | research-open/research-reuse/experiment ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | research ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | waive ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | resume ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | decide ABSOLUTE_RUN ABSOLUTE_INPUT_JSON');
+    need(['status','direction','research-open','research-reuse','experiment','research','waive','resume','decide'].includes(command)&&path.isAbsolute(run||'')&&(command==='status'||path.isAbsolute(inputFile||'')),
+      'Usage: rework.cjs status ABSOLUTE_RUN | direction/research-open/research-reuse/experiment ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | research ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | waive ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | resume ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | decide ABSOLUTE_RUN ABSOLUTE_INPUT_JSON');
     const binding=read(path.join(run,'binding.json'));
-    console.log(JSON.stringify(command==='status'?status(run):command==='experiment'?experiment(run,binding,read(inputFile)):command==='research-open'?openResearch(run,binding,read(inputFile)):command==='research-reuse'?reuseResearch(run,binding,read(inputFile)):command==='resume'?resume(run,binding,read(inputFile)):command==='decide'?decide(run,binding,read(inputFile)):reset(run,binding,command==='research'?'research':'waived',read(inputFile)),null,2));
+    console.log(JSON.stringify(command==='status'?status(run):command==='direction'?noteDirection(run,read(inputFile)):command==='experiment'?experiment(run,binding,read(inputFile)):command==='research-open'?openResearch(run,binding,read(inputFile)):command==='research-reuse'?reuseResearch(run,binding,read(inputFile)):command==='resume'?resume(run,binding,read(inputFile)):command==='decide'?decide(run,binding,read(inputFile)):reset(run,binding,command==='research'?'research':'waived',read(inputFile)),null,2));
   }catch(error){console.error(error.message);process.exitCode=1;}
 }

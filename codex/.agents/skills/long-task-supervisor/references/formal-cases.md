@@ -17,7 +17,7 @@
 
 ## 連續兩次未過
 
-正式實測 FAIL 由 `formal-case.cjs` 自動計入該案例的驗收條文（`rework.cjs`，和子代理交付的不合格算同一個計數，同一份交付不重複計；INCONCLUSIVE、BLOCKED 不計）。條文有效率預期時，實跑超過該案例上限不能記 PASS，記 FAIL 後同一條文同一候選版只計一次（見 acceptance「效率預期」）。同一條文累計到第 2、4、6 次，`select` 把它的案例列進 `held`（reason `research`），`run` 不發下一次許可；其他條文的案例照常。執行主線派研究子代理（用執行主線當下的模型與推理）先照 tech-experts 的「開專家的方法」問專家、整合後判信心並唯讀分析，主線選定方案，研究後重做的工作包第一步做驗證小實驗；實驗仍遵守本案授權、禁令與原驗收條文。監督在送驗時查核證據，或在研究交回後逾期未見後續工作包或進展時督促執行端。
+正式實測 FAIL 由 `formal-case.cjs` 自動計入該案例的驗收條文（`rework.cjs`，和子代理交付的不合格算同一個計數，同一份交付不重複計；INCONCLUSIVE、BLOCKED 不計）。條文有效率預期時，實跑超過該案例上限不能記 PASS，記 FAIL 後同一條文同一候選版只計一次（見 acceptance「效率預期」）。同一條文累計到第 2、4、6 次，`select` 把它的案例列進 `held`（reason `research`），`run` 不發下一次許可；其他條文的案例照常。執行主線派研究子代理（用執行主線當下的模型與推理）先照 tech-experts 的「開專家的方法」問專家、整合後列出反例與驗法並唯讀分析，主線選定方案，研究後重做的工作包第一步做驗證小實驗；實驗仍遵守本案授權、禁令與原驗收條文。監督在送驗時查核證據，或在研究交回後逾期未見後續工作包或進展時督促執行端。
 
 以 `node scripts/rework.cjs research RUN RESEARCH.json` 登記當輪回答。可試做才放行，正式次數不歸零；有新證可取就續問，無法試做且無新證可取或已追加兩輪仍無可行路線時轉問監督；第 6 次完成研究後等使用者裁決。錯字、設定值這類不涉及技術判斷的小修，或補做實測就能佐證時，執行主線把理由交監督核可，由監督用 `node scripts/rework.cjs waive RUN WAIVE.json` 登記，寫 criterionId、directCauses 與 reason。
 
@@ -25,15 +25,16 @@
 |---|---|
 | criterionId | 驗收條文 ID |
 | directCauses、commonCause | 每次不合格的直接原因（每次一句）與共同的上游原因 |
-| excluded | 已排除的原因 |
+| directions | 程式從方向帳帶入已排除原因。重開填 reopen.newEvidence 和 reason。 |
 | environment | 開發與測試驗收環境的條件：主機、規格、容器、資料、權限與限制 |
 | software | 用到的套件與軟體：名稱、版本與已知限制 |
 | researchAgent | 研究子代理的代號：Codex 的 /root/... 路徑或子代理對話 ID，Claude Code 的 agent ID |
-| qaRecords | 專家問答紀錄的絕對路徑；研究子代理自己上網查時寫 [] |
+| qaRecords、consultation | 問答原件路徑與題號。第 2、4 次 single 限一位。完整 full 另附協答、反證及適用的推薦。見[收件方式](workflow.md)。 |
+| noApplicableDomain、github | 相關領域皆不適用、研究子代理自行查時填。github 寫 queries（搜 GitHub 的搜尋詞）、found（每項 url、ref、license、updatedAt、use：direct、design、reference 或 unfit，網址要在研究子代理搜尋之後的紀錄裡）；沒找到時 found 寫 []，gap 寫現有做法和題目的差距，執行紀錄要有一次搜 GitHub 的搜尋；同一次研究已有領域專家回答時免附 |
 | sources | 專家或研究子代理查到的外部網址（每筆 url）；查閱時間由程式從問答紀錄或研究子代理的執行紀錄取 |
-| candidates | 候選方案，每項寫 approach（做法）、conditions（適用條件）、risks（風險）與 sources（依據的網址，要列在 sources 裡） |
+| candidates | 候選方案，每項寫 approach（做法）、conditions（適用條件）、risks（風險）與 sources（依據的網址，要列在 sources 裡）；用到 GitHub 專案時另附 reuse：每項寫 url（要列在 sources）、ref（版本或 commit）、license、updatedAt、use（direct 直接用｜design 借設計），direct 的 license 要寫 SPDX 代號（例如 MIT、Apache-2.0），授權不明、沒有、NOASSERTION 或其他寫法都只能 design |
 | selected、selectionReason | 照抄選定候選方案的 approach，以及為什麼選它 |
-| confidence、innerRounds | 信心判定 high、low 或 none。每次研究只回交當輪；程式從同一問題的全案紀錄計輪，可省略 innerRounds。需問下一輪填 followup；無法試且無新證填 exhausted。詳見執行技能 execution.md。 |
+| passCondition、innerRounds | 照實驗結果判定。追加輪次由程式計算。能再取證寫 followup，不能試做且沒有新證寫 exhausted。 |
 | workPackage | 已登記在派工表的後續工作包 ID |
 
 程式核對紀錄、欄位、問答紀錄與研究子代理的執行紀錄（要有問答紀錄或網路搜尋，問答紀錄路徑要出現在研究子代理的紀錄裡，來源要出現在問答紀錄或第一次搜尋之後，候選方案要有依據來源），只有執行主線能登記（子代理呼叫會被擋下）。證據是否支持解法，由執行主線在整合時及監督在送驗時查核。

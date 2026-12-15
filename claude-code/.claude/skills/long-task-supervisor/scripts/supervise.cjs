@@ -119,11 +119,21 @@ function init() {
   const supervisorLog = visible.log;
   need(desktopLog(supervisorLog),'Supervisor is not a Claude Desktop conversation');
   // The supervisor's opening research of outside references and the environment (Jay 2026-11-28), from its own subagent.
-  const priorArt = require('./rework.cjs').openingResearch(run, { executorId: path.basename(supervisorLog, '.jsonl'), executorLog: supervisorLog, platform: 'claude' },
+  const expertDesk=require('./consultation.cjs').desk(input.expertDesk||inherited?.binding?.expertDesk,'claude-code');
+  const priorArt = require('./rework.cjs').openingResearch(run, { expertDesk,executorId: path.basename(supervisorLog, '.jsonl'), executorLog: supervisorLog, platform: 'claude' },
     input.priorArt, { inherited: Boolean(inherited) });
   // The opening interview's decision tree (Jay 2026-12-02 11A): every branch settled, the two roots by Jay, and his confirmation.
   const intake = require('./rework.cjs').openingIntake(run, input.intake, { inherited: Boolean(inherited), priorArt,
-    binding: {platform: 'claude', supervisorId: visible.id, supervisorLog, allowedRoots: input.allowedRoots, sources: contract.sources} });
+    binding: {expertDesk, platform: 'claude', supervisorId: visible.id, supervisorLog, allowedRoots: input.allowedRoots, sources: contract.sources} });
+  // A continued task keeps its consent and original schema. All new formal
+  // openings carry the research and interview checked above.
+  const workflowVersion=inherited?inherited.binding.workflowVersion:(intake&&priorArt||contract.criteria.some(c=>c.mainPath!==undefined)?11:undefined);
+  const policy=require('./task-policy.cjs');
+  if(workflowVersion===11){
+    policy.lock(contract);
+    if(!inherited&&input.priorArt&&!input.priorArt.noApplicableDomain)need(expertDesk,'先綁定已授權的本案專家紀錄 expertDesk');
+  }
+  const opening=workflowVersion===11?{clauses:policy.clauses(contract),principles:contract.principles||[],backlog:policy.backlog(input.projectRoot)}:{};
   const executorId = input.executorId;
   need(executorId !== visible.id && /^[a-f0-9-]{36}$/.test(executorId), 'Invalid executor session ID');
   const existingLog = transcript(executorId);
@@ -153,6 +163,7 @@ function init() {
   fs.writeFileSync(path.join(run, 'executor-prompt.txt'),
     input.executorPrompt.replaceAll(input.supervisorId,visible.id).replaceAll('{{SUPERVISOR_ID}}',visible.id));
   save(path.join(run, 'binding.json'), {
+    workflowVersion,expertDesk,
     platform:'claude-code', projectRoot:input.projectRoot, allowedRoots:input.allowedRoots.concat(run),
     supervisorId:visible.id, supervisorDesktopId:input.supervisorDesktopId, toolSessionId:visible.toolSessionId,
     executorId, executorDesktopId:input.executorDesktopId,
@@ -165,8 +176,7 @@ function init() {
   });
   save(path.join(run, 'daemon-state.json'), {phase:'idle',executorOffset:markerOffset,turnText:[],seen:[],pending:null,reads:0,
     lastExecutorActivityAt:Date.now()});
-  return {run,supervisorId:visible.id,toolSessionId:visible.toolSessionId,executorId,executorDesktopId:input.executorDesktopId,criteria:contract.criteria.length,
-    logins:input.loginSites.length,...(inherited ? {inherited:inherited.summary} : {})};
+  return {run,supervisorId:visible.id,toolSessionId:visible.toolSessionId,executorId,executorDesktopId:input.executorDesktopId,...opening,criteria:contract.criteria.length,logins:input.loginSites.length,...(inherited ? {inherited:inherited.summary} : {})};
 }
 function status() {
   const {binding} = load();
@@ -258,7 +268,7 @@ function brief() {
   const pausedFile = path.join(run, 'PAUSED.json');
     // The system clock, for every time written this turn (2026-11-10): copy it, never estimate or convert by hand.
   return {now:{utc:new Date().toISOString(), taipei:require('./execution-wake.cjs').taipei()},
-    status:status(), pending:review.summary(state.pending,binding), pace:pace.inFlight(binding, snapshot, Date.now(), state.sleeps, state.lastExecutorWorkAt),
+    ...require('./watch-flow.cjs').context(state),status:status(), pending:review.summary(state.pending,binding), pace:pace.inFlight(binding, snapshot, Date.now(), state.sleeps, state.lastExecutorWorkAt),
     sleeps:(state.sleeps || []).slice(-5),
     // Jay is online for 10 minutes after typing in the supervisor chat: then ask every open ledger item at once.
     user:{online:Boolean(state.lastUserInputAt && Date.now() - state.lastUserInputAt < ONLINE_MS), lastInputAt:iso(state.lastUserInputAt)},
@@ -428,8 +438,9 @@ function decision() {
   // clocks restart when the ruling is applied, not at its submission (GDB 05:07 and 08:10: a 21- and a 27-minute review
   // each ended in a silence check of an executor that had been waiting for the verdict). Clock reviews do not stop it.
   if (!['progress_review','dispatch_review'].includes(event.kind) && value.disposition!=='accept') state.lastDecisionAt=Date.now();
+  require('./watch-flow.cjs').bundle(state);
   state.phase=value.disposition==='accept'?'accepted':'idle';
-  if (state.phase==='accepted') state.acceptedAt=now();
+  if (state.phase==='accepted'){require('./task-policy.cjs').archive(binding,contract,value);state.acceptedAt=now();}
   // Questions and blocks queued behind an accepted submission close with it; the supervisor lists them for Jay.
   for (const item of queue) {
     state.resolved[item.id]={event:item.event || {id:item.id, kind:item.kind}, closedWithAcceptance:event.id};
