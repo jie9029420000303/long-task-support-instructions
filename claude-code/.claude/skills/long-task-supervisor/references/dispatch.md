@@ -18,6 +18,8 @@ node "<skill>/scripts/dispatch.cjs" write "<RUN>" "<完整快照輸入 JSON 絕�
 
 新 run 同時保存[逐條驗收與最新完成案例](acceptance.md)；每筆完成即寫入，歷史由工具持久化，不塞進當前快照。
 
+每次 `dispatch.cjs write` 另在 run 目錄附加一行 `dispatch-history.jsonl`（時間、activity、就緒／在途／受阻包與未通過條件），供事後量「有工作卻空等」的時間。`workflowRevision` 4 的案子另有量測掛勾補記。預留、領啟動許可、取消預留、`resolve-start` 釋放、`supervise.cjs segment-action` 登記動作原件，或同任務別條線占用席位，都會在快照之外改變空席與可派清單。每次採集前，掛勾比對各線最後一行，派工計畫有變就再附加一行，欄位同上，另帶 `entry`（觸發採集的程式）、`blockedKinds`（各受阻包的等待類別，取自派工計畫的 `waitKind`）與 `blockedReasons`（原因原文）。這種行的 `writer` 是觸發採集的對話，可能是子代理或背景程式，派工狀態不因此改變。其他任務改變機器席位時，要到本任務下次採集才補記。最後一行沒寫完時，補記從新的一行開始，沒寫完的那段自成一行，`telemetry.cjs verify` 會列出它的行號。
+
 `dispatch.json` 只保存當前工作、未處理回報、直接依賴及目前返工證據，不複製整段對話或全部歷史。不能只更新時間而保留過期代理狀態；正常更新不另外傳訊、不啟動監督模型。
 
 由 `from-wp`／`mark`／`collect` 產生快照時，程式同時保存工作包目錄的實際路徑；必須位於契約綁定的允許根目錄內，檔案的實際路徑也不得離開工作包目錄。監督唯讀對照該目錄內工作包狀態與快照，連空快照也檢查；不一致只交監督核對，不能直接判定漏派或違規。舊快照沒有目錄時，只能從已列工作包的 evidence 在允許根內推得唯一來源；推不到、來源不可讀或更新鎖正在持有時標不明，不當成空目錄。正常寫入時鎖覆蓋工作包與快照更新；異常中斷仍須依保留的鎖與狀態對帳恢復，不能宣稱跨檔寫入完全原子。
@@ -26,7 +28,7 @@ node "<skill>/scripts/dispatch.cjs" write "<RUN>" "<完整快照輸入 JSON 絕�
 
 `schemaVersion` 為 `1`，`executorId` 必須等於 binding 的執行對話 ID；`planningRevision` 是執行者目前工作計畫的版本識別。`activity` 為 `planning`（拆包）、`dispatching`（正在派出）、`working`（工作進行中）、`integrating`（正在收回核對）、`waiting`（等待）。過渡狀態只用於當下的動作，不能用來藏住未派工作。
 
-`capacity.verified` 是**已核實的總子代理席位上限**，不是剩餘席位，也不是希望派出的數量；`capacity.evidence` 附平台能力或實際查核來源。剩餘席位由總數扣除在途子代理；`main` 與 `resource:<id>` 不佔子代理席位，未知 handle 保守計入。無可核對資料時交監督查能力，不臆造上限。CPU、記憶體、服務與帳號是否適合增派另查實際證據，不把席位上限當作主機承載量；所有在途包仍參與資源衝突比對。 已有暫時節流另記 `capacity.throttle:{limit,reason,evidence,reviewWhen}`：保留原已核實／已授權的限制與重查條件，limit 不大於 verified；派工空位以兩者較小值計算，verified 不隨一次限流改小，不自行新增或放寬數值設定。收包與條件改變時重查。本機 `~/.config/long-task-supervisor/capacity.json` 設了 `totalAgents`（這台機器所有受監督任務合計可在途的子代理數，使用者決定）時，派工空位再由程式扣除其他任務在途的子代理，每個任務至少留 1 席，`reconcile` 的 `capacity.machine:{total,others}` 是這筆計算；整台機器的名額不再人工拆成各任務的 throttle，某任務閒置時名額自動讓給其他任務（2026-11-14 人工分成 4／2／2，等待中的任務名額閒置）。同檔設了 `stagger:{batch,seconds}` 時，同一任務在 seconds 秒內標記超過 batch 個子代理在途，`dispatch.cjs mark` 在指令內等到間隔足夠才寫入並回 `staggeredSeconds`，一包交回補一包不等。缺檔或缺鍵就不合計、不錯開。
+`capacity.verified` 是**已核實的總子代理席位上限**，不是剩餘席位，也不是希望派出的數量；`capacity.evidence` 附平台能力或實際查核來源。剩餘席位由總數扣除在途子代理；`main` 與 `resource:<id>` 不佔子代理席位，未知 handle 保守計入。無可核對資料時交監督查能力，不臆造上限。CPU、記憶體、服務與帳號是否適合增派另查實際證據，不把席位上限當作主機承載量；所有在途包仍參與資源衝突比對。 已有暫時節流另記 `capacity.throttle:{limit,reason,evidence,reviewWhen}`：保留原已核實／已授權的限制與重查條件，limit 不大於 verified；派工空位以兩者較小值計算，verified 不隨一次限流改小，不自行新增或放寬數值設定。收包與條件改變時重查。本機 `~/.config/long-task-supervisor/capacity.json` 設了 `totalAgents`（這台機器所有受監督任務合計可在途的子代理數，使用者決定）時，派工空位再由程式扣除其他任務在途的子代理，以及新案已預留或已領許可、還沒登記在途的子代理（超過 6 小時沒有活動的預留不算），每個任務至少留 1 席，`reconcile` 的 `capacity.machine:{total,others}` 是這筆計算；整台機器的名額不再人工拆成各任務的 throttle，某任務閒置時名額自動讓給其他任務（2026-11-14 人工分成 4／2／2，等待中的任務名額閒置）。同檔設了 `stagger:{batch,seconds}` 時，同一任務在 seconds 秒內標記超過 batch 個子代理在途，`dispatch.cjs mark` 在指令內等到間隔足夠才寫入並回 `staggeredSeconds`，一包交回補一包不等。缺檔或缺鍵就不合計、不錯開。
 
 `packages` 的六個陣列均必填，可為空；每筆有穩定且唯一的 `id`：
 
@@ -40,9 +42,9 @@ node "<skill>/scripts/dispatch.cjs" write "<RUN>" "<完整快照輸入 JSON 絕�
 
 **真實測試排在同一處**（使用者 2026-12-02）：真實環境的實跑排在同一個排他資源上依序等（例如同一台測試主機、同一個測試帳號或同一個測試資料庫），而環境表還有同一層、已授權的其他資源時，監督請執行端開第二條測試線並行，不動正式服務。另一處要先補安裝、權限或支援多處的功能才能用時，把那段排成開發工作與現行實跑並行，需要新授權的照授權規則處理。起因是 WebRPA 學習模式 S2 的三組實跑全排在 win-1 的同一個測試程式，G2 等了 10 小時。
 
-真實測試資源（例如正式主機的排查名額、測試身分）用 `capacity.resources:[{key,slots}]` 宣告總名額，各包用 `uses:[{key,units}]` 宣告占用。在途包的占用合計低於名額，同時有可立即開跑的包（標了 `independent`、`safe`、依賴已全部完成、排他資源未被占用、所需名額放得下的就緒包，或只因資源衝突受阻的包）也要用同一資源時，背景程式通知監督評估能否並行；同一資源的這組可派包沒變就不再通知。`capacity.verified` 仍只表示 AI 子代理席位。
+真實測試資源（例如正式主機的排查名額、測試身分）用 `capacity.resources:[{key,slots}]` 宣告總名額，各包用 `uses:[{key,units}]` 宣告占用。新案在 `[狀態]` 填 `uses`，總名額和占用都填正整數。單包的 `units` 大於該資源總名額 `slots` 時，這包永遠派不出去，登記當下就退回並寫明欄位與兩個數字。同包同一資源只能選占用名額或獨占。獨占會擋住同資源的名額使用者，名額使用者合計不可超過總數。在途包的占用合計低於名額，同時有可立即開跑的包（標了 `independent`、`safe`、依賴已全部完成、排他資源未被占用、所需名額放得下的就緒包，或只因資源衝突受阻的包）也要用同一資源時，背景程式通知監督評估能否並行；同一資源的這組可派包沒變就不再通知。`capacity.verified` 仍只表示 AI 子代理席位。
 
-在途包的 `handle`：單獨派出的子代理（含主線開的專家，它有類型「專家諮詢」的工作包）寫 `agent:<agentId>`；執行端用 `long-task-batch` 工作流程派出的寫 `workflow:<runId>:<工作包 id>`，監督從工作流程紀錄（`subagents/workflows/<runId>/journal.jsonl` 的代理標籤）找到它；資源帳本啟動的程序寫 `resource:<id>`。主線自己做的工作包（例如在Browser pane走真實操作）填 `main`：監督把執行對話自己紀錄裡最後一次實際工作（輪詢不算）與 evidence 的修改時間都算成這包的活動，不會因為新存檔點還沒列進 evidence 就判成程序停住；主線真的停下，由「執行端與子代理都停了 5 分鐘」那條叫醒。每次 `dispatch.cjs write` 另在 run 目錄附加一行 `dispatch-history.jsonl`（時間、activity、就緒／在途／受阻包與未通過條件），供事後量「有工作卻空等」的時間。
+在途包的 `handle`：單獨派出的子代理（含主線開的專家，它有類型「專家諮詢」的工作包）寫 `agent:<agentId>`；執行端用 `long-task-batch` 工作流程派出的寫 `workflow:<runId>:<工作包 id>`，監督從工作流程紀錄（`subagents/workflows/<runId>/journal.jsonl` 的代理標籤）找到它；資源帳本啟動的程序寫 `resource:<id>`。新案（`workflowRevision` 4）的 `agent:` 前綴可加可不加。新案除了 `main`、`resource:<id>` 和預留還沒啟動時程式填的佔位，其他寫法都當成代理識別，同一個字串就是同一個代理，照同一套核對（只接原角色、同包修正由原作者續作、一個代理只做一包），handle 不是文字、是空白或只寫 `agent:` 時，登記會退回並列出可用寫法。舊案照 v1.33.0 辨認，只有 `agent:<id>`、對話 UUID 和 `/root/` 開頭的代理路徑算代理，同一個代理只做一包，其他自由文字不追蹤歸屬，兩包可以共用。主線自己做的工作包（例如在Browser pane走真實操作）填 `main`：監督把執行對話自己紀錄裡最後一次實際工作（輪詢不算）與 evidence 的修改時間都算成這包的活動，不會因為新存檔點還沒列進 evidence 就判成程序停住；主線真的停下，由「執行端與子代理都停了 5 分鐘」那條叫醒。每次 `dispatch.cjs write` 另在 run 目錄附加一行 `dispatch-history.jsonl`（時間、activity、就緒／在途／受阻包與未通過條件），供事後量「有工作卻空等」的時間。
 
 `inFlight` 每筆附 AI 時程基準 `baseline`：`minutes`（基準分鐘）、`startedAt`、`basis`（算法與來源）；代理工作另附 `model`、`estimatedOutputTokens`、`tokensPerSecond`、`toolMinutes`，用 `node "<skill>/scripts/pace.cjs" estimate "<RUN>" --model <模型> [--tokens <預估輸出 token>] [--tool-minutes <已量測工具分鐘>]` 產生。跑有效率預期驗收條文的實跑包，以條文效率預期為基準（使用者 2026-11-27）：用 `node "<skill>/scripts/efficiency.cjs" baseline "<RUN>" --criterion <條文 ID> --cases <案例 ID,…>` 產生 `minutes` 與 `basis`（各案例上限加總），派工寫入時程式核對 `basis` 出自這個指令。其他測試、主機程序等非代理工作用前一次同類工作的實測單位耗時乘規模，`basis` 寫明量測來源。不用人類開發經驗估時；沒有基準的在途包會叫醒監督一次，請執行端補上。同一包換新階段或範圍擴大（例如續派同一子代理做下一階段）時，當下用 `pace.cjs estimate` 估新增的工作並寫入新的 `baseline`：`startedAt` 改為重估時間，`basis` 寫明重估原因，不沿用前一階段的基準；監督把它當新基準，重新計算 1.5 倍與 3 倍的超時叫醒；但已叫醒過的那一級，只有新基準算出的叫醒時間（`startedAt` 加「級數 × 分鐘」）比該級先前每次叫醒時都晚才再叫醒，基準改小或只是重算數字不重叫。能獨立的新範圍優先拆成新工作包。
 
@@ -60,13 +62,13 @@ node "<skill>/scripts/dispatch.cjs" write "<RUN>" "<完整快照輸入 JSON 絕�
 
 工作包自填的依賴不等於已證實的阻塞；核對實際呼叫、候選版與資源占用。若包內只有計時量測等個別項目受負載或前置影響，先將可獨立交付、資源已隔離且交接成本合理的其餘項拆出並行，只延後受影響項；不要因整包原先寫了依賴就全部等待。
 
-`ready_capacity` 的 affected 清單表示待檢查機會，不代表可全數同批派出；若待派包彼此共用排他資源，detail 的 `exclusiveConflictGroups` 會列出群組，仍須過既有並行派工閘。
+`ready_capacity` 的 affected 清單表示待檢查機會，不代表可全數同批派出。派工閘不讓它們同時跑的就緒包，detail 的 `exclusiveConflictGroups` 會列在同一組，例如同一工作區兩包寫同一檔、獨占工作區裡的只讀包、兩包改同一張表。分組用派工閘同一個兩兩判定，相衝突的兩包同組，跟組內任一包衝突的也併進來，群組以組內最短的衝突資源命名，獨占工作區的子目錄與連到其中的連結也算同一資源。同組只表示這些包經由衝突相連，組內不一定兩兩衝突，例如 A、B 改同一張表，B、C 改另一張表，A 和 C 也在同一組。共享名額的合計不在分組裡判斷，派出前仍要過既有並行派工閘。
 
-`segment_ready` 只出現在整合線所在的 run：這些區段有可先做的授權動作與空位，可以各開一個新的執行對話，做法見 runtime「多條執行主線」。
+`segment_ready` 只出現在整合線所在的 run：這些區段有可先做的授權動作與空位，可以各開一個新的執行對話，做法見 runtime「多條執行主線」。detail 帶 `reason` 的提醒來自 `workflowRevision` 4 的案子，表示區段前置已完成，但還沒有已核定範圍的動作，還不能直接開對話，監督照 `next` 核對能否提早開發及授權。
 
 派工檢查另標出下面幾種（使用者 2026-12-03 選 3A、7A′）：
 
-- `submission_due`：還沒通過的條文，涵蓋它的工作包都已完成，最後一包收件超過 30 分鐘，之後沒有送驗（工作包沒有新的 submission，多條線時也沒有送 lane_ready）。收件時間由 collect 記在工作包的 `collectedAt`，v1.29.0 前收的包沒有這個時間就不判。
+- `submission_due`：還沒通過的條文，涵蓋它的工作包都已完成，最後一包收件超過 30 分鐘，之後監督還沒實際收件。以監督開啟該 submission 的 context 時記下的實收為準，只送出 submission 或 lane_ready 都不算。程式交付的條文要等測試及審碼都收齊的正式送件，合約標為只送證據的條文收到只送證據的送件就算。多條線時由持有這條送件的線列，整合線接手後改由整合線列。收件時間由 collect 記在工作包的 `collectedAt`，v1.29.0 前收的包沒有這個時間就不判。
 - `deploy_due`：最新一場短測擋鏈的缺陷，修正包都已採用超過 30 分鐘，還沒有通過的部署前檢查。`smoke_ungated`：最新一場短測的版本沒有通過的部署前檢查。
 - `deploy_unchecked`：主線在同一回合收到部署門檻提醒（`LONG_TASK_DEPLOY_GATE`）後又部署，這次部署之前沒有一筆還沒用掉的部署前檢查通過紀錄（每通過一次只放行一次部署）。
 - `live_test_unscheduled`：只出現在整合線所在的 run。區段開工了（有自己的對話，或派工快照已有這段的工作包），它的即時測試還沒約時段。
@@ -107,14 +109,14 @@ node "<skill>/scripts/dispatch.cjs" write "<RUN>" "<完整快照輸入 JSON 絕�
 
 ## 由工作包檔產生快照（2026-10-15 定案）
 
-派工狀態的唯一紀錄是每個工作包檔 `wp/<id>.md` 裡的一行 `[狀態] {JSON}`（`list` 為 ready、inFlight、returned、blocked、completed 或 archived，其餘欄位照上表）。`dispatch-history.jsonl` 每筆記寫入者（`writer`），只有執行主線改派工狀態，子代理把成果與證據交回主線（Codex 的子代理呼叫會被程式擋下；2026-11-21～22 有 8 個子代理在壓縮後自認主線，其中 4 個寫了派工狀態）。狀態一變就用一個指令同時改該行並重產整份快照，不手寫快照 JSON：
+派工狀態的唯一紀錄是每個工作包檔 `wp/<id>.md` 裡的一行 `[狀態] {JSON}`（`list` 為 ready、inFlight、returned、blocked、completed 或 archived，其餘欄位照上表）。`dispatch-history.jsonl` 每筆記寫入者（`writer`），只有執行主線改派工狀態，子代理把成果與證據交回主線（Codex 的子代理呼叫會被程式擋下；2026-11-21～22 有 8 個子代理在壓縮後自認主線，其中 4 個寫了派工狀態）。帶 `entry` 的行是量測掛勾補記，派工狀態沒有改。狀態一變就用一個指令同時改該行並重產整份快照，不手寫快照 JSON：
 
 ```text
 node "<skill>/scripts/dispatch.cjs" mark "<RUN>" "<狀態目錄絕對路徑>" <工作包 id> '<狀態 JSON>' [--activity <activity>] [--revision <計畫版號>] [--base "<JSON 絕對路徑>"]
 node "<skill>/scripts/dispatch.cjs" from-wp "<RUN>" "<狀態目錄絕對路徑>" [同上選項]
 ```
 
-`id` 取自 `[工作包] id=`；就緒包的 `dependencies` 取自 `依賴：`，排他資源取自 `[共用資源]` 的每個 `前綴:值`，讀法與派工閘相同，括號裡的說明、否定值與看不懂的項目都不算（帳號→account、瀏覽器→browser、DB／資料→database、主機→test_environment、worktree→worktree，其餘為 other），`acceptanceIds` 取自 `[驗收條目]`，`segment` 取自 `[區段]`（run 有區段表時必須是表上的區段，否則整份快照不寫）；狀態 JSON 寫了同名欄位時以 JSON 為準。evidence 第一筆自動是工作包檔路徑。容量、驗收逐條、`docBudget` 等其他欄位沿用上一份快照，第一份或要改時用 `--base` 帶入。沒填 `--activity` 時，有在途包算 working、只有未收回的回報算 integrating、其餘算 waiting，讓有就緒包卻沒派出時照樣被背景程式看見。整份快照先驗過才改工作包檔，驗不過兩邊都不動；缺 `[狀態]` 行的工作包檔會被一次列出。2026-10-14～15 GDB 主線只為記帳就用了 99 分鐘、506 個回合，還自己寫了一支快照產生器。
+`id` 取自 `[工作包] id=`；就緒包的 `dependencies` 取自 `依賴：`，排他資源取自 `[共用資源]` 的每個 `前綴:值`，新案只接受獨占宣告或「無」，依賴另寫在 `[工作包]` 表頭。括號裡的說明和否定值不占用，種類別名統一後再比對實例（帳號→account、瀏覽器→browser、DB／資料／data／表／table→database、主機→test_environment、worktree→worktree，其餘為 other），`acceptanceIds` 取自 `[驗收條目]`，`segment` 取自 `[區段]`（run 有區段表時必須是表上的區段，否則整份快照不寫）；新案的 `exclusiveResources` 必須與資源段一致。共讀同一工作區時，外部證據按實際路徑判斷，目錄重疊、連結指向同一處、工作區內寫入或明示獨占仍互斥。路徑與 worktree 識別值只差大小寫算同一個。`[可修改範圍]` 的路徑含 `*` 或 `?` 時涵蓋第一個萬用字元之前的整個目錄（`src/**/*.ts` 涵蓋 `src/`，`[id]` 照字面），寫成 `表:`、`資料:`、`帳號:`（或 `table:`、`data:`、`account:`）的項目算寫入宣告，和 `[共用資源]` 的獨占宣告用同一把比對鍵跨工作區比對，別包把同一個資源寫在可修改範圍或 `[共用資源]` 都算衝突（`表:orders` 與 `DB:orders` 是同一個），共享名額仍只和獨占宣告互斥。名稱從冒號後讀起，冒號後可以空格，讀到空白、分隔符、括號、引號或句號為止，其他符號都算名稱（`帳號:qa@corp.com`、`表:app/orders` 整段算一個名稱，`帳號:qa@a.com` 與 `帳號:qa@b.com` 是兩個帳號），用 `|` 隔開的多個名稱各算一個。名稱結尾緊貼的一個半形句點是英文句子的句點，不算名稱（`Rotate account:qa@corp.com.` 的名稱是 `qa@corp.com`），`[可修改範圍]` 和 `[共用資源]` 都一樣，網域中間的句點照舊算名稱。英文種類名緊接在英文字母、數字或底線後面時屬於較長的字，不算這類項目（`docs/metadata:x`）。只改這類項目的包不算寫入工作區，測試包的可修改範圍也不能有這類項目。這套判定新舊案一體適用，升級後兩個在途包若依此互相衝突，主線要先收回其中一包才能寫入其他派工紀錄，背景稽核對這組衝突只通知監督一次。evidence 第一筆自動是工作包檔路徑。容量、驗收逐條、`docBudget` 等其他欄位沿用上一份快照，第一份或要改時用 `--base` 帶入。沒填 `--activity` 時，有在途包算 working、只有未收回的回報算 integrating、其餘算 waiting，讓有就緒包卻沒派出時照樣被背景程式看見。整份快照先驗過才改工作包檔，驗不過兩邊都不動；新案 `from-wp` 和 `mark` 將未登記新包一次列於 `initialized`，先寫 `blocked`、`kind:"uninitialized"`，由主線立即核定實際依賴與狀態。已登記的工作包遺失狀態或原快照遺失、損毀時先核對原件，不可重新初始化。新案用 `from-wp`、`write` 等指令登記時，每包 `[工作區]` 的 base，以及派測與審碼包的 commit，寫成縮寫會在任務 repo 解析成完整提交，存進快照與 `[狀態]`，`[工作區]` 那一行的原文不改，對到多個提交或找不到時當場退件，什麼都不寫。受驗 commit 和工作區 base 對不上時照舊拒收，新舊案的訊息都寫出兩邊的值與應照抄的值，新案是完整提交，舊案是 base 登記時的寫法。2026-10-14～15 GDB 主線只為記帳就用了 99 分鐘、506 個回合，還自己寫了一支快照產生器。
 
 子代理交回時用 `collect`（收包）一步完成：改該包的 `[狀態]`、補證據、更新快照的驗收逐條表並重產整份快照（使用者 2026-10-29 定案；收一包原本要分開寫狀態行、證據、驗收表與快照，GDB V32 常因格式錯回頭重填）：
 
@@ -122,7 +124,11 @@ node "<skill>/scripts/dispatch.cjs" from-wp "<RUN>" "<狀態目錄絕對路徑>"
 node "<skill>/scripts/dispatch.cjs" collect "<RUN>" "<狀態目錄絕對路徑>" <工作包 id> "<結果 JSON 絕對路徑>" [同上選項]
 ```
 
-結果檔 `{"status":{"list":"completed","handle":"agent:<id>","evidence":["/絕對路徑"]},"acceptance":[{"id":"A1","status":"PASS","evidence":["/絕對路徑"],"lastAttempt":{…}}]}`：`status` 是這包新的 `[狀態]`，`acceptance` 列這包推進的條文（`lastAttempt` 選填）。程式先驗過所有證據路徑都存在、條文 ID 都在驗收表、整份快照合格，任一項不合格就什麼都不寫；快照還沒有驗收表時先用 `--base` 寫一次。同時交回多包時一次收完：`collect "<RUN>" "<狀態目錄絕對路徑>" <id1> "<結果1>" <id2> "<結果2>" …`，全部驗過才寫入，任一包不合格就都不寫。派出時在 `mark` 加 `--estimate <模型>[:<預估輸出 token>[:<已量測工具分鐘>]]`，同一步用 `pace.cjs estimate` 的公式填好在途包的 `baseline`，不必另跑一次估時（使用者 2026-11-12 定案：固定步驟合併；A WebRPA 主線五天有 160 次收包緊接另一次收包、81 次估時緊鄰改狀態）。收完當輪就重跑並行閘、補派新解鎖的包。
+新案用 `node "<skill>/scripts/dispatch.cjs" template work` 取得 `status`、`instructions`、`collect`，參數按用途可換 `test`、`review` 或 `fix`。`instructions` 填在 `[驗證規格]`。`reserve RUN STATE ID STATUS_JSON` 以核定動作和工作區預留，`launch RUN STATE ID ATTEMPT` 取得一次啟動許可。啟動第一步在原工作區執行許可回傳的 `proofCommand`，再以原狀態加實際 `handle`、`attemptId` 交 `mark`。中斷先 `reconcile` 查原代理與回執。
+
+結果檔取範本的 `collect`，`attemptId` 沿用原派工，`status.resultEvidence` 列交回的原件。主線填 `verdict.kind`（`adopt`、`fail` 或 `external`），不合格與外因必填 `reason`。`findings` 沒發現填空陣列，有發現逐筆記 `observation`、`action` 和 `reason`。`verdict` 與 `findings` 只在收回子代理交件時必填，主線自辦包（`handle` 為 `main` 或 `resource:…`）可省略。新案結果檔只收 `attemptId`、`status`、`verdict`、`findings`、`acceptance`、`commit`、`testRun` 與 `ruling`，多出或拼錯的欄位會逐一點名拒收。原件缺欄用 `format` 填 `reportId` 與 `missing` 交原作者補，主線漏判由主線補。測試包等授權且零題時用 `waiting`、`reason`、`status.list:"blocked"`、`status.kind:"human_checkpoint"`，`testRun` 保留當版封題及各題斷點。未啟動的登記錯誤先取消預留，再用 `mark` 填 `archived` 與 `reason`。已派出須 `collect` 核對原代理，填 `registration`、`reason` 及 `returned` 原件待判定。這兩種登記錯誤均不算外因。已完成的原包可以同版、原主責條文與原採用證據送審，轉回 `returned` 並保留 `integrated:true`，等候裁決。之後再送已送過的條文（含已裁決的條文）時，同樣要對上收件時採用的版本與原件，原件改過就擋下，要重新派工收件或另開工作包重驗後再送。
+
+收件狀態與驗收表：`status` 是這包新的 `[狀態]`，`acceptance` 列這包推進的條文（`lastAttempt` 選填）。新案收件時，結果檔沒寫的派工欄位（`handle`、`purpose`、`environment`、`versionFile`、`uses` 等）與原收件紀錄（`testRun`、`testHistory`、`adoptedEvidence` 等）由程式從原派工帶回，原收件紀錄不能改寫。套用監督裁決的結果檔只要 `status` 與 `ruling`。修正包沿用收件採用時登記的 `commit`，結果檔另寫的話要和它相同。收件時沒有以 `verdict.kind` 為 `adopt` 採用的修正包（例如省略 `verdict` 的主線自辦包），套用裁決時仍要寫交件的 `commit`。新案修正包收件時，程式把結果檔的 `commit` 解析成完整提交存進工作包狀態，結果檔原樣不動，縮寫對到多個提交或找不到時當場退件，改結果檔的 `commit` 後重新 `collect`。程式先驗過所有證據路徑都存在、條文 ID 都在驗收表、整份快照合格，任一項不合格就什麼都不寫；快照還沒有驗收表時先用 `--base` 寫一次。同時交回多包時一次收完：`collect "<RUN>" "<狀態目錄絕對路徑>" <id1> "<結果1>" <id2> "<結果2>" …`，全部驗過才寫入，任一包不合格就都不寫。派出時在 `mark` 加 `--estimate <模型>[:<預估輸出 token>[:<已量測工具分鐘>]]`，同一步用 `pace.cjs estimate` 的公式填好在途包的 `baseline`，不必另跑一次估時（使用者 2026-11-12 定案：固定步驟合併；A WebRPA 主線五天有 160 次收包緊接另一次收包、81 次估時緊鄰改狀態）。收完當輪就重跑並行閘、補派新解鎖的包。
 
 ## 文件時間預算
 

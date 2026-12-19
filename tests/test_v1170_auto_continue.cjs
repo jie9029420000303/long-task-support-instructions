@@ -39,7 +39,12 @@ function setup(finals){
 }
 async function stop(f){f.child.kill('SIGTERM');await new Promise(resolve=>f.child.once('exit',resolve));fs.rmSync(f.root,{recursive:true,force:true});}
 const calls=f=>fs.existsSync(f.sent+'.args.json')?read(f.sent+'.args.json'):[];
-const log=f=>fs.existsSync(path.join(f.run,'auto-continue.jsonl'))?fs.readFileSync(path.join(f.run,'auto-continue.jsonl'),'utf8').trim().split('\n').map(JSON.parse):[];
+// Only whole lines count, as when the product reads row files (pace.cjs agentRun stops at the last newline): the watcher
+// appends each row with its newline, so a file just created or a row still being written is not there yet.
+const log=f=>{
+  const file=path.join(f.run,'auto-continue.jsonl'),text=fs.existsSync(file)?fs.readFileSync(file,'utf8'):'';
+  return text.slice(0,text.lastIndexOf('\n')+1).split('\n').filter(Boolean).map(line=>JSON.parse(line));
+};
 const waiting=(nextAction,waitFor)=>'Waiting.\nLONG_TASK_EVENT '+JSON.stringify({kind:'waiting',nextAction,waitMinutes:30,...(waitFor?{waitFor}:{})});
 
 test('a wait whose result file already exists goes straight back to the executor, naming the file',async()=>{

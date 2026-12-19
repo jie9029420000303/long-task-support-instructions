@@ -22,6 +22,7 @@ function write(file, value) {
 function load() {
   need(run && fs.existsSync(path.join(run, 'binding.json')), 'Run not initialized');
   const binding = read(path.join(run, 'binding.json'));
+  if(command==='amend')contractState.recover(run,binding,read(other));
   const contractFile = path.join(run, 'contract.json');
   need(hash(contractFile) === binding.contractSha256, 'Locked contract changed');
   return { binding, contract: validateContract(contractState.effective(run,binding), {run, binding}) };
@@ -70,8 +71,6 @@ function init() {
   // How the task deploys (segment-tests.cjs, v1.29.0), from the environment table like the production hosts: null says it
   // has no deploy to verify; a run continued from another keeps that run's entry unless a new one is given.
   need(input.deploy !== undefined || Boolean(inherited?.files.includes('deploy.json')), 'deploy is required: {"commands":[the deploy commands the mainline types],"minutes":about how long one deploy takes,"repo":"the git repo of the deployed commits"}, or null when this task has no deploy to verify');
-  const deploy = input.deploy === undefined ? undefined : segmentTests.validateDeploy(input.deploy);
-  if (checkedSegments && deploy) segmentTests.requireSmoke(null, checkedSegments, deploy);
   // The supervisor's opening research of outside references and the environment (Jay 2026-11-28), from its own subagent.
   const expertDesk=require('./consultation.cjs').desk(input.expertDesk||inherited?.binding?.expertDesk,'codex');
   const priorArt = require('./rework.cjs').openingResearch(run, { expertDesk,executorId: input.supervisorId, platform: 'codex',
@@ -82,6 +81,9 @@ function init() {
   // A continued task keeps its consent and original schema. All new formal
   // openings carry the research and interview checked above.
   const workflowVersion=inherited?inherited.binding.workflowVersion:(intake&&priorArt||contract.criteria.some(c=>c.mainPath!==undefined)?11:undefined);
+  const workflowRevision=inherited?inherited.binding.workflowRevision:workflowVersion===11?4:undefined;
+  const deploy = input.deploy === undefined ? undefined : segmentTests.validateDeploy(input.deploy,workflowRevision===4);
+  if (checkedSegments && deploy) segmentTests.requireSmoke(null, checkedSegments, deploy);
   const policy=require('./task-policy.cjs');
   if(workflowVersion===11){
     policy.lock(contract);
@@ -103,12 +105,12 @@ function init() {
   // The number of lanes Jay settled in the interview (Jay 2026-12-02 2A); a run without it has the single lane main.
   const laneBranch = intake?.branches.find(branch => branch.id === 'lanes');
   if (intake) lanes.confirm(run, {limit:intake.lanes, quote:laneBranch.quote, at:laneBranch.at || intake.confirmed.at});
-  if (input.segments !== undefined) segments.write(run, input.segments, criterionIds);
+  if (input.segments !== undefined) segments.write(run, input.segments, criterionIds, {workflowRevision, projectRoot:input.projectRoot, allowedRoots:input.allowedRoots.concat(run)});
   if (input.efficiency !== undefined) efficiency.write(run, {allowedRoots:input.allowedRoots}, input.efficiency, new Set(criterionIds));
   // One page of formats and commands to reread after compaction instead of the whole skill (Jay 2026-10-29).
   fs.copyFileSync(path.join(__dirname, '..', 'references', 'formats.md'), path.join(run, '格式摘要.md'));
   const binding = {
-    workflowVersion,expertDesk,
+    workflowVersion,workflowRevision,expertDesk,
     ...(fourth?{fourthExecutorModel:fourth}:{}),
     modelPolicy, platform: 'codex', projectRoot: input.projectRoot, allowedRoots: input.allowedRoots.concat(run),
     executorId: input.executorId, supervisorId: input.supervisorId,
@@ -136,6 +138,7 @@ function status() {
   // The App ended the parent but the watcher, in its own process group, still runs (v1.2.1): the start command takes
   // it over without a second watcher. Paths are quoted: a run directory may hold spaces or parentheses.
   const orphaned = alive === true && parentAlive === false;
+  const suspended=binding.workflowRevision===4&&(require('./watch-incidents.cjs').paused(run)||['accepted','stopped'].includes(state.phase));
   const quote = text => "'" + String(text).replace(/'/g, "'\\''") + "'";
   const startCommand = quote('/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node') + ' ' + quote(path.join(__dirname, 'run-watch.cjs')) + ' ' + quote(run);
   const outage = fs.existsSync(path.join(run, 'watch-health.json')) ? read(path.join(run, 'watch-health.json')).open || null : null;
@@ -143,6 +146,7 @@ function status() {
   const response=state.pending&&state.supervisorWake?.[state.pending.id];
   return {
     run, executorId: binding.executorId, supervisorId: binding.supervisorId,
+    ...require('./watch-incidents.cjs').outstanding(run,binding),
     // Every lane of the task (Jay 2026-12-02): run status on a lane's folder for that lane's watcher.
     lane: binding.lane?.id || lanes.MAIN, lanes: lanes.all(run).map(({id, run: dir, executorId, environment}) => ({id, run: dir, executorId, environment})),
     // The system clock, for every time written this turn (2026-11-10): copy it, never estimate or convert by hand.
@@ -151,6 +155,9 @@ function status() {
     readVerified: Boolean(ready && ready.readVerified && ready.executorId === binding.executorId), readVerifiedAt:ready?.at || null,
     reads: state.reads, messages: state.messages.length, acceptedAt: state.acceptedAt || null,
     ...require('./knowledge-recovery.cjs').closing(run,state),
+    // Skill-error registrations not yet received by the error-log chat, and recovered watch incidents not yet judged
+    // whether the skill caused them (Jay 2026-12-19, skill-issues.cjs).
+    ...require('./skill-issues.cjs').status(run,binding),
     // An amendment waits for both to be empty (contract-state safePoint).
     pending: state.pending?.id || null, inflight: state.inflight ? { key: state.inflight.key, phase: state.inflight.phase || null } : null,
     pendingDecision:state.pending?{eventId:state.pending.id,since:state.pending.at||null,
@@ -159,9 +166,11 @@ function status() {
     error: state.error || null,
     // The latest question push that did not reach Jay's phone (Jay 2026-11-09): say so first in the next reply to him.
     questionPush: pending.pushProblem(run),
+    // Work roots registered after init by add-root, each with its folder, repository, purpose, route and the words or source behind it.
+    ...require('./acceptance-audit.cjs').addedRoots(run),
     watch: { parentAlive, orphaned, heartbeatAt: runtime?.heartbeatAt || null, lastReadAt: state.lastReadAt || null,
       appHealth: health.failingSince ? { failingSince: health.failingSince, kind: health.kind || null, lastError: health.lastError || null } : null,
-      outage, restartCommand: parentAlive !== false || alive !== false ? null : startCommand, remountCommand: orphaned ? startCommand : null }
+      outage, restartCommand: suspended || parentAlive !== false || alive !== false ? null : startCommand, remountCommand: !suspended && orphaned ? startCommand : null }
   };
 }
 // The fixed steps of an event turn in two calls instead of four (Jay 2026-11-12; A WebRPA's supervisor made 1,407 such
@@ -171,9 +180,11 @@ function watchNow() {
   let s;
   // A status that cannot be read is reported, not fatal: the supervisor then runs the start command and status itself.
   try { s = status(); } catch (error) { return { unavailable: error.message }; }
-  return { nowTaipei: s.nowTaipei, phase: s.phase, active: s.active, pendingDecision: s.pendingDecision, questionPush: s.questionPush, error: s.error,
+  return { ...(s.watchIncidents?{watchIncidents:s.watchIncidents}:{}),nowTaipei: s.nowTaipei, phase: s.phase, active: s.active, pendingDecision: s.pendingDecision, questionPush: s.questionPush, error: s.error,
     ...(s.knowledgeRecovery ? {knowledgeRecovery:s.knowledgeRecovery} : {}),
     ...(s.knowledgeRecoveryError ? {knowledgeRecoveryError:s.knowledgeRecoveryError} : {}),
+    ...(s.skillIssues ? {skillIssues:s.skillIssues} : {}),
+    ...(s.skillIssuesError ? {skillIssuesError:s.skillIssuesError} : {}),
     watch: { parentAlive: s.watch.parentAlive, orphaned: s.watch.orphaned, outage: s.watch.outage, restartCommand: s.watch.restartCommand, remountCommand: s.watch.remountCommand } };
 }
 function snapshotOf(binding) {try {return read(path.join(run, binding.dispatchAudit?.snapshot || 'dispatch.json'));} catch {return null;}}
@@ -210,7 +221,7 @@ function brief() {
   const crossChecks = snapshot ? require('./dispatch-audit.cjs').crossCheck(run,binding,snapshot,state,observedAgents||[],checkCoverage) : [];
     // The system clock, for every time written this turn (2026-11-10): copy it, never estimate or convert by hand.
   return {now:{utc:new Date().toISOString(), taipei:require('./execution-wake.cjs').taipei()},
-    ...require('./watch-flow.cjs').context(state),status:status(), pending:require('./review-context.cjs').summary(state.pending), pace:paced, sleeps:(state.sleeps || []).slice(-5),
+    ...require('./watch-flow.cjs').context(state),...(state.pending?require('./watch-flow.cjs').guide(run,state.pending,'codex'):{}),status:status(), pending:require('./review-context.cjs').summary(state.pending), pace:paced, sleeps:(state.sleeps || []).slice(-5),
     // Jay is online for 10 minutes after typing in this chat: one of the two times to ask the whole pending ledger.
     user:{online:Boolean(state.lastUserInputAt && Date.now() - state.lastUserInputAt < require('./guard.cjs').ONLINE_MS), lastInputAt:iso(state.lastUserInputAt)},
     threads:state.threadTitles || null, paused:fs.existsSync(path.join(run, 'PAUSED.json')) ? read(path.join(run, 'PAUSED.json')) : null,
@@ -231,9 +242,10 @@ function brief() {
     dispatch:snapshot ? {activity:snapshot.activity, planningRevision:snapshot.planningRevision, ready:(snapshot.packages?.ready || []).map(item => item.id),
       inFlight:(snapshot.packages?.inFlight || []).map(item => item.id), blocked:(snapshot.packages?.blocked || []).map(item => ({id:item.id, kind:item.kind}))} : null,
     // Every remaining package blocked with none ready or in flight (2026-11-10): check each reason before accepting a wait.
-    allBlocked:snapshot ? require('./dispatch-audit.cjs').allBlocked(snapshot) : null,
+    allBlocked:snapshot ? require('./dispatch-audit.cjs').allBlocked(snapshot,run,binding) : null,
     // Each segment and the criteria passed so far (Jay 2026-11-25): a submission names its segment and criteria.
-    segments:segments.progress(segments.read(run), snapshot?.acceptance?.items),
+    // A V4 run counts only applied rulings, as its dashboard does (acceptance-audit.cjs counted).
+    segments:segments.progress(segments.read(run), require('./acceptance-audit.cjs').counted(run, binding, snapshot)?.acceptance?.items),
     dispatchReconciliation:snapshot?require('./dispatch-audit.cjs').planReview(snapshot,binding,run):null,
     // Executor events waiting behind the pending one, oldest first; native-watch hands them over one by one.
     eventQueue:(state.eventQueue || []).map(({id, kind, at}) => ({id, kind, at})),
@@ -266,20 +278,21 @@ function context() {
   const review=require('./review-context.cjs'),saved=review.persist(run,event);
   if(event.kind==='submission')require('./lane-delivery.cjs').receiveSubmission(run,event);
   const operational=['progress_review','dispatch_review','continue'].includes(event.kind);
-  return {eventId:event.id,stopped:fs.existsSync(path.join(run,'STOP')),watch:watchNow(),event:saved,
+  const guide=require('./watch-flow.cjs').guide(run,event,'codex');
+  return {eventId:event.id,...guide,stopped:fs.existsSync(path.join(run,'STOP')),watch:watchNow(),event:saved,
     brief:brief(),...(!operational?{detail:event}:{}),
     authorization:operational ? {command:"supervise.cjs authorization RUN",contractSha256:binding.contractSha256,contractStateSha256:contract.contractStateSha256||null} : review.authorization(contract,binding),
     ...(event.kind==='submission'?{contract}:{}),
     // Questions and blocks queued behind a submission close with its acceptance: read them in full and list them for Jay.
     ...(event.kind==='submission'&&state.eventQueue?.length?{queued:state.eventQueue}:{}),
-    instructions:fs.readFileSync(path.join(__dirname,'../references/event-review.md'),'utf8'),
-    decisionPath:require('./decision-commit.cjs').draft(run,event.id)};
+    instructions:guide.decisionGuide+'\n'+fs.readFileSync(path.join(__dirname,'../references/event-review.md'),'utf8')};
 }
 
 function decision() {
-  need(other && path.isAbsolute(other), 'Use absolute decision path');
   const { binding, contract } = load();
   const state = read(path.join(run, 'daemon-state.json'));
+  if(state.pending)require('./watch-flow.cjs').checkDraft(run,state.pending,'codex',other);
+  else need(other && path.isAbsolute(other), 'Use absolute decision path');
   const bytes = fs.readFileSync(other);
   const input = JSON.parse(bytes);
   const resolved = state.resolved?.[input.eventId];
@@ -291,13 +304,13 @@ function decision() {
   const { pendingApprovals: _legacy, ...current } = input;
   const proposed = validateDecision(binding, contract, event, resolved ? current : input, resolved ? [] : state.eventQueue,run);
   if (resolved) return { eventId: proposed.eventId, disposition: proposed.disposition, valid: true, processed: true, queued: 0, status: watchNow() };
-  need(path.resolve(other) === require('./decision-commit.cjs').draft(run,event.id), 'Use the new isolated draft path from context; reconcile old drafts before copying them');
   const rework=require('./rework.cjs');
   require('./lane-delivery.cjs').requireReceived(run,event);
   rework.scope(run,binding,event,proposed);
   require('./review-followup.cjs').validateUnblock(run,binding,event,proposed);
-  const submitted = require('./decision-commit.cjs').submit(run,binding,contract,event,state,input,bytes);
-  rework.recordRuling(run,event,proposed);
+  const commit = require('./decision-commit.cjs'), submitted = commit.submit(run,binding,contract,event,state,input,bytes);
+  // A V4 ruling is written by the watcher once it hands the answer over (decision-commit recordsOnApply).
+  if (!commit.recordsOnApply(binding)) rework.recordRuling(run,event,proposed);
   return { eventId: proposed.eventId, disposition: proposed.disposition, valid: true, processed: false, queued:(state.eventQueue || []).length, ...submitted, status: watchNow() };
 }
 function stop() {
@@ -311,8 +324,17 @@ function stop() {
 // A pause or stop must come from words that reached the supervisor in this turn: typed by Jay, or forwarded to it
 // by another chat. Codex compaction replays older user messages verbatim with no time and drops forwarded ones;
 // on 2026-10-12 04:01 A's supervisor acted on Jay's 10/11 15:12 pause, lifted at 18:15, and stopped work for 5 hours.
+// An answer, a resume or more lanes lets work go on or grows it, so its quote must also be cut where Jay's words break
+// (contract-state findQuote): "先不要恢復" never yields "恢復". Wrongly taking a pause costs less than blocking one,
+// so a pause or stop only has to be this turn's.
+const WHOLE_QUOTE = new Set(['Answer', 'Resume', 'Lanes']);
 function freshQuote(binding, action, quote = other) {
   need(typeof quote === 'string' && quote.trim(), action + ' needs Jay\'s exact words');
+  if(action==='Answer'&&binding.workflowRevision===4){
+    const proof=require('./acceptance-protocol.cjs').humanMessage(binding,binding.supervisorId,quote,{since:0,current:true});
+    need(proof,'待決答覆須核實本回合的真人原話，另有原件請附 source。引文頭或尾落在字中間也會被拒，可能把原意截反。請引用到標點、空白處或整句。引文中間的空白與換行要和原話相同，頭尾的空白不計');
+    return proof;
+  }
   const files = pace.sessionFiles(binding.supervisorId);
   if (!files.length) return; // no local transcript to check against
   const file = files.at(-1), size = fs.statSync(file).size, length = Math.min(size, 32 * 1024 * 1024);
@@ -320,19 +342,23 @@ function freshQuote(binding, action, quote = other) {
   try { fs.readSync(fd, buffer, 0, length, size - length); } finally { fs.closeSync(fd); }
   const lines = buffer.toString('utf8').split('\n');
   const start = lines.findLastIndex(line => line.includes('"task_started"'));
-  const squash = text => String(text).replace(/\\[nrt]/g, '').replace(/\s+/g, '');
-  const wanted = squash(quote);
-  const found = lines.slice(Math.max(0, start)).some(line => {
-    if (!line.includes('"response_item"')) return false;
+  // The words as sent: a user message's text blocks or a forwarded tool output's text, so JSON escapes and keys play
+  // no part in where a quote starts or ends.
+  const words = value => typeof value === 'string' ? value : Array.isArray(value) ?
+    value.map(item => typeof item === 'string' ? item : item?.text ?? '').join('\n') : JSON.stringify(value ?? '');
+  const found = start < 0 ? [] : lines.slice(start).map(line => {
+    if (!line.includes('"response_item"')) return 'absent';
     try {
       const payload = JSON.parse(line).payload || {};
       const user = payload.type === 'message' && payload.role === 'user';
       const forwarded = ['function_call_output', 'custom_tool_call_output'].includes(payload.type);
-      return (user || forwarded) && squash(JSON.stringify(payload.content ?? payload.output ?? '')).includes(wanted);
-    } catch { return false; }
+      return user || forwarded ? contractState.findQuote(words(payload.content ?? payload.output ?? ''), quote) : 'absent';
+    } catch { return 'absent'; }
   });
-  need(start >= 0 && found, action + ' quote did not reach the supervisor in this turn; it may be an old message replayed after ' +
+  need(found.some(result => result !== 'absent'), action + ' quote did not reach the supervisor in this turn; it may be an old message replayed after ' +
     'compaction. Check the decision ledger and pause-history.jsonl before acting（這句不是本回合收到的話，可能是壓縮後重現的舊訊息；先查決策帳與暫停紀錄）');
+  need(!WHOLE_QUOTE.has(action) || found.includes(''), action + ' quote is cut inside the words received this turn' +
+    '（本回合原話裡有這句，但引文頭或尾落在字中間，可能把原意截反。請引用到標點、空白處或整句）');
 }
 // Jay's pause: the watcher keeps delivering real executor events but wakes no model for clocks or dispatch checks.
 // The production environment's hosts, as the aliases and addresses commands use (Jay 2026-11-30 item 7 A). The case's
@@ -371,7 +397,12 @@ function resume() {
   if (!fs.existsSync(file)) return {run, paused:false};
   contractState.supervisorOnly(binding);freshQuote(binding,'Resume',other);
   const task=lanes.taskRun(run);
-  fs.appendFileSync(lanes.taskFile(run,'pause-history.jsonl'),JSON.stringify({...read(file),resumedAt:now(),resumeQuote:other})+'\n');
+  // A resume stopped between these two writes left PAUSED.json beside the written record, and the next resume wrote a
+  // second record of the same pause, which the measurement keeps as a conflict (r4_measure note 6). A pause already
+  // recorded is not recorded again, so resuming again finishes the first resume by clearing the switch.
+  const paused=read(file),journal=lanes.taskFile(run,'pause-history.jsonl');
+  const recorded=fs.existsSync(journal)&&fs.readFileSync(journal,'utf8').split('\n').some(line=>{try{return JSON.parse(line).at===paused.at;}catch{return false;}});
+  if(!recorded)require('./telemetry-hook.cjs').append(journal,JSON.stringify({...paused,resumedAt:now(),resumeQuote:other})+'\n');
   lanes.clearSwitch(run,'PAUSED.json');
   const reservations=require('./lane-schedule.cjs').reconcile(task);
   const watchers=lanes.all(task).map(l=>{
@@ -416,6 +447,13 @@ function pendingChange() {
   const result = pending.apply(run, read(other), {binding, checkQuote:quote => freshQuote(binding, 'Answer', quote)});
   refreshDashboard(binding);
   return result;
+}
+// The skill's error log (Jay 2026-12-19): skill errors, revision suggestions, watch incidents judged not to be a skill
+// problem and the closing statement, checked and kept by skill-issues.cjs and delivered by the watcher.
+function skillIssue() {
+  need(other && path.isAbsolute(other), 'Use absolute skill-issue input path');
+  const {binding} = load();
+  return Promise.resolve(require('./skill-issues.cjs').register(run, read(other))).then(result => {refreshDashboard(binding); return result;});
 }
 // A running watcher records the authorization itself (2026-11-09: WEB's supervisor stopped the watcher to record one at
 // 23:14, hit its usage limit six seconds later, and the run stayed unwatched until 01:01). Without a live watcher the
@@ -466,9 +504,9 @@ function shown() {
   return pending.pushShown(run, result, titles.supervisor);
 }
 function attachDispatch() {
-  const {binding}=load();
-  binding.dispatchAudit={snapshot:'dispatch.json',attachedAt:now(),...binding.dispatchAudit,enabled:true};
-  write(path.join(run,'binding.json'),binding);
+  load();
+  // Changed on the binding as it is on disk, under the lock every writer of it holds (lanes.updateBinding).
+  lanes.updateBinding(run,binding=>{binding.dispatchAudit={snapshot:'dispatch.json',attachedAt:now(),...binding.dispatchAudit,enabled:true};});
   fs.writeFileSync(path.join(run,'DISPATCH_AUDIT'),now()+'\n');
   return {run,dispatchAudit:true,snapshot:path.join(run,'dispatch.json')};
 }
@@ -487,15 +525,20 @@ function relocateSources() {
     need(source && !seen.has(entry.originalPath), 'Relocation must identify one locked source exactly');
     need(entry.sha256 === source.sha256 && path.isAbsolute(entry.relocatedPath) && entry.relocatedPath !== entry.originalPath,
       'Relocation must preserve the locked source hash at another absolute path');
-    need(binding.allowedRoots.some(root => require('./guard.cjs').inside(entry.relocatedPath, root)) &&
-      fs.existsSync(entry.relocatedPath) && hash(entry.relocatedPath) === source.sha256,
-      'Relocated source missing, outside allowed roots or changed');
+    const real = contractState.within(entry.relocatedPath, binding.allowedRoots);
+    need(real && hash(real) === source.sha256, 'Relocated source missing, outside allowed roots or changed');
     seen.add(entry.originalPath);
   }
   const manifest = {schema:1, contractSha256:binding.contractSha256, entries:input.entries, registeredAt:now()};
   write(path.join(run, 'source-relocations.json'), manifest);
   validateContract(contract, {run, binding});
   return {run, relocated:manifest.entries.length, manifest:path.join(run, 'source-relocations.json')};
+}
+// A work root added after init (V4 #013). acceptance-audit registerRoot checks the caller, the folder, its repository
+// and Jay's words, then writes the record and every lane's allowed roots.
+function addRoot() {
+  need(other && path.isAbsolute(other), 'Use absolute add-root input path');
+  return require('./acceptance-audit.cjs').registerRoot(run, load().binding, read(other));
 }
 // The supervisor writes each real-run criterion's efficiency expectation (Jay 2026-11-27 decision 46); raising or
 // removing one needs Jay's words (efficiency.cjs).
@@ -537,9 +580,11 @@ try {
     : command === 'authorization' ? (()=>{const {binding,contract}=load();return require('./review-context.cjs').authorization(contract,binding);})()
     : command === 'decision' ? decision()
     : command === 'pending' ? pendingChange()
+    : command === 'skill-issue' ? skillIssue()
     : command === 'ask' ? (load(), pending.ask(run))
     : command === 'shown' ? shown()
     : command === 'relocate-sources' ? relocateSources()
+    : command === 'add-root' ? addRoot()
     : command === 'attach-dispatch' ? attachDispatch()
     : command === 'segments' ? segmentTable()
     : command === 'efficiency' ? efficiencyTable()
@@ -552,8 +597,11 @@ try {
     : command === 'resume' ? resume()
     : command === 'lanes' ? laneLimit()
     : command === 'lane' ? laneAdd()
-    : (() => { throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, production RUN HOST..., deploy RUN FILE, live-test RUN FILE, status RUN, brief RUN, context RUN EVENT_ID, authorization RUN, decision RUN FILE, pending RUN FILE, ask RUN, shown RUN KEY..., relocate-sources RUN FILE, attach-dispatch RUN, segments RUN FILE, efficiency RUN FILE, dispatch-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN'); })();
-  Promise.resolve(result).then(value => console.log(JSON.stringify(value)), error => { console.error(error.message); process.exitCode = 1; });
+    : (() => { throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, production RUN HOST..., deploy RUN FILE, live-test RUN FILE, status RUN, brief RUN, context RUN EVENT_ID, authorization RUN, decision RUN FILE, pending RUN FILE, skill-issue RUN FILE, ask RUN, shown RUN KEY..., relocate-sources RUN FILE, add-root RUN FILE, attach-dispatch RUN, segments RUN FILE, efficiency RUN FILE, dispatch-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN'); })();
+  Promise.resolve(result).then(value => {
+    if(!['status','brief','effective-contract','authorization','dispatch-preflight','decision-preflight','progress-preflight'].includes(command))require('./telemetry-hook.cjs').capture(run,command==='context'&&!value?.queued?{reviewEventId:value.eventId}:{});
+    console.log(JSON.stringify(value));
+  }, error => { console.error(error.message); process.exitCode = 1; });
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

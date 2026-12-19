@@ -59,11 +59,19 @@ function checkExternal(binding,receipt,script,result,versions){
   const source=artifact(binding,receipt.source,'真人確認原件');
   const transcript=receipt.transcript?artifact(binding,receipt.transcript,'原件可核對的轉錄'):source;
   need(source.path!==script.path&&transcript.path!==script.path,'驗收腳本不能充作真人回執');
-  const body=fs.readFileSync(transcript.path,'utf8'),tested=fs.readFileSync(result.path,'utf8');
-  for(const [label,value] of Object.entries({author:receipt.author,locator:receipt.locator,quote:receipt.quote}))
-    need(typeof value==='string'&&value.trim()&&body.includes(value),'真人回執的 '+label+' 須在原件或其隨附轉錄中可定位');
-  need(versions.some(v=>body.includes(v)) ||
-    (typeof receipt.resultLocator==='string'&&receipt.resultLocator.trim()&&body.includes(receipt.resultLocator)&&
+  const raw=fs.readFileSync(transcript.path,'utf8'),body=contracts.sourceText(transcript.path),tested=fs.readFileSync(result.path,'utf8');
+  // Who signed, where and which version are found in the original as it is written (a message number in a JSON original
+  // is no string value) or as the words it holds (a name a JSON writer escaped).
+  const located=value=>raw.includes(value)||body.includes(value);
+  for(const [label,value] of Object.entries({author:receipt.author,locator:receipt.locator}))
+    need(typeof value==='string'&&value.trim()&&located(value),'真人回執的 '+label+' 須在原件或其隨附轉錄中可定位');
+  // The quote is someone's words in a saved original, held to the same rule as every such quote (contract-state
+  // findInSource): a signed "我不同意通過" never yields "同意通過". What it means stays the supervisor's review.
+  const found=typeof receipt.quote==='string'?contracts.findInSource(transcript.path,receipt.quote,{loose:false}):'absent';
+  need(found!=='absent','真人回執的 quote 須在原件或其隨附轉錄中逐字找得到，中間的空白與換行要和原件相同，頭尾的空白不計');
+  need(found!=='cut','真人回執的 quote 在原件裡頭或尾落在字中間，可能把原意截反。請引用到標點、空白處或整句');
+  need(versions.some(located) ||
+    (typeof receipt.resultLocator==='string'&&receipt.resultLocator.trim()&&located(receipt.resultLocator)&&
      tested.includes(receipt.resultLocator)&&versions.some(v=>tested.includes(v))),
     '原件須能核對實測候選，或能循結果單號追到記有候選的實測結果');
   return {...receipt,source,transcript};
@@ -112,41 +120,122 @@ function humanFiles(binding,id){
   if(!fs.existsSync(root))return [];
   return fs.readdirSync(root,{withFileTypes:true}).filter(e=>e.isDirectory()).map(e=>path.join(root,e.name,id+'.jsonl')).filter(p=>fs.existsSync(p));
 }
-// Scan backwards, bounded memory even for long Codex rollouts. Only a native user event is a human reply.
+// Scan backwards, bounded memory even for long Codex rollouts. Each line comes with its byte position in the file, so a
+// proof can point back to the whole message. A line longer than a block (Codex compaction records reach 98 MB) is kept
+// as its blocks and joined once: copying the unfinished line again for every block made one such record cost about
+// 30 seconds, and a whole rollout many minutes.
 function *recentLines(file){
-  const fd=fs.openSync(file,'r'),buf=Buffer.alloc(65536);let offset=fs.fstatSync(fd).size,carry=Buffer.alloc(0);
+  const fd=fs.openSync(file,'r'),buf=Buffer.alloc(65536);let offset=fs.fstatSync(fd).size,carry=[];
   try{
     while(offset>0){
       const n=Math.min(buf.length,offset);offset-=n;fs.readSync(fd,buf,0,n,offset);
-      const part=Buffer.concat([buf.subarray(0,n),carry]);let end=part.length,idx;
-      while(end>0&&(idx=part.lastIndexOf(10,end-1))>=0){if(idx+1<end)yield part.toString('utf8',idx+1,end);end=idx;}
-      carry=part.subarray(0,end);
+      let end=n,idx;
+      while(end>0&&(idx=buf.lastIndexOf(10,end-1))>=0){
+        if(idx+1<end||carry.length)yield [Buffer.concat([buf.subarray(idx+1,end),...carry.reverse()]).toString('utf8'),offset+idx+1];
+        carry=[];end=idx;
+      }
+      if(end>0)carry.push(Buffer.from(buf.subarray(0,end)));
     }
-    if(carry.length)yield carry.toString('utf8');
+    if(carry.length)yield [Buffer.concat(carry.reverse()).toString('utf8'),0];
   }finally{fs.closeSync(fd);}
 }
-function humanMessage(binding,session,quote,{since,until=Date.now()+1000,exact=false}){
-  const needle=JSON.stringify(quote).slice(1,-1);
+// A role alone is not provenance. Meta, replayed, compacted or relayed records repeat history or carry system or another
+// agent's text, marked on the Codex row, payload or completion item, or on the Claude Code row.
+const relayed=x=>Boolean(x&&(x.isMeta||x.isReplay||x.isSidechain||x.isCompactSummary||x.is_replay||x.is_meta||
+  x.origin?.kind&&x.origin.kind!=='human'||x.source&&x.source!=='user'&&x.source!=='human'));
+// Claude Code 2.1.334 counts these rows as words nobody typed: virtual, untyped, rewritten, woken, connector-sent or
+// harness-written rows (rowSource harness: "[Request interrupted by user]"), and turns a program or notice started
+// (turnOrigin sdk, scheduled, task_notification, auto_continuation, host_synthetic, peer, system).
+const untyped=row=>Boolean(row.isVirtual||row.textNotTyped||row.wakeupSource!==undefined||row.fromConnector||row.verifiedSlackHumanTurn||
+  row.promptRewritten&&!row.rewrittenAsKept||row.rowSource==='harness'||row.turnOrigin&&row.turnOrigin!=='human');
+// Claude Code adds its own <system-reminder> segments to a row, mostly before or after the typed text, and may put one
+// inside it. Like its own reading of the person's words, every such segment is dropped wherever it sits, leaving no
+// break of its own: a reminder neither hides the reply (36 of Jay's rows lead with one), nor speaks for him from inside
+// his text, nor splits "我不同意" so that "同意" seems to start where he broke his words.
+function typed(text){
+  return String(text).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g,'').trim();
+}
+// Modern Codex stores one input twice, with different IDs and timestamps: a retained message whose content items name
+// their provenance, and a completion event the client stamps with its client_id. blocks: the text blocks a record
+// carries; for a retained message only those it attributes to the person. Claude Code keeps what the person types while
+// it is still working as a queued prompt attachment (313 of Jay's, 2.1.205 to 2.1.347, every one origin human); another
+// chat's message comes the same way marked peer, and one without an origin may be the program's own (ci-monitor-event).
+function nativeInput(row,session,codex){
+  if(relayed(row))return;
+  if(!codex){
+    const queued=row.type==='attachment'&&row.attachment?.type==='queued_command'?row.attachment:null;
+    if(row.sessionId!==session||untyped(row)||(queued?queued.commandMode!=='prompt'||queued.origin?.kind!=='human'||relayed(queued):
+      require('./guard.cjs').inputSource(row)!=='human'))return;
+    const content=queued?queued.prompt:row.message.content;
+    const blocks=typeof content==='string'?[content]:Array.isArray(content)?content.filter(b=>b?.type==='text').map(b=>b.text):[];
+    return {words:blocks.map(typed).filter(Boolean).join('\n')};
+  }
+  const p=row.payload;
+  if(!p||p.thread_id&&p.thread_id!==session||relayed(p))return;
+  if(row.type==='event_msg'&&p.type==='user_message')return {words:p.message,legacy:true,turn:p.turn_id};
+  if(row.type==='event_msg'&&p.type==='item_completed'&&p.item?.type==='UserMessage'&&!relayed(p.item)&&
+    p.thread_id===session&&p.turn_id&&p.item.client_id&&Array.isArray(p.item.content)){
+    const blocks=p.item.content.filter(b=>b.type==='text').map(b=>b.text);
+    return {turn:p.turn_id,words:blocks.join('\n'),blocks};
+  }
+  const meta=p.internal_chat_message_metadata_passthrough,id=row.metadata?.retained_source?.id;
+  if(row.type!=='response_item'||p.type!=='message'||p.role!=='user'||!meta?.turn_id||!Array.isArray(p.content)||
+    id&&(id.turn_id!==meta.turn_id||id.role!=='user'||id.message_id!==p.id))return;
+  const blocks=p.content.filter((b,i)=>b.type==='input_text'&&meta.content_item_metadata?.[i]?.provenance?.type==='user').map(b=>b.text);
+  return {turn:meta.turn_id,blocks,original:true};
+}
+// Program-written text a platform still files as the person's: delegation and subagent notices, relayed agent messages,
+// long-task events, the reply a question form assembles around the chosen answer, a scheduled task's prompt.
+const PROGRAM=/^\s*(?:<codex_delegation>|<subagent_notification>|<system-reminder>|Message Type:|LONG_TASK_|<send_user_message_question_reply>|<scheduled-task\s)/u;
+function humanMessage(binding,session,quote,{since,until=Date.now()+1000,exact=false,current=false}){
+  quote=String(quote).trim(); // spaces around a quote never count (contract-state quoted)
+  const needle=JSON.stringify(quote).slice(1,-1),codex=binding.platform==='codex';
+  const sha=text=>crypto.createHash('sha256').update(text).digest('hex');
   for(const file of humanFiles(binding,session).reverse()){
     if(!fs.existsSync(file))continue;
-    for(const line of recentLines(file)){
-      if(!line.includes(needle))continue;
+    // legacy: matching old-format rows since the last turn start. turns: per Codex turn, the blocks each retained message
+    // gives the person, and the completions whose words match.
+    const legacy=[],turns=new Map(),turn=id=>turns.get(id)||turns.set(id,{retained:[],completed:[]}).get(id);
+    for(const [line,offset] of recentLines(file)){
+      // A line is skipped unread only when it cannot hold the quote. A Claude Code reminder inside his words is dropped
+      // before they are compared (typed), so here too, or his whole sentence around it would never be read.
+      const seen=!codex&&line.includes('<system-reminder>')?typed(line):line;
+      if(!seen.includes(needle)&&!(codex&&line.includes('"task_started"'))&&!(current&&!codex&&line.includes('"assistant"')))continue;
       let row;try{row=JSON.parse(line);}catch{continue;}
-      const at=Date.parse(row.timestamp);
-      if(!Number.isFinite(at)||at<since||at>until)continue;
-      let words;
-      if(binding.platform==='codex'){
-        if(row.type!=='event_msg'||row.payload?.type!=='user_message')continue;
-        words=row.payload.message;
-        if(typeof words!=='string'||/^\s*(?:<codex_delegation>|<subagent_notification>|Message Type: (?:MESSAGE|NEW_TASK))/u.test(words))continue;
-      }else{
-        if(row.sessionId!==session||require('./guard.cjs').inputSource(row)!=='human')continue;
-        const content=row.message.content;
-        words=typeof content==='string'?content:content.filter(block=>block.type==='text').map(block=>block.text).join('\n');
+      if(current&&!codex&&row.type==='assistant'&&!row.isSidechain&&(row.message?.stop_reason==='end_turn'||row.isApiErrorMessage))return null;
+      if(codex&&row.type==='event_msg'&&row.payload?.type==='task_started'){
+        const p=row.payload,origin=p.turn_attribution,seen=turns.get(p.turn_id);
+        if(!p.thread_id||p.thread_id===session){
+          // An old-format row names no source: only a turn the person started himself vouches for it.
+          if(!origin||origin.turn_trigger==='composer'&&!origin.initiating_agent_path&&origin.turn_id===p.turn_id)
+            for(const item of legacy)if(!item.turn||item.turn===p.turn_id)return item.proof;
+          // The message decides, not how its turn began: what Jay types while the supervisor works lands in the running
+          // turn, whether the watcher, a goal or he started it. A completion carries the client's ID but names no source,
+          // so a retained message of the same turn must give each of its text blocks to the person. The copies the
+          // platform makes itself (a fork's inherited history, a guardian review, realtime or exec input) have no
+          // completion with a client ID. Either record may stand for the time; the two are written moments apart.
+          if(seen&&(!origin||origin.turn_id===p.turn_id))for(const done of seen.completed){
+            const kept=seen.retained.find(r=>done.blocks.every(block=>r.blocks.includes(block))&&(r.proof||done.proof));
+            if(kept)return {...(kept.proof||done.proof),turnId:p.turn_id,messageSha256:done.messageSha256};
+          }
+        }
+        if(current)return null;
+        legacy.length=0;turns.delete(p.turn_id);continue;
       }
-      if(exact?words.trim()===quote:words.includes(quote))
-        return {kind:'native',session,at:new Date(at).toISOString(),source:file,sha256:crypto.createHash('sha256').update(line).digest('hex')};
+      const input=nativeInput(row,session,codex),at=Date.parse(row.timestamp);
+      if(!input)continue;
+      const proof=Number.isFinite(at)&&at>=since&&at<=until?{kind:'native',session,at:new Date(at).toISOString(),source:file,offset,sha256:sha(line)}:null;
+      if(input.original){turn(input.turn).retained.push({blocks:input.blocks,proof});continue;}
+      const words=input.words;
+      // The quote must be cut where his text breaks (contract-state quoted), the same rule as for a saved original.
+      if(typeof words!=='string'||PROGRAM.test(words)||!contracts.quoted(words,quote,exact))continue;
+      // messageSha256: the whole message the quote was taken from, as compared here; offset finds its line.
+      if(!codex){if(proof)return {...proof,messageSha256:sha(words)};continue;}
+      if(input.legacy){if(proof)legacy.push({turn:input.turn,proof:{...proof,...(input.turn?{turnId:input.turn}:{}),messageSha256:sha(words)}});continue;}
+      turn(input.turn).completed.push({blocks:input.blocks,proof,messageSha256:sha(words)});
     }
+    if(current)return null;
+    for(const item of legacy)if(!item.turn)return item.proof;
   }
   return null;
 }
@@ -162,7 +251,7 @@ function openingConfirmation(binding,statement,since=0){
   const from=Math.max(since,at),until=Math.min(Date.now()+1000,at+precision-1);
   if(!statement.external){
     const original=humanMessage(binding,binding.supervisorId,quote,{since:from,until});
-    need(original,'未在本案監督對話讀到相符的真人原話與時間；外部答覆請引用本案原件');
+    need(original,'未在本案監督對話讀到相符的真人原話與時間；外部答覆請引用本案原件。引文的頭尾要落在原話的標點、空白處或整句');
     return original;
   }
   const e=statement.external;
@@ -170,11 +259,14 @@ function openingConfirmation(binding,statement,since=0){
   need(source&&typeof e.review==='string'&&e.review.trim(),'開案外部引文須是本案登記的來源原件，並由監督核對回答人及其原意');
   review().proof(binding,source,'開案真人確認原件');
   const transcript=e.transcript?artifact(binding,e.transcript,'開案真人確認原件的逐字轉錄'):source;
-  const body=fs.readFileSync(transcript.path,'utf8');
-  const stamp=e.timestamp||statement.at,actualTime=Date.parse(stamp);
+  // As for a receipt (checkExternal): who, where and when as written or as its words, the quote as every quote from a
+  // saved original stands (contract-state findInSource).
+  const raw=fs.readFileSync(transcript.path,'utf8'),body=contracts.sourceText(transcript.path);
+  const stamp=e.timestamp||statement.at,actualTime=Date.parse(stamp),found=contracts.findInSource(transcript.path,quote,{loose:false});
   need(Number.isFinite(actualTime)&&actualTime>=from&&actualTime<=until&&
-    [e.author,e.locator,quote,stamp].every(v=>typeof v==='string'&&v.trim()&&body.includes(v)),
+    [e.author,e.locator,stamp].every(v=>typeof v==='string'&&v.trim()&&(raw.includes(v)||body.includes(v)))&&found!=='absent',
     '外部開案確認須能在原件／轉錄定位作者、位置、原話及研究後的實際時間');
+  need(found!=='cut','外部開案確認的原話在原件裡頭或尾落在字中間，可能把原意截反。請引用到標點、空白處或整句');
   return {kind:'external',at:new Date(actualTime).toISOString(),source,transcript,author:e.author,locator:e.locator,review:e.review};
 }
 function assertHuman(run,binding,contract,decision){
@@ -193,4 +285,4 @@ function assertHuman(run,binding,contract,decision){
   need(t.choice==='確認通過 '+id.slice(0,32)&&Number.isFinite(Date.parse(t.openedAt)),'真人驗收回覆識別已變動');
   need(confirmed(binding,t),'尚未在指定對話讀到真人對這份候選與結果的確認');
 }
-module.exports={inventory,atStage,prepare,assertHuman,openingConfirmation};
+module.exports={inventory,atStage,prepare,assertHuman,humanMessage,openingConfirmation,typed};

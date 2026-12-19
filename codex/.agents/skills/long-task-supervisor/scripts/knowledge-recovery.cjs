@@ -60,7 +60,8 @@ function status(run, {snapshot, state} = {}) {
   if (!tracked.length) return [];
   const binding = read(path.join(task, 'binding.json'), {});
   snapshot ??= read(path.join(task, binding.dispatchAudit?.snapshot || 'dispatch.json'), {});
-  const current = new Map((snapshot.acceptance?.items || []).map(row => [row.id, row.status]));
+  // A criterion counts as passed as on the dashboard (acceptance-audit counted): in a V4 run only by an applied ruling.
+  const current = new Map((require('./acceptance-audit.cjs').counted(task, binding, snapshot).acceptance?.items || []).map(row => [row.id, row.status]));
   const accepted = approvals(task, state);
   const ledger = read(path.join(task, FILE), {});
   return tracked.flatMap(([criterionId, items]) => {

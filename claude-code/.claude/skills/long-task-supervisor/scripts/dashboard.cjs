@@ -6,6 +6,10 @@ const FILE='監督儀表板.md';
 const clock=ms=>ms?new Date(ms).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'—';
 const ago=(ms,now)=>ms?Math.max(0,Math.round((now-ms)/60000))+' 分鐘前':'—';
 const OPEN=['FAIL','PENDING','INCONCLUSIVE','BLOCKED'];
+// How the run ended, from the watcher's own record (daemon-state.json): accepted once the final ruling is applied,
+// stopped after STOP. This page and the monitoring center read it the same way. A page that no longer updates shows
+// clock times only, since a relative time would stay frozen at the moment of the last write.
+const ended=state=>['accepted','stopped'].includes(state?.phase)?state.phase:null;
 const cell=value=>String(value??'').replace(/\|/g,'／').replace(/\s+/g,' ').slice(0,160);
 // A question push that did not get through is on the page until one does (Jay 2026-11-09, Codex parity).
 const pushLine=problem=>'- 題目推播到你手機：'+(problem?clock(Date.parse(problem.at))+' 沒送出（'+cell(problem.error).slice(0,100)+'）；每 10 分鐘自動重試，最多 3 次，監督下一則回覆會說明':'沒有失敗');
@@ -20,7 +24,7 @@ function delegatedLines(delegated=[],closing=false){
     '| 決定的事 | 監督的選擇 | 依據 | 怎麼改回 | 時間 |','|---|---|---|---|---|',
     ...shown.map(item=>'| '+cell(item.ask)+' | '+cell(item.choice)+' | '+cell(item.basis)+' | '+cell(item.revert)+' | '+clock(Date.parse(item.at))+' |')];
 }
-function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions={open:[]},pushProblem=null,queue=[],segments=null,deploys=null,lanes=null,recovery=[],recoveryError=null,now=Date.now()}){
+function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions={open:[]},pushProblem=null,queue=[],segments=null,deploys=null,lanes=null,dispositions=null,recovery=[],recoveryError=null,now=Date.now()}){
   const items=snapshot?.acceptance?.items||[],passed=items.filter(item=>item.status==='PASS').length;
   const open=items.filter(item=>OPEN.includes(item.status)),settings=state.executorSettings;
   const pending=state.pending?state.pending.id+'（'+state.pending.kind+(state.pending.reasons?'：'+state.pending.reasons.join('、'):'')+'）':'無';
@@ -33,12 +37,18 @@ function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions
   const lines=['# 監督儀表板','','更新時間：'+clock(now)+'（台北）','','## 監看','',
     '- 背景監看：'+(alive?'運作中':'已停止')+'（狀態 '+(state.phase||'—')+(paused?'，使用者暫停中':'')+'）',
     '- 監督保持載入：'+(hold?'運作中':'未掛（監督可能在交出事件時被 App 暫停而叫不醒，監督下次醒來會補掛）'),
-    '- 執行對話最後一次交回進度：'+clock(state.lastRealEventAt)+'（'+ago(state.lastRealEventAt,now)+'）',
+    '- 執行對話最後一次交回進度：'+clock(state.lastRealEventAt)+(ended(state)?'':'（'+ago(state.lastRealEventAt,now)+'）'),
     '- 等監督處理：'+pending+(queue.length?'；另有 '+queue.length+' 個執行端事件排隊，依送出先後送到':''),'- 執行對話權限：'+permission,'- 執行對話模型：'+model,'- 額度限速：'+limit,'- 平台錯誤：'+failed,pushLine(pushProblem)];
   const shared=state.sharedQuota?.stops||[];
   if(shared.length)lines.push(...shared.map(entry=>'- '+require('./shared-account-quota.cjs').describePause(entry)));
-  if(state.instruction){const due=state.instruction.sentAt+state.instruction.deadlineMs*((state.instruction.misses||0)+1);
-    lines.push('- 等執行端回應的指示：'+state.instruction.what.slice(0,80)+'（期限 '+clock(due)+'）');}
+  // A shared-account round that did not finish, or finished with a ledger problem or a failed pause or resume (#048).
+  const round=state.sharedQuota,problems=round?.error?[round.error+'。背景監看會再試']:require('./shared-account-quota.cjs').actionProblems(round?.actions);
+  if(problems.length)lines.push('- '+clock(round.at)+' 共用帳號額度複查：'+problems.join('。'));
+  // An accepted task waits on nothing, and the watcher ends with it: its last write is the closing page (r4_e2e E2E-3).
+  // Older runs show it too, since it only drops a reminder that no longer holds (r5 R5-CD-2).
+  if(ended(state)==='accepted')lines.push('- 結案：'+clock(Date.parse(state.acceptedAt))+' 驗收通過，任務已結案；背景監看隨之結束，本頁停在結案時的內容，之後不再更新。');
+  else if(state.instruction){const due=state.instruction.sentAt+state.instruction.deadlineMs*((state.instruction.misses||0)+1);
+    lines.push('- 等執行端回應的指示：'+state.instruction.what.slice(0,80)+'（期限 '+clock(due)+(ended(state)?'，監看已停止，期限不再追蹤':'')+'）');}
   // Jay's decisions from the run ledger: the same list the supervisor asks once (Jay 2026-10-14).
   const waiting=pendingDecisions.open||[];
   lines.push('','## 待你決定（'+waiting.length+' 項）','');
@@ -55,6 +65,9 @@ function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions
   // Every lane of the task with its watcher (Jay 2026-12-02), when there is more than main.
   if(lanes?.length>1)lines.push('','## 執行線（共 '+lanes.length+' 條）','','| 線 | 執行對話 | 自己的測試環境 | 背景監看 | 最後讀取 |','|---|---|---|---|---|',
     ...lanes.map(lane=>'| '+lane.id+(lane.id==='main'?'（整合線）':'')+' | '+lane.executorId+' | '+(lane.environment||'—')+' | '+(lane.phase||'—')+' | '+(lane.lastReadAt||'—')+' |'));
+  // Each lane's open ruling on a shared review, until that lane's own executor confirms it (R5L-1).
+  if(dispositions?.length)lines.push('','## 分線處置未結（共 '+dispositions.length+' 筆）','',
+    ...dispositions.map(row=>'- '+require('./lane-coordination.cjs').label(row)+'：'+cell(row.instruction)));
   if(segments?.length)lines.push('','## 區段進度（共 '+segments.length+' 段，已全部通過 '+segments.filter(item=>item.passed.length===item.criteria.length).length+' 段）','',
     '| 區段 | 通過／條文 | 依賴 | 部署 |','|---|---|---|---|',...segments.map(item=>'| '+item.id+(item.title?' '+cell(item.title):'')+(item.lane?'（線 '+item.lane+'）':'')+' | '+item.passed.length+'／'+item.criteria.length+' | '+(item.dependsOn.join('、')||'—')+' | '+deployCell(deploys?.[item.id])+' |'));
   // Deploys per segment, from the mainline's commands and the deploy-check each used up (segment-tests.cjs deployStats).
@@ -84,13 +97,30 @@ function render({binding,state,snapshot,paced,alive,hold,paused,pendingDecisions
   return lines.join('\n')+'\n';
 }
 const deployCell=entry=>entry?entry.count+' 次，'+entry.minutes+' 分鐘':'—';
+// The open rulings per lane (lane-coordination): every lane's on main's page, a lane's own on its page.
+function dispositions(run){
+  const lane=require('./lanes.cjs').laneOf(run);
+  return require('./lane-coordination.cjs').open(run).filter(row=>row.disposition&&(!lane||row.owner===lane.id));
+}
 function write(run,args){
   // An outage notice from watch-health.cjs stays at the top until the watch works again.
+  // What this page counts as passed (acceptance-audit counted): in a V4 run only an applied ruling (r4_e2e E2E-1).
+  const snapshot=require('./acceptance-audit.cjs').counted(run,args.binding,args.snapshot);
   const file=path.join(run,FILE),body=require('./watch-health.cjs').withBanner(render({pendingDecisions:ledger.view(run,args.state),pushProblem:ledger.pushProblem(run),queue:queued(run),
-    segments:require('./segments.cjs').progress(require('./segments.cjs').read(run),args.snapshot?.acceptance?.items),lanes:require('./lanes.cjs').overview(run),
+    segments:require('./segments.cjs').progress(require('./segments.cjs').read(run),snapshot?.acceptance?.items),lanes:require('./lanes.cjs').overview(run),dispositions:dispositions(run),
     deploys:require('./segment-tests.cjs').deployStats(run),
-    ...(require('./lanes.cjs').laneOf(run)?{}:require('./knowledge-recovery.cjs').view(run,args)),...args}),run);
+    ...(require('./lanes.cjs').laneOf(run)?{}:require('./knowledge-recovery.cjs').view(run,args)),...args,snapshot}),run);
   fs.writeFileSync(file+'.tmp',body);fs.renameSync(file+'.tmp',file);
+  try{
+    if(args.binding?.workflowRevision===4)require('./dashboard-center.cjs').register(run);
+  }catch{console.error('監控中心未能登記任務，可在啟動站台時指定任務目錄。');}
   return file;
 }
-module.exports={FILE,render,write};
+module.exports={FILE,render,write,ended};
+
+if(require.main===module&&process.argv[2]==='serve')require('./dashboard-center.cjs').serve(process.argv.slice(3));
+// Removes one monitoring-center registration on request, e.g. after its task folder was deleted.
+if(require.main===module&&process.argv[2]==='unregister'){
+  try{console.log(JSON.stringify(require('./dashboard-center.cjs').unregister(process.argv[3])));}
+  catch(error){console.error(error.message);process.exitCode=1;}
+}

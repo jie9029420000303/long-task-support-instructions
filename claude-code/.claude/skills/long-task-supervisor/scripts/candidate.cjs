@@ -7,28 +7,27 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
 const { hash, need } = require('./guard.cjs');
-const USAGE='Usage: candidate.cjs ABSOLUTE_RUN ABSOLUTE_STATE_DIR PACKAGE_ID[,PACKAGE_ID...] ABSOLUTE_MANIFEST [--source ABSOLUTE_REPO COMMIT | --not-git REVISION] [--review ABSOLUTE_REVIEW_JSON] ABSOLUTE_FILE [ABSOLUTE_FILE ...]';
+const USAGE='Usage: candidate.cjs ABSOLUTE_RUN ABSOLUTE_STATE_DIR PACKAGE_ID[,PACKAGE_ID...] ABSOLUTE_MANIFEST [--source ABSOLUTE_REPO COMMIT | --not-git REVISION] [--review ABSOLUTE_REVIEW_JSON] ABSOLUTE_FILE [ABSOLUTE_FILE ...]。只交原件請在 --review 檔填 evidenceOnly:true、逐條 intent 和 evidence；部分成果填 remaining 及 partial（verified、gap、owner），不能用來交程式或結案。';
 let created=null;
 try {
   const [run,stateDir,ids,manifest,...files]=process.argv.slice(2);
+  need([run,stateDir,manifest].every(value=>path.isAbsolute(value||''))&&ids&&files.length>0,USAGE+
+    '。送審要寫明這一版屬於哪些工作包（PACKAGE_ID，多個用逗號分隔），工具會把版本登記到這些工作包，監督才能逐包裁決');
+  const binding=JSON.parse(fs.readFileSync(path.join(run,'binding.json'),'utf8'));
   let source;
   const scopeAt=files.indexOf('--review');
   let input=scopeAt<0?null:JSON.parse(fs.readFileSync(files.splice(scopeAt,2)[1],'utf8'));
   if(files[0]==='--source'){
     const [,repo,ref]=files.splice(0,3);
-    need(path.isAbsolute(repo||'')&&/^[a-f0-9]{7,64}$/.test(ref||''),USAGE);
-    const commit=execFileSync('git',['-C',repo,'rev-parse','--verify',ref+'^{commit}'],
-      {encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
-    source={repo:fs.realpathSync(repo),commit};
+    // resolveSource checks the spelling with the shared rule and says what to write (R7P-1, /root 2026-12-18).
+    need(path.isAbsolute(repo||'')&&ref?.trim(),USAGE);
+    source=require('./acceptance-audit.cjs').resolveSource(run,binding,repo,ref);
   }else if(files[0]==='--not-git'){
     const [,revision]=files.splice(0,2);
     need(revision?.trim(),USAGE);
     source={revision};
   }
-  need([run,stateDir,manifest].every(value=>path.isAbsolute(value||''))&&ids&&files.length>0,USAGE+
-    '。送審要寫明這一版屬於哪些工作包（PACKAGE_ID，多個用逗號分隔），工具會把版本登記到這些工作包，監督才能逐包裁決');
-
-  const binding=JSON.parse(fs.readFileSync(path.join(run,'binding.json'),'utf8'));
+  need(files.length>0,USAGE);
   const snapshotFile=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
   const snapshot=fs.existsSync(snapshotFile)?JSON.parse(fs.readFileSync(snapshotFile,'utf8')):{};
   let packageIds=ids.split(',').map(id=>id.trim());

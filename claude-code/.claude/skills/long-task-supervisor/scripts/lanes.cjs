@@ -34,7 +34,7 @@ function registry(task){return read(path.join(task,REGISTRY),null)||{limit:1,con
 // snapshot (where the dashboard counts it too). A table about to be written is checked against the same snapshot.
 function passedSegments(run,table=require('./segments.cjs').read(run)){
   const task=taskRun(run),main=read(path.join(task,'binding.json'),{}),segments=require('./segments.cjs');
-  const items=read(path.join(task,main.dispatchAudit?.snapshot||'dispatch.json'),{})?.acceptance?.items||[];
+  const items=require('./acceptance-audit.cjs').effectiveItems(task,read(path.join(task,main.dispatchAudit?.snapshot||'dispatch.json'),{}));
   return new Set((segments.progress(table,items)||[]).filter(item=>item.passed.length===item.criteria.length).map(item=>item.id));
 }
 // A lane whose segment has passed ends: its watcher stops and its seat frees. The conversation stays, not archived, so the
@@ -48,11 +48,11 @@ function finish(run){
   if(!assigned.length)return false;
   const legacy=assigned.length>1&&assigned.some(s=>s.id!==lane.id);
   const task=taskRun(run),main=read(path.join(task,'binding.json'),{});
-  const items=read(path.join(task,main.dispatchAudit?.snapshot||'dispatch.json'),{})?.acceptance?.items||[];
+  const items=require('./acceptance-audit.cjs').effectiveItems(task,read(path.join(task,main.dispatchAudit?.snapshot||'dispatch.json'),{}));
   const accepted=new Set(items.filter(i=>['PASS','EXCLUDED'].includes(i.status)).map(i=>i.id));
   if(!assigned.every(s=>passed.has(s.id)||legacy&&s.criteria.every(id=>accepted.has(id)||require('./lane-delivery.cjs').transferred(run,s.id,id))))return false;
   const reservation=registry(task).lanes.find(l=>l.id===lane.id)?.seat;
-  if(reservation?.state==='reserved'||reservation?.requests?.length)return false;
+  if(reservation?.state==='reserved'||reservation?.requests?.length||require('./action-reservations.cjs').pending(run).length)return false;
   const pending=require('./lane-delivery.cjs').pending(run);
   if(pending.actionable.length||pending.waiting.length||require('./lane-coordination.cjs').open(run).some(i=>i.owner===lane.id))return false;
   const binding=read(path.join(run,'binding.json'),{}),packages=read(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),{})?.packages||{};
@@ -72,34 +72,53 @@ function readySegments(run){
   const free=schedule.available(task,value),table=require('./segments.cjs').read(run)||[];
   if(!table.length||schedule.holds(task))return {segments:[],free};
   const state=require('./segment-actions.cjs').view(task,table);
-  return {segments:schedule.freshSegments(task,table,state),free};
+  const starts=schedule.starts(task,table,state);
+  return read(path.join(task,'binding.json'),{}).workflowRevision===4?{...starts,free}:{segments:starts.segments,free};
 }
 // Every lane of the task with its folder and executor, main first.
 function all(run){
   const task=taskRun(run),main=read(path.join(task,'binding.json'),{});
   return [{id:MAIN,run:task,executorId:main.executorId,...(main.executorDesktopId?{executorDesktopId:main.executorDesktopId}:{}),environment:null},...registry(task).lanes];
 }
-// Writers of a shared read-modify-write record wait for each other; a lock left by a dead writer is taken over after a minute.
+// Writers of a shared read-modify-write record wait for each other. A lock appears with its writer already named: the pid
+// is written to a file of the writer's own, which is linked to the lock's name, and the link fails while another writer
+// holds it (decision-commit publishes the same way). The lock used to be created empty and written next, so a writer ended
+// between the two left a lock naming nobody, and every writer waited a minute for it (r6 R6L-10, under the full suite).
+// A lock whose writer has ended is taken over at once: a watcher ended by a signal inside its locked section leaves the
+// file behind (r6 R6L-9). A lock naming nobody can only be one an older version left, and is taken over at once too.
 const held=new Set();
 function withTaskLock(run,name,work){
   const file=taskFile(run,name),until=Date.now()+15000,sleeper=new Int32Array(new SharedArrayBuffer(4));
   if(held.has(file))return work();
-  for(;;){
-    try{fs.writeFileSync(file,JSON.stringify({pid:process.pid,at:Date.now()})+'\n',{flag:'wx'});break;}
-    catch(error){
-      if(error.code!=='EEXIST')throw error;
-      const owner=read(file,null);
-      let stamp;try{stamp=fs.statSync(file).mtimeMs;}catch(error){if(error.code==='ENOENT')continue;throw error;}
-      if(Date.now()-(owner?.at||stamp)>60000){
-        let alive=false;if(owner?.pid)try{process.kill(owner.pid,0);alive=true;}catch(e){alive=e.code!=='ESRCH';}
+  const mine=file+'.'+process.pid+'.tmp';
+  fs.writeFileSync(mine,JSON.stringify({pid:process.pid,at:Date.now()})+'\n');
+  try{
+    for(;;){
+      try{fs.linkSync(mine,file);break;}
+      catch(error){
+        if(error.code!=='EEXIST')throw error;
+        let owner=null;try{owner=JSON.parse(fs.readFileSync(file,'utf8'));}catch(e){if(e.code==='ENOENT')continue;}
+        let alive=Boolean(owner?.pid);if(alive)try{process.kill(owner.pid,0);}catch(e){alive=e.code!=='ESRCH';}
         if(!alive){try{fs.unlinkSync(file);}catch{}continue;}
+        need(Date.now()<until,'Another writer holds '+file+'（pid '+owner.pid+' 還在執行）。下一步：稍候用同一個指令重跑，持有的程序一直不結束時先查它是否卡住。');
+        Atomics.wait(sleeper,0,0,50);
       }
-      need(Date.now()<until,'Another writer holds '+file);
-      Atomics.wait(sleeper,0,0,50);
     }
-  }
+  }finally{try{fs.unlinkSync(mine);}catch{}}
   held.add(file);
   try{return work();}finally{held.delete(file);try{fs.unlinkSync(file);}catch{}}
+}
+// binding.json of the task and of every lane is read, changed and written under one lock, the task's contract-update.lock
+// that amendments already hold to write it. A new lane, add-root and attach-dispatch used other locks or none, so a copy
+// read before another writer's change was written back over it (r4_intake_formats 3, a root registered while a lane
+// opened was missing from that lane).
+const BINDING_LOCK='contract-update.lock';
+function updateBinding(run,change){
+  return withTaskLock(taskRun(run),BINDING_LOCK,()=>{
+    const file=path.join(run,'binding.json'),value=JSON.parse(fs.readFileSync(file,'utf8')),result=change(value);
+    save(file,value);
+    return result;
+  });
 }
 // How many lanes Jay confirmed (Jay 2026-12-02 2A): at the opening interview, or later for a running task (4A).
 function confirm(run,input){return withTaskLock(taskRun(run),'lane-schedule.lock',()=>confirmLocked(run,input));}
@@ -127,7 +146,8 @@ function addLocked(run,input,criterionIds,executor){
   need(typeof executor.executorId==='string'&&executor.executorId&&!others.includes(executor.executorId),'executorId 要是這條線自己的執行對話，不能跟其他線或監督相同');
   need(open(task).length+2<=value.limit,'Jay 確認的線數是 '+value.limit+'，已經有 '+(open(task).length+1)+' 條在做；等區段通過空出位置，或先用 supervise.cjs lanes 記下 Jay 確認的新線數');
   need(input.environment===undefined||input.environment===null||(/^ENV-/.test(input.environment)&&criterionIds.includes(input.environment)),'environment 寫契約環境表裡這條線專用測試環境的條文 ID（ENV- 開頭）');
-  if(segment.actions||segment.dependsOn?.length){
+  if(main.workflowRevision===4)need(!require('./lane-schedule.cjs').holds(task),'暫停或停止中不得開線');
+  if(segment.actions||segment.dependsOn?.length||main.workflowRevision===4){
     const state=require('./segment-actions.cjs').view(task,table);
     need(require('./lane-schedule.cjs').freshSegments(task,[segment],state).length,'區段尚無具備前置的已授權開工項');
   }
@@ -136,13 +156,18 @@ function addLocked(run,input,criterionIds,executor){
   fs.mkdirSync(dir,{recursive:true});
   for(const name of ['contract.json','login-sites.json','格式摘要.md',...SWITCHES])if(fs.existsSync(path.join(task,name)))fs.copyFileSync(path.join(task,name),path.join(dir,name));
   for(const [name,content] of Object.entries(executor.files||{}))fs.writeFileSync(path.join(dir,name),content);
-  // The task's amendment hash stays in the run folder only (contractState).
-  const environment=input.environment||null,fields=executor.binding(dir),{contractStateSha256:taskOnly,...shared}=main;
-  save(path.join(dir,'binding.json'),{...shared,...fields,executorId:executor.executorId,allowedRoots:main.allowedRoots.concat(dir),createdAt:new Date().toISOString(),
-    lane:{id:input.id,task,integratorId:main.executorId,environment}});
+  const environment=input.environment||null,fields=executor.binding(dir);
   save(path.join(dir,'daemon-state.json'),executor.state);
   const lane={id:input.id,run:dir,executorId:executor.executorId,...(fields.executorDesktopId?{executorDesktopId:fields.executorDesktopId}:{}),environment,addedAt:new Date().toISOString()};
-  value.lanes.push(lane);save(path.join(task,REGISTRY),value);
+  // The lane copies the task's binding as it is under the binding lock and joins the registry before the lock is let go.
+  // An add-root that ran before leaves its root in the copy, and one that runs after finds this lane among those to write.
+  // The task's amendment hash stays in the run folder only (contractState).
+  withTaskLock(task,BINDING_LOCK,()=>{
+    const {contractStateSha256:taskOnly,...shared}=JSON.parse(fs.readFileSync(path.join(task,'binding.json'),'utf8'));
+    save(path.join(dir,'binding.json'),{...shared,...fields,executorId:executor.executorId,allowedRoots:shared.allowedRoots.concat(dir),createdAt:new Date().toISOString(),
+      lane:{id:input.id,task,integratorId:main.executorId,environment}});
+    value.lanes.push(lane);save(path.join(task,REGISTRY),value);
+  });
   segments.write(run,table.map(item=>item.id===input.id?{...item,lane:input.id}:item),criterionIds);
   return lane;
 }
@@ -163,7 +188,11 @@ function route(run,binding,event){
     if(!lane&&event.deliveryId&&event.resultId){
       let result;
       try{result=require('./lane-delivery.cjs').route(run,event);}catch(err){return {target:binding.executorId,key:'lane-result-invalid-'+event.id,prompt:err.message};}
-      const target=all(run).find(line=>line.id===result.lane)?.executorId;
+      const owner=all(run).find(line=>line.id===result.lane),target=owner?.executorId;
+      // Record first. A yielded owner gets the same result through its seat, never a parallel wake.
+      const schedule=require('./lane-schedule.cjs');
+      if(owner&&(binding.workflowRevision===4||schedule.holds(run)||schedule.seat(owner)!=='active'||fs.existsSync(path.join(owner.run,'STOP'))))
+        return {deferred:true,key:'lane-result-'+result.id+'-'+result.resultId};
       if(!target)return {target:binding.executorId,key:'lane-result-owner-'+event.id,prompt:'代測原線資料缺漏，讀原線的交接紀錄'};
       return {target,key:'lane-result-'+result.id+'-'+result.resultId,prompt:'LONG_TASK_LANE_RESULT：區段提交 '+result.commit+' 的條文 '+result.criterion+' 有代測回執。以 lane-delivery.cjs status 查看實跑版與原件，核對實跑行為、設定及依賴，再於原線 ack（id '+result.id+'、resultId '+result.resultId+'、applicability）。只在組合後發生或來源未明的問題由整合線定位。'};
     }
@@ -202,5 +231,5 @@ function reworkTargets(run,binding,decision){
 }
 // Each lane with its watcher's phase and last read, for the dashboard of main.
 function overview(run){return all(run).map(lane=>{const state=read(path.join(lane.run,'daemon-state.json'),{});return {...lane,phase:state.phase||null,lastReadAt:state.lastReadAt||null};});}
-module.exports={MAIN,TASK_FILES,overview,SWITCHES,laneOf,taskRun,taskFile,contractState,registry,all,withTaskLock,confirm,add,setSwitch,clearSwitch,targets,route,reworkTargets,
+module.exports={MAIN,TASK_FILES,overview,SWITCHES,laneOf,taskRun,taskFile,contractState,registry,all,withTaskLock,BINDING_LOCK,updateBinding,confirm,add,setSwitch,clearSwitch,targets,route,reworkTargets,
   passedSegments,finish,reopen,open,readySegments};

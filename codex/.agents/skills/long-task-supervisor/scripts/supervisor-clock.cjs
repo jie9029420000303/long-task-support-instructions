@@ -67,25 +67,31 @@ function commandKind(command){
   if(parts.some(part=>/^sleep\s+\d/.test(part))&&(/^sleep\b/.test(first)||parts.some(part=>/^(?:while|until)\b/.test(part))))return 'sleep';
   return parts.some(part=>EDIT_COMMAND.test(part))?'edit':null;
 }
-// An exec cell often builds the patch text in code ("*** Add File: " + dir + "/x.md\n" or `*** Add File: ${dir}/x.md`), so
-// what follows the marker is code (2026-11-27 工區 E: work package and evidence .md files were taken for code edits). Only
-// the literal end after the last quote or ${...} is known text of the path, and it keeps the extension. A name that is all
-// variables cannot be judged and is left out.
-// A collect result the mainline writes for dispatch.cjs ("status":{"list":…} or "verdict":{…}) is data for the dispatch
-// tool wherever it is put (2026-11-27 工區 E 14:28: /tmp/c16-result.json was taken for a code edit; Jay decision 41).
-const DISPATCH_RESULT=/"status"\s*:\s*\{[\s+]*"list"\s*:|"verdict"\s*:\s*\{/;
-function patchFiles(text){
-  const source=String(text||''),markers=[...source.matchAll(/\*\*\* (?:Update|Add|Delete) File: ([^\n\\]+?)\s*(?=\\n|\n|$)/g)];
+// Nested exec calls build paths at runtime. Only FileChange has the resolved
+// destination; an unresolved expression is a lead, never an absolute suffix.
+// A collect result is the dispatch tool's data even outside the run directory. Only a whole added document in the
+// collect format counts (work-package.cjs collectResult); an update hunk shows no whole document.
+function patchFiles(text,observed){
+  const source=String(text||''),markers=[...source.matchAll(/\*\*\* (Update|Add|Delete) File: ([^\n\\]+?)\s*(?=\\n|\n|$)/g)];
   return markers.map((match,at)=>{
-    const file=match[1].replace(/^.*["'\x60}]/,'').trim();
+    const dynamic=/\$\{|["'\x60]\s*\+/.test(match[2]);
+    if(dynamic&&(observed||/\.jsonl?$/i.test(match[2])))return {unresolved:true};
+    const file=dynamic?match[2].replace(/^.*["'\x60}]/,'').trim():match[2].trim();
+    if(match[1]!=='Add')return file;
     const body=source.slice(match.index+match[0].length,markers[at+1]?.index??source.length).replace(/\\(["n])/g,(all,c)=>c==='n'?'\n':'"');
-    return /\.json$/i.test(file)&&DISPATCH_RESULT.test(body)?'':file;
+    const lines=body.split('\n').slice(1),end=lines.findIndex(line=>line.startsWith('*** '));
+    const added=lines.slice(0,end<0?lines.length:end);
+    while(added.length&&!added.at(-1))added.pop();
+    return added.every(line=>line.startsWith('+'))&&require('./work-package.cjs').collectResult(file,added.map(line=>line.slice(1)).join('\n'))?'':file;
   }).filter(Boolean);
 }
 function selfWorkOf(payload){
   const out=[];
   const input=payload.type==='custom_tool_call'?String(payload.input||''):payload.type==='function_call'?String(payload.arguments||''):'';
-  if(payload.name==='apply_patch'||/apply_patch\s*\(/.test(input))for(const file of patchFiles(input))out.push({kind:'edit',item:file});
+  if(payload.name==='apply_patch'||/apply_patch\s*\(/.test(input))for(const file of patchFiles(input,payload.call_id)){
+    if(file.unresolved)out.push({kind:'unresolved',item:'檔案路徑待核實',callId:payload.call_id});
+    else out.push({kind:'edit',item:file});
+  }
   for(const command of commandsOf(payload)){
     const kind=commandKind(command);
     if(kind)out.push({kind,item:command.replace(/\s+/g,' ').trim().slice(0,160),...(kind==='edit'&&require('./work-package.cjs').bookkeeping(command.trim())?{bookkeeping:true}:{})});
@@ -98,9 +104,29 @@ function selfWorkOf(payload){
 // run directory or a work package folder.
 const NOT_CODE=/\.(?:md|markdown|txt|log|png|jpe?g|gif|webp|pdf|csv)$/i;
 function selfWorkHits(work,run,workPackageDirectory){
-  const inside=(file,root)=>Boolean(root)&&path.isAbsolute(file)&&(file===root||file.startsWith(root+path.sep));
-  return (work?.hits||[]).filter(hit=>hit.kind!=='edit'||!(hit.bookkeeping||require('./work-package.cjs').bookkeeping(hit.item,run,workPackageDirectory)||NOT_CODE.test(hit.item)&&!/\s/.test(hit.item)||inside(hit.item,run)||inside(hit.item,workPackageDirectory)||
-    /(?:^|\/)(?:wp|evidence|證據)[^/]*\//i.test(hit.item)));
+  return (work?.hits||[]).filter(hit=>hit.kind!=='unresolved'&&(hit.kind!=='edit'||!(
+    hit.bookkeeping||require('./work-package.cjs').bookkeeping(hit.item,run,workPackageDirectory)||
+    NOT_CODE.test(hit.item)&&!/^(?:sed|perl|git)\s/.test(hit.item))));
+}
+function changedFiles(work,payload,at,cwd){
+  const item=payload.item;
+  if(!work||payload.type!=='item_completed'||item?.type!=='FileChange'||item.status!=='completed'||
+     !item.changes||payload.turn_id&&payload.turn_id!==work.turnId)return;
+  const files=Object.entries(item.changes);
+  // exec tool ids may differ from the FileChange id. Keep every changed file
+  // in this turn and only settle as many pending expressions as were resolved.
+  for(const [raw,change] of files){
+    const file=path.isAbsolute(raw)?raw:cwd?path.resolve(cwd,raw):null;
+    if(!file){(work.unresolved||=[]).push({at,id:item.id});continue;}
+    const direct=work.hits.findIndex(h=>h.kind==='edit'&&h.item===file&&!h.receipt);
+    if(direct>=0)work.hits.splice(direct,1);
+    else work.unresolved?.shift();
+    if(require('./work-package.cjs').collectResult(file,change?.content))continue;
+    for(const target of [file,change?.move_path].filter(Boolean)){
+      if(!work.hits.some(h=>h.receipt===item.id&&h.item===target))
+        work.hits.push({kind:'edit',item:target,receipt:item.id,at});
+    }
+  }
 }
 function selfWorkPrompt(hits){
   const name={edit:'改程式或設定',test:'跑測試',sleep:'自己等待'};
@@ -134,6 +160,7 @@ function trackTools(state,row,boundAt=0,sourceFile=null,sourceOffset=null){
   }
   if(row.type==='event_msg' && payload.type==='task_complete' && state.workerMailTurn && state.workerMailTurn.id===payload.turn_id &&
      require('./worker-handoff.cjs').isUnreadable(payload.error))state.workerMailTurn.unreadable=true;
+  if(row.type==='event_msg'&&Date.parse(at)>=boundAt)changedFiles(state.selfWork,payload,at,state.executorCwd);
   // A permission mode is context, not evidence that any operation was rejected.
   if(row.type==='turn_context'&&payload.cwd)state.executorCwd=payload.cwd;
   const applied=row.type==='turn_context'?payload:row.type==='event_msg'&&payload.type==='thread_settings_applied'?payload.thread_settings||{}:null;
@@ -162,7 +189,10 @@ function trackTools(state,row,boundAt=0,sourceFile=null,sourceOffset=null){
     if(state.platformError&&workAt>state.platformError.since){state.platformErrorHandledSince=state.platformError.since;state.platformError=null;}
   }
   if(row.type==='response_item'&&['custom_tool_call','function_call'].includes(payload.type)){
-    if(state.selfWork&&Date.parse(at)>=boundAt)for(const hit of selfWorkOf(payload))if(state.selfWork.hits.length<20)state.selfWork.hits.push({...hit,at});
+    if(state.selfWork&&Date.parse(at)>=boundAt)for(const hit of selfWorkOf(payload)){
+      if(hit.kind==='unresolved')(state.selfWork.unresolved||=[]).push({callId:hit.callId,at});
+      else if(state.selfWork.hits.length<20)state.selfWork.hits.push({...hit,at});
+    }
     // The mainline's own image builds, counted per segment on the dashboard (Jay 2026-11-28 3A).
     if(Date.parse(at)>=boundAt&&pace.imageCommand(payload)){const builds=state.imageBuilds||=[];builds.push({at,by:'executor'});if(builds.length>300)builds.splice(0,builds.length-300);}
     // The mainline's database writes, matched against the production hosts by the watcher (native-watch productionWriteNotice).
@@ -170,7 +200,7 @@ function trackTools(state,row,boundAt=0,sourceFile=null,sourceOffset=null){
     if(write){const writes=state.dbWrites||=[];writes.push({at,turnId:state.selfWork?.turnId||null,...write});if(writes.length>20)writes.splice(0,writes.length-20);}
     // The mainline's deploys, by the commands registered in deploy.json, each command the shell runs judged on its own
     // (segment-tests.cjs deployHit; native-watch deployNotice; the dashboard counts them per segment).
-    const deployed=Date.parse(at)>=boundAt&&state.deployCommands?.length?segmentTests.deployHit(commandsOf(payload).flatMap(shellCommands),state.deployCommands):null;
+    const deployed=Date.parse(at)>=boundAt&&state.deployCommands?.length?segmentTests.deployHit(commandsOf(payload),state.deployCommands,shellCommands):null;
     if(deployed){const list=state.deploys||=[];list.push({at,callId:payload.call_id,turnId:state.selfWork?.turnId||null,command:deployed});if(list.length>300)list.splice(0,list.length-300);}
     const items=state.callItems||={};items[payload.call_id]=workItem(payload);
     const keys=Object.keys(items);if(keys.length>50)for(const key of keys.slice(0,keys.length-50))delete items[key];
@@ -313,8 +343,7 @@ function paceNow(run,binding,state,snapshot=snapshotOf(run,binding)){return pace
 function overdueTier(item){return [...OVERDUE_TIERS].reverse().find(tier=>item.ratio>=tier)??null;}
 // Sleep does not count toward the hour without an event, as it does not count toward a package's elapsed time.
 function awakeSince(state,from,nowMs=Date.now()){
-  const slept=(state.sleeps||[]).reduce((sum,item)=>sum+Math.max(0,Math.min(nowMs,Date.parse(item.to))-Math.max(from,Date.parse(item.from))),0);
-  return nowMs-from-slept;
+  return nowMs-from-require('./pace.cjs').sleptWithin(state.sleeps,from,nowMs);
 }
 let lastClockAt=0;
 // force: the executor's turn just ended, so a failed turn is read now instead of up to a minute later.
@@ -353,14 +382,15 @@ function check(run,binding,state,force=false){
   const stuck=blockedTools(state),blocked=stuck.filter(item=>once('blocked:'+item.id));
   // Once per resource and set of packages that could start on it now: a package starting or ending elsewhere no longer
   // re-wakes (2026-10-14/15 IA: the old key held the used count, 19 wakes and 15 observed).
-  const resources=pace.resourceUse(snapshot).filter(item=>item.free>0&&item.waiting.length&&once('resource:'+item.key+':'+[...item.waiting].sort().join(',')));
+  const resources=pace.resourceNotices(snapshot,announced,once);
   const repeated=Object.entries(state.failedCommands||{}).filter(([,item])=>item.count>=REPEAT_FAILURES&&!item.announced);
   for(const [,item] of repeated)item.announced=now();
   // A checked wait on Jay's approval already says what is missing: asking again every hour only spends turns.
   const waitingUser=state.checkedWait?.kind==='user_approval';
   // The idle and hourly reviews stay quiet only while that wait names why every open criterion depends on a pending
-  // item (Jay 2026-11-13: work unrelated to his answer goes on); see checked-wait.cjs silencesIdle.
-  const idleSilenced=waitingUser&&require('./checked-wait.cjs').silencesIdle(state.checkedWait,snapshot,
+  // item (Jay 2026-11-13: work unrelated to his answer goes on); see checked-wait.cjs silencesIdle. A criterion counts
+  // as on the dashboard (acceptance-audit counted): in a V4 run an executor's own PASS is still open.
+  const idleSilenced=waitingUser&&require('./checked-wait.cjs').silencesIdle(state.checkedWait,require('./acceptance-audit.cjs').counted(run,binding,snapshot),
     new Set(require('./pending-decisions.cjs').view(run,state).open.map(item=>item.key)));
   // A recognizable long-test call is a single lead for cross-checking, not proof that work can be parallelized.
   // It is independent of readyPackages and does not change the existing busy/idle suppression rules.
@@ -395,7 +425,7 @@ function check(run,binding,state,force=false){
   // review shows the set in brief.allBlocked; the clock wakes the supervisor once per set, and only when no ruling on an
   // executor event came while the set stood, as when the executor waits inside a turn. Waiting on Jay's approval does
   // not silence it: that is the wait it is for.
-  const blockedSet=require('./dispatch-audit.cjs').allBlocked(snapshot);
+  const blockedSet=require('./dispatch-audit.cjs').allBlocked(snapshot,run,binding);
   let allBlocked=null;
   if(blockedSet){
     const key='all_blocked:'+crypto.createHash('sha256').update(blockedSet.packages.map(item=>item.id+'='+item.kind).sort().join('\n')).digest('hex').slice(0,16);
@@ -408,17 +438,7 @@ function check(run,binding,state,force=false){
   // them no real event and no snapshot update since it was sent.
   // Action closes it even while Jay's approval is awaited; only the overdue notice waits (2026-10-11 A: an instruction
   // acted on at 23:17 stayed open behind an approval wait and would have fired as overdue the moment Jay switched).
-  let instructionOverdue=null;const sent=state.instruction;
-  if(sent){
-    const acted=require('./instructions.cjs').acted(run,sent,state,snapshot);
-    if(acted)state.instruction=null;
-    else if(!waitingUser&&awakeSince(state,sent.sentAt)>=sent.deadlineMs*((sent.misses||0)+1)){
-      sent.misses=(sent.misses||0)+1;
-      instructionOverdue={eventId:sent.eventId,what:sent.what,doneWhen:sent.doneWhen,minutes:Math.round(awakeSince(state,sent.sentAt)/60000),misses:sent.misses,
-        handling:sent.misses>=2?'第二次逾時：監督自行處理（改派子代理、拆小或接手判定），不通知使用者':'第一次逾時：監督改道，例如交子代理、拆小或換做法'};
-      if(sent.misses>=2)state.instruction=null;
-    }
-  }
+  const instructionOverdue=require('./instructions.cjs').overdue(run,binding,state,snapshot,t=>awakeSince(state,t),waitingUser);
   // A candidate refusal, not the approval mode, wakes the supervisor. Only the same call is deduplicated: a quoted
   // example must not suppress a later actual refusal of the same command before the supervisor checks either one.
   const settings=state.executorSettings,autoReview=Boolean(settings?.approvalPolicy&&settings.approvalPolicy!=='never');
@@ -457,7 +477,7 @@ function check(run,binding,state,force=false){
     state.lastHealthAt=Date.now();
     const iso=value=>value?new Date(value).toISOString():null;
     fs.appendFileSync(path.join(run,'clock.jsonl'),JSON.stringify({at:now(),executorAt:iso(state.lastExecutorActivityAt),subagentAt:iso(state.lastSubagentActivityAt),
-      processAt:iso(state.lastProcessActivityAt),packages:paced.packages.map(({id,elapsedMinutes,baselineMinutes,ratio,lastActivityAt,finished,alive})=>({id,elapsedMinutes,baselineMinutes,ratio,lastActivityAt,finished,alive})),
+      processAt:iso(state.lastProcessActivityAt),packages:paced.packages.map(({id,elapsedMinutes,baselineMinutes,ratio,lastActivityAt,finished,alive,outputTokens,estimatedOutputTokens,estimatedToolMinutes,observedToolMs,unresolvedTools})=>({id,elapsedMinutes,baselineMinutes,ratio,lastActivityAt,finished,alive,outputTokens,estimatedOutputTokens,estimatedToolMinutes,observedToolMs,unresolvedTools})),
       problems:reasons,open:[...paced.packages.filter(item=>overdueTier(item)).map(item=>'overdue:'+item.id),...paced.packages.filter(item=>item.baselineMissing).map(item=>'baseline_missing:'+item.id),
         ...paced.packages.filter(quietProcess).map(item=>'process_stalled:'+item.id),...paced.packages.filter(item=>item.finished).map(item=>'snapshot_stale:'+item.id),
         ...stuck.map(item=>'executor_blocked:'+item.id),...(quietEvent?['no_event_hour']:[]),...(idle?['idle_with_work']:[]),...(state.platformError?['platform_error']:[])]})+'\n');

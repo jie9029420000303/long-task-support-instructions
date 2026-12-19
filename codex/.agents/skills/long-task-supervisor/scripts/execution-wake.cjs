@@ -27,6 +27,7 @@ function inspect(binding,wait,snapshot,agents=[],receipts={}){
         const identity=digest(['resource',real(file),row.id,row.start||row.created_at]);
         if(seen.has(identity))continue;seen.add(identity);
         sources.push({kind:'resource',path:file,id:row.id,packageId:packageId||row.wp||null,key:identity,identity,
+          ...(binding.workflowRevision===4&&row.wait?{wait:row.wait}:{}),
           ready:Number.isFinite(stopped),finishedAt:Number.isFinite(stopped)?row.stopped_at:null});
       }
     }catch{issues.push('Resource completion not readable');}
@@ -72,7 +73,11 @@ function inspect(binding,wait,snapshot,agents=[],receipts={}){
         path:agent.sourceFile||null,ready:Boolean(agent.done||agent.finished),finishedAt:(agent.done||agent.finished)&&(agent.completedAt||agent.lastAt)?new Date(agent.completedAt||agent.lastAt).toISOString():null});}
     }
   }
-  const ready=sources.filter(item=>item.ready&&!receipts[item.key]);
+  // The executor's own collect already took what finished before it, as a receipt shows for what the watcher delivered;
+  // a source that finished after the collect is still news (A7-N2, suite-5: two collected subagent results were sent
+  // to the executor again after the lane closed). The source itself stays finished, so facts() still lists it.
+  const collected=new Map([...(live.inFlight||[]),...(live.returned||[])].map(item=>[item.id,Date.parse(item.collectedAt)]));
+  const ready=sources.filter(item=>item.ready&&!receipts[item.key]&&!(Date.parse(item.finishedAt)<=collected.get(item.packageId)));
   return {sources,ready,issues,observable:sources.length>0,files:[...new Set(sources.map(item=>item.path).filter(Boolean))]};
 }
 // Atomic ledger replacement may lose a file watch; watch its directory and keep the caller's periodic timeout.
@@ -129,11 +134,32 @@ const sentLine=(ms=Date.now())=>'背景程式送出時間（台北）：'+taipei
 // Subagents above the skill default get one reminder on the next message to the executor (Jay 2026-11-09: since
 // 11/08 22:22 WEB ran 29 subagents on Opus xhigh, and 36 dispatches named no model, so they inherited the main line's).
 // Claude route: Sonnet／Medium (interface Low); OpenAI route: Medium, Sol and Terra High (Jay 2026-11-26 and 11-28). A raised
-// effort after a quality error is allowed, so this reminds and never blocks. Codex logs record the effort, Claude Code
-// logs only the model. Runs older than 3 hours are left alone, so a restarted watcher does not report old runs again.
+// effort after a quality error is allowed, so this reminds and never blocks. Codex reads each subagent's effort; Claude
+// Code reads it for routed experts only, so its ordinary reminder goes by model alone as in v1.33.0 (#047: the ordinary
+// subagent order is unchanged). Runs older than 3 hours are left alone, so a restarted watcher does not report them again.
 const EFFORTS=['none','minimal','low','medium','high','xhigh','max','ultra'],CLAUDE=/claude|opus|sonnet|haiku/i,SOL_TERRA=/gpt-[\d.]+-(?:sol|terra)$/i;
 const defaultEffort=model=>SOL_TERRA.test(String(model||''))?'high':'medium';
-function modelReminder(runs,{mainModel=null,reported=[],now=Date.now(),windowMs=3*3600000}={}){
+function modelReminder(runs,{run,binding,mainModel=null,reported=[],now=Date.now(),windowMs=3*3600000}={}){
+  const recent=runs.filter(a=>(a.startedAt||0)>=now-windowMs);
+  // An expert check that cannot finish (case rulings unreadable or in conflict) must not take the ordinary reminder with
+  // it. Its reason is told once; the experts it could not check stay out of the ordinary rule and are checked once it works.
+  let experts=new Map(),failure=null;
+  try{experts=require('./expert-route.cjs').audit(run,binding,recent);}
+  catch(error){
+    const ids=recent.filter(a=>a.expertTicket).map(a=>a.id),reason=String(error?.message||error).replace(/[。.]$/,'');
+    if(ids.length)failure={ids,key:'expert-check:'+digest([reason,ids]),text:'專家選模核對沒有完成，原因：'+reason+'。專家 '+ids.join('、')+
+      ' 是否照本案裁決或呼叫方設定派出還沒核對，一般子代理提醒照常送出。需要監督處理本案專家裁決，之後用 expert-route.cjs verify 重新核對這些專家。'};
+  }
+  const wrong=[...experts.values()].filter(r=>['mismatch','invalid'].includes(r.status)&&!reported.includes(r.id));
+  const regular=ordinaryReminder(runs.filter(item=>!experts.has(item.id)&&!failure?.ids.includes(item.id)),{mainModel,reported,now,windowMs});
+  const told=failure&&!reported.includes(failure.key)?[failure]:[];
+  if(!wrong.length&&!told.length)return regular;
+  const describe=x=>[x.model||'未知模型',x.effort||'推理待核'].join('／');
+  const messages=wrong.map(r=>'專家 '+r.questionId+'（'+r.id+'）'+(r.status==='invalid'?'派工識別或版本不符':
+    '應用 '+describe(r.expected)+'，實際 '+describe(r.actual))+'，請核對本案裁決及呼叫方設定。');
+  return {ids:[...wrong.map(r=>r.id),...told.map(x=>x.key),...(regular?.ids||[])],text:[...messages,...told.map(x=>x.text),regular?.text].filter(Boolean).join('\n')};
+}
+function ordinaryReminder(runs,{mainModel,reported,now,windowMs}){
   const seen=new Set(reported),claude=CLAUDE.test(String(mainModel||''))||runs.some(item=>CLAUDE.test(String(item.model||'')));
   const above=runs.filter(item=>item.id&&!seen.has(item.id)&&(item.startedAt||0)>=now-windowMs&&
     (claude&&/opus/i.test(String(item.model||''))||EFFORTS.indexOf(item.effort)>EFFORTS.indexOf(defaultEffort(item.model))));

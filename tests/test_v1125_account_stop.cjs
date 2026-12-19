@@ -1,6 +1,6 @@
 // v1.12.5 (Jay 2026-11-23, Q68「A 跟 C都做」): an account whose OpenCodex 自訂門檻 is set must stop being used once
 // its weekly use reaches that number, and come back after its weekly reset. What each test pins: only accounts with
-// their own threshold are paused; an account Jay paused is never resumed by the program; an account Jay resumed himself
+// their own threshold are paused; a paused shared account needs a fresh reading below its line; an account Jay resumed himself
 // is not paused again before its reset; an unreadable account is left alone; a stopped account counts at 0% in the
 // supervisor reserve so the executor leaves the Claude subscription instead of crowding the supervisor.
 // v1.18.0 (Jay 2026-11-26 decisions 25, 27 and 28): only an account shared with other people (its OpenCodex label holds
@@ -113,13 +113,13 @@ test('a failed pause leaves nothing recorded and is reported; a test without a s
 });
 
 
-test('a stopped account is judged again by its current threshold: raised above its use, or cleared, it is resumed at once and the new line applies',async()=>{
+test('a stopped account is judged again by its current threshold: only a valid line above its use allows automatic recovery',async()=>{
   // Jay 2026-11-26: he raised b***e from 50 to 80 in OpenCodex while it was paused at 51%, and it stayed paused until its reset.
   const now=Date.now();
   const ours={accounts:{bb:{state:'paused',label:'b',line:50,weeklyUsed:51,pausedAt:now-HOUR,resetAt:now+DAY}}};
   const raised=(line,b=51)=>{const value=reading(now,{bPaused:true,b});value.accounts[2].autoSwitchThresholdOverride=line;return value;};
   assert.deepEqual(quota.planStops(raised(80),ours,now).map(a=>[a.type,a.id]),[['resume','bb']],'51% used is under the new 80% line');
-  assert.deepEqual(quota.planStops(raised(null),ours,now).map(a=>a.type),['resume'],'a cleared threshold leaves no line to stop at');
+  assert.deepEqual(quota.planStops(raised(null),ours,now).map(a=>a.type),[],'a cleared threshold cannot establish that the reading is below the line');
   assert.deepEqual(quota.planStops(raised(51),ours,now),[],'raised only to the use it already reached: still at the line');
   assert.deepEqual(quota.planStops(raised(50),ours,now),[],'the same line: stays paused until its reset');
   const unreadable=raised(80);delete unreadable.accounts[2].quota.weeklyPercent;

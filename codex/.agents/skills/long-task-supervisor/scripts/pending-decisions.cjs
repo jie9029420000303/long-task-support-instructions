@@ -31,6 +31,7 @@ const bare=({history,...item})=>item;
 // Not yet on a card, or changed after the last card that listed it.
 const unpresented=item=>isOpen(item)&&(!item.presentedAt||item.updatedAt>item.presentedAt);
 function load(run){
+  contractState.settled(run);
   const file=require('./lanes.cjs').taskFile(run,FILE);if(!fs.existsSync(file))return {schema:1,items:[]};
   try{const ledger=JSON.parse(fs.readFileSync(file,'utf8'));need(Array.isArray(ledger?.items),'no items list');return ledger;}
   catch(error){throw Error(FILE+' is unreadable ('+error.message+'); restore it before changing the ledger');}
@@ -142,7 +143,7 @@ function delegateDetail(item,key){
     ...(design||item.claims!=null?{claims:claimsOf(item.claims,key)}:{}),
     ...(item.lock!=null||contractState.locksVersion(item.ask,item.choice)?{lock:contractState.lockOf(item.lock,key)}:{})};
 }
-function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
+function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={},prepared){
   need(binding,'Pending changes need the run binding');
   contractState.supervisorOnly(binding);
   need(change&&typeof change==='object'&&!Array.isArray(change)&&Object.keys(change).length&&Object.keys(change).every(name=>OPS.includes(name)&&Array.isArray(change[name])),
@@ -190,22 +191,24 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
   }
   // An answer is Jay's words, never the supervisor's reading: received this turn (the pause rule), kept in a saved
   // snapshot (the amendment rule), or an amendment already recorded. Jay may also answer an item the supervisor
-  // decided in his place; his words replace that decision.
+  // decided in his place; his words replace that decision. original: where the words of this turn were read (file,
+  // byte offset, line and whole-message hashes), when the check returns it, so the supervisor can reread the message.
   for(const item of change.answer||[]){
-    const key=once(item?.key),old=byKey.get(key);
+    const key=once(item?.key),old=byKey.get(key);let original=null;
     need(old&&(isOpen(old)||old.status==='delegated'),'Answer needs an open or delegated key: '+key);
     if(text(item.amendmentId)){
       need(item.quote==null&&item.source==null,key+': an answer has one source: amendmentId, or quote (with source when it did not arrive this turn)');
-      contractState.effective(run,binding);
-      need(contractState.journal(run).some(row=>row.id===item.amendmentId),'Unknown amendment '+item.amendmentId+'; record it with supervise.cjs amend first');
+      if(!prepared)contractState.effective(run,binding);
+      need(prepared?.id===item.amendmentId||contractState.journal(run).some(row=>row.id===item.amendmentId),'Unknown amendment '+item.amendmentId+'; record it with supervise.cjs amend first');
     }else{
       need(text(item.quote),key+": an answer needs Jay's words (quote) or a recorded amendment (amendmentId)");
       if(item.source!=null)contractState.userSource(item.source,item.quote,binding.allowedRoots);
-      else{need(typeof checkQuote==='function','No check for words received this turn');checkQuote(item.quote);}
+      else{need(typeof checkQuote==='function','No check for words received this turn');original=checkQuote(item.quote);}
     }
     if(old.status==='delegated')(old.history||=[]).push({at,status:old.status,delegated:old.delegated});
     Object.assign(old,{status:'answered',updatedAt:at,answer:{choice:text(item.choice)?item.choice.trim():null,quote:text(item.quote)?item.quote.trim():null,
-      amendmentId:text(item.amendmentId)?item.amendmentId:null,source:item.source?{path:item.source.path,sha256:item.source.sha256}:null,at}});
+      amendmentId:text(item.amendmentId)?item.amendmentId:null,source:item.source?{path:item.source.path,sha256:item.source.sha256}:null,at,
+      ...(original&&typeof original==='object'?{original}:{})}});
     result.answered.push(key);
   }
   // A decision the supervisor made in Jay's place under the spec (Jay 2026-11-09): what was asked, what it chose, on
@@ -230,7 +233,7 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
       ledger.items.push(added);byKey.set(key,added);}
     result.delegatedKeys.push(key);
   }
-  store(run,ledger);
+  if(prepared)prepared.ledger=ledger;else store(run,ledger);
   return {...result,...view(run,{},ledger)};
 }
 // An answer that is itself an authorization or an acceptance change is recorded once: supervise.cjs amend takes the
@@ -240,6 +243,7 @@ function apply(run,change,{binding,checkQuote,at=new Date().toISOString()}={}){
 // retry of a recorded amendment closes only what is still open.
 function amend(run,binding,input,{at,self}={}){
   need(input&&typeof input==='object'&&!Array.isArray(input),'An amendment is one JSON object');
+  contractState.recover(run,binding,input,{self});
   const {pendingKeys,...row}=input;
   need(pendingKeys===undefined||Array.isArray(pendingKeys),'pendingKeys lists the open pending items this amendment answers');
   if(!pendingKeys?.length)return contractState.append(run,binding,row,{self});
@@ -254,10 +258,14 @@ function amend(run,binding,input,{at,self}={}){
     need(item,key+' is not in the pending ledger');
     if(item.status==='answered'&&item.answer?.amendmentId===row.id){already.push(key);continue;}
     need(isOpen(item),key+' is already '+item.status+'; an amendment closes only open items');
-    answer.push({key,amendmentId:row.id,...(text(choice)?{choice}:{})});
+    answer.push({key,amendmentId:row.id,principleReview:row.principleReview,bases:row.bases,...(text(choice)?{choice}:{})});
   }
-  const recorded=contractState.append(run,binding,row,{self});
-  const closed=answer.length?apply(run,{answer},{binding,at}):{answered:[],...view(run,{},load(run))};
+  // Validate both scopes before publishing either one. A journal from an older
+  // version may already contain the row without the associated ledger answers.
+  const prepared={id:row.id};
+  const closed=answer.length?apply(run,{answer},{binding,at},prepared):{answered:[],...view(run,{},load(run))};
+  const recorded=contractState.append(run,binding,row,{self,request:input,ledger:prepared.ledger});
+  if(recorded.alreadyRecorded&&prepared.ledger)store(run,prepared.ledger);
   return {...recorded,pending:{...closed,alreadyAnswered:already}};
 }
 // What a card must carry: every open item. new lists the keys not yet on a card or changed since; repeat means the

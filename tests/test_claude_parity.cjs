@@ -110,10 +110,23 @@ test('an hour without a real executor event queues once, even while work looks b
     await stopWatch(child);
     const g=fixture();
     try{
-      g.patch(state=>{state.lastRealEventAt=Date.now()-61*60000;state.checkedWait={kind:'user_approval',conditions:[],executorMarker:undefined,executorAt:state.lastExecutorActivityAt};});
+      // The wait carries what checked-wait.cjs remember() stores, its event and the supervisor chat offset. Without the
+      // offset the watcher died reading the chat before its first clock pass, and this check held on a dead watcher.
+      g.patch(state=>{state.lastRealEventAt=Date.now()-61*60000;state.checkedWait={kind:'user_approval',conditions:[],eventId:'fixture-approval',executorMarker:undefined,
+        executorAt:state.lastExecutorActivityAt,supervisorOffset:fs.statSync(g.supervisorLog).size};});
       agent(g.subagents,'busy',{minutes:5,tokens:5000,done:false});
-      child=start(g);await watching(g);await sleep(500);
-      assert.equal(pending(g),null,'only Jay can clear an approval wait; asking hourly only spends turns');
+      child=start(g);await watching(g);
+      // The clock's first pass leaves its row. With the executor busy an hour that is not silenced is deferred like the one
+      // above, so no pending event alone proves nothing: the row and the deferred queue must both stay without it.
+      const clockFile=path.join(g.run,'clock.jsonl');
+      await until(()=>{try{return fs.readFileSync(clockFile,'utf8').endsWith('\n');}catch{return false;}},10000);
+      const [row]=fs.readFileSync(clockFile,'utf8').trim().split('\n').map(item=>JSON.parse(item));
+      assert.ok(row.open.includes('no_event_hour'),'the clock saw the hour without an executor event');
+      assert.ok(!row.problems.includes('no_event_hour'),'only Jay can clear an approval wait; asking hourly only spends turns');
+      const state=read(g.statePath);
+      assert.equal(child.exitCode,null,'the watcher keeps running through the wait');assert.equal(state.phase,'watching');
+      assert.ok(state.checkedWait,'the approval wait still holds');
+      assert.equal(pending(g),null);assert.deepEqual(state.deferredReviews||[],[],'nothing is queued for later either');
     }finally{await stopWatch(child);g.done();}
   }finally{await stopWatch(child);f.done();}
 });

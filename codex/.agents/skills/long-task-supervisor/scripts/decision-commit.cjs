@@ -10,9 +10,27 @@ function file(run, id) {
   need(typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id), 'Invalid event id');
   return path.join(run, 'committed-decision-' + id + '.json');
 }
-function draft(run, id) {
-  need(typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id), 'Invalid event id');
-  return path.join(run, 'draft-decision-' + id + '.json');
+function draft(run, id) { return require('./watch-flow.cjs').draft(run,id,'codex'); }
+// V4 (workflowVersion 11, revision 4): a ruling's adoption is written when the watcher hands its answer to the executor,
+// so a decision the watcher refuses leaves none behind and a corrected one can still be written (r4_e2e E2E-1). Older
+// runs keep v1.33.0, which writes it when the decision is submitted.
+const recordsOnApply = binding => binding?.workflowVersion === 11 && binding?.workflowRevision === 4;
+// The record of an event's answer: in flight, sent, or queued behind a busy executor; null before the send. It refuses a
+// second submission, and once it exists the ruling is the executor's: the watcher finishes applying the submitted
+// decision without checking its files again, since nothing could submit a corrected one.
+function answerRecord(state, id) {
+  const key = 'answer-' + id;
+  if (state.inflight?.key === key) return 'in flight';
+  if ((state.messages || []).some(item => item.key === key)) return 'recorded';
+  return state.queuedDeliveries?.[key] ? 'queued' : null;
+}
+// The decision whose reply went out for a committed entry. The watcher sends the reply it validated, with
+// 「監督提議、未經 Jay 決定：」 before each proposal (task-policy sourced), and keeps that decision in the event's resolved
+// record of this commit; before that record exists the committed decision is all there is. The watcher's restart check
+// of an answer in flight and collect's delivery check read it here (r5 R5-CD-1: collect compared the raw reply).
+function sentDecision(entry, state) {
+  const done = entry && state?.resolved?.[entry.eventId];
+  return done && done.decisionSha256 === entry.decisionSha256 ? done.decision : entry?.decision;
 }
 // An acceptance by an interim open-source supervisor, kept for a high-tier review.
 function held(run, id) {
@@ -54,9 +72,12 @@ function submit(run, binding, contract, event, state, decision, bytes) {
   state = JSON.parse(fs.readFileSync(path.join(run, 'daemon-state.json'), 'utf8'));
   need(!fs.existsSync(path.join(run, 'STOP')), 'Run stopped');
   need(state.pending?.id === event.id && eventHash(state.pending) === eventHash(event), 'Pending event changed during submission');
-  need(!state.inflight || state.inflight.key !== 'answer-' + event.id, 'Delivery already in flight; reconcile first');
-  need(!(state.messages || []).some(item => item.key === 'answer-' + event.id), 'Delivery already recorded; reconcile first');
-  need(!state.queuedDeliveries?.['answer-' + event.id], 'Delivery already queued; reconcile first');
+  const delivery = answerRecord(state, event.id);
+  // The refusal names the next step: a V4 watcher applies the decision already submitted (answerRecord), an older run is
+  // reconciled by reading the delivery back as before (references/runtime.md). Neither sends or submits again.
+  need(!delivery, 'Delivery already ' + delivery + '; reconcile first. ' + (recordsOnApply(binding)
+    ? '這個事件的答覆已交給執行端，裁決不能再改。背景監看停了的話，照 status 回傳的 watch.restartCommand 重啟，它會用已提交的裁決完成套用。'
+    : '這個事件的答覆已經送出，請照原本的對帳做法讀回核對送達紀錄，不要重送或另交一份裁決。'));
   let reviewer;
   if(decision.disposition==='accept'){
     const actual=fallback.settingsOf(binding.supervisorId);
@@ -141,4 +162,4 @@ function load(run, binding, contract, event) {
     'Pending final acceptance needs a verified high-tier supervisor review');
   return entry;
 }
-module.exports = {file, draft, held, eventHash, readSnapshot, assertNoLegacyWatcher, submit, load};
+module.exports = {file, draft, held, eventHash, readSnapshot, assertNoLegacyWatcher, submit, load, recordsOnApply, answerRecord, sentDecision};

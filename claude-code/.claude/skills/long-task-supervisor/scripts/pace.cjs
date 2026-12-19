@@ -12,14 +12,25 @@ const MIN_SAMPLES=3;
 const median=values=>{const sorted=[...values].sort((a,b)=>a-b),mid=sorted.length>>1;return sorted.length%2?sorted[mid]:(sorted[mid-1]+sorted[mid])/2;};
 const round=value=>Math.round(value*10)/10;
 function agentRun(file){
-  const messages=new Map();let startedAt=null,lastAt=null,done=false,model=null,rateLimit=null,completedAt=null,completionId=null;
+  const timingData={},messages=new Map();let startedAt=null,lastAt=null,done=false,model=null,rateLimit=null,completedAt=null,completionId=null;
   for(const line of fs.readFileSync(file,'utf8').split('\n')){
     let row;try{row=JSON.parse(line);}catch{continue;}
     const at=Date.parse(row.timestamp);
     if(Number.isFinite(at)){startedAt??=at;lastAt=at;}
     // A refused subagent stops on the shared subscription limit; the executor's clock waits for the reset.
     if(row.isApiErrorMessage){const found=require('./signals.cjs').rateLimitOf(row);if(found)rateLimit={...found,source:{path:file,...(row.uuid?{messageId:row.uuid}:{})}};continue;}
+    if(Array.isArray(row.message?.content))for(const block of row.message.content){
+      if(row.type==='assistant'&&block?.type==='tool_use')toolTime(timingData,block.id,at,false);
+      if(row.type==='user'&&block?.type==='tool_result')toolTime(timingData,block.tool_use_id,at,true);
+    }
+    if(row.type==='user'&&!timingData.expertTicket){
+      const ticket=require('./expert-route.cjs').marker(row.message?.content);
+      if(ticket)timingData.expertTicket=ticket;
+    }
     if(row.type!=='assistant'||!row.message)continue;
+    // Effort is read back for routed experts only (expert-route.cjs). Ordinary subagents keep v1.33.0's reminder, which
+    // goes by model alone (#047: the ordinary subagent order is unchanged, on new and old runs alike).
+    if(timingData.expertTicket&&(row.effort||row.message.effort))timingData.effort=row.effort||row.message.effort;
     model=row.message.model||model;
     if(row.message.usage)messages.set(row.message.id||row.uuid,row.message.usage.output_tokens||0);
     done=row.message.stop_reason==='end_turn';
@@ -27,7 +38,7 @@ function agentRun(file){
   }
   const outputTokens=[...messages.values()].reduce((sum,value)=>sum+value,0);
   const seconds=startedAt&&lastAt?(lastAt-startedAt)/1000:0;
-  return {id:path.basename(file,'.jsonl').replace(/^agent-/,''),sourceFile:file,model,startedAt,lastAt,outputTokens,done,completedAt,completionId,seconds,rateLimit};
+  return {id:path.basename(file,'.jsonl').replace(/^agent-/,''),sourceFile:file,...timingData,model,startedAt,lastAt,outputTokens,done,completedAt,completionId,seconds,rateLimit};
 }
 function subagentDir(binding){return path.join(path.dirname(binding.executorLog),binding.executorId,'subagents');}
 const agentFiles=dir=>{try{return fs.readdirSync(dir).filter(name=>/^agent-.+\.jsonl$/.test(name)).map(name=>path.join(dir,name));}catch{return [];}};
@@ -104,10 +115,32 @@ function processAlive(item){
   return null;
 }
 // Minutes the machine slept inside a window: a closed lid stops every package, so it is not lateness.
-function sleptWithin(sleeps,from,to){
-  let total=0;
-  for(const item of sleeps||[]){const start=Math.max(from,Date.parse(item.from)),end=Math.min(to,Date.parse(item.to));if(end>start)total+=end-start;}
+// Sleep can be observed by both the monotonic clock and the kernel. Count only their union.
+// Tool latency is also wall time, so concurrent calls are counted once. A missing result is not a zero.
+function covered(intervals,from,to){
+  let cursor=from,total=0;
+  for(const [start,end] of intervals.filter(([a,b])=>b>a).sort(([a],[b])=>a-b)){
+    const right=Math.min(to,end);
+    total+=Math.max(0,right-Math.max(start,cursor));
+    cursor=Math.max(cursor,right);
+  }
   return total;
+}
+function sleptWithin(sleeps,from,to){
+  return covered((sleeps||[]).map(item=>[Date.parse(item?.from),Date.parse(item?.to)]),from,to);
+}
+function toolTime(item,id,at,result){
+  if(!id||!Number.isFinite(at))return;
+  const calls=item.calls??=new Map();
+  if(!result){if(!calls.has(id))calls.set(id,at);return;}
+  if(calls.has(id)&&at>=calls.get(id)){
+    (item.tools??=[]).push([calls.get(id),at]);calls.delete(id);
+  }
+}
+function timing(run,declared,startedAt,now){
+  const intervals=run?.tools?.filter(([a,b])=>startedAt&&b>=startedAt&&a<=now);
+  return {estimatedOutputTokens:declared?.estimatedOutputTokens??null,estimatedToolMinutes:declared?.toolMinutes??null,
+    observedToolMs:intervals?.length?covered(intervals,startedAt,now):null,unresolvedTools:run?.calls?.size??null};
 }
 // In-flight packages against their baselines. An agent package is recomputed from its own transcript; a
 // process package can only carry the executor's measured baseline. Elapsed time excludes machine sleep, and an
@@ -127,7 +160,7 @@ function inFlight(binding,snapshot,now=Date.now(),sleeps=[],mainWorkAt=null){
     const mismatch=Boolean(declared?.minutes&&own?.minutes&&Math.abs(declared.minutes-own.minutes)/own.minutes>0.5);
     return {id:item.id,handle:item.handle,startedAt:startedAt?new Date(startedAt).toISOString():null,elapsedMinutes:elapsed,
       baselineMinutes:minutes,ratio:minutes&&elapsed!==null&&!finished?round(elapsed/minutes):null,executorBaselineMinutes:declared?.minutes??null,
-      supervisorBaselineMinutes:own?.minutes??null,mismatch,outputTokens:run?.outputTokens??null,
+      supervisorBaselineMinutes:own?.minutes??null,mismatch,outputTokens:run?.outputTokens??null,...timing(run,declared,startedAt,now),
       lastActivityAt:activity?new Date(activity).toISOString():null,process,main,alive,finished,sleptMinutes:round(slept/60000),baselineMissing:!minutes&&!finished};
   });
   // A live process counts as activity even while it writes nothing; so does the main line's own work.
@@ -146,20 +179,32 @@ function inFlight(binding,snapshot,now=Date.now(),sleeps=[],mainWorkAt=null){
 function resourceUse(snapshot){
   const declared=snapshot?.capacity?.resources;
   if(!Array.isArray(declared))return [];
-  const packages=snapshot.packages||{},uses=(item,key)=>(item.uses||[]).filter(use=>use&&use.key===key);
+  const {resourceKey,conflictWith}=require('./work-package.cjs');
+  const packages=snapshot.packages||{},uses=(item,key)=>(item.uses||[]).filter(use=>use&&resourceKey(use.key)===resourceKey(key));
   const units=(item,key)=>uses(item,key).reduce((total,use)=>total+(Number(use.units)||1),0);
   const resources=declared.filter(item=>item&&item.key&&Number(item.slots)>0).map(({key,slots})=>{
     const used=(packages.inFlight||[]).reduce((sum,item)=>sum+units(item,key),0);
     return {key,slots:Number(slots),used,free:Number(slots)-used};
   });
-  const free=new Map(resources.map(item=>[item.key,item.free])),completed=new Set((packages.completed||[]).map(item=>item.id));
-  const held=new Set((packages.inFlight||[]).flatMap(item=>(item.exclusiveResources||[]).map(claim=>claim?.key)));
-  const startable=item=>(item.dependencies||[]).every(id=>completed.has(id))&&(item.exclusiveResources||[]).every(claim=>!held.has(claim?.key))&&
-    (item.uses||[]).every(use=>!free.has(use?.key)||units(item,use.key)<=free.get(use.key));
+  const completed=new Set((packages.completed||[]).map(item=>item.id));
+  const startable=item=>(item.dependencies||[]).every(id=>completed.has(id))&&!conflictWith(item,packages.inFlight||[],resources);
   const candidates=[...(packages.ready||[]).filter(item=>item.independent&&item.safe),...(packages.blocked||[]).filter(item=>item.kind==='resource_conflict')].filter(startable);
   return resources.map(item=>({...item,waiting:candidates.filter(candidate=>uses(candidate,item.key).length).map(candidate=>candidate.id)}));
 }
-module.exports={DEFAULTS,agentRuns,speed,rate,baseline,inFlight,sleptWithin,resourceUse};
+// A release ends this occurrence. Do not forget it on a transient missing snapshot.
+function resourceNotices(snapshot,announced,once){
+  if(!snapshot?.packages)return [];
+  const keys=new Set(),{resourceKey}=require('./work-package.cjs');
+  const due=resourceUse(snapshot).filter(item=>{
+    if(!(item.free>0&&item.waiting.length))return false;
+    const key='resource:'+JSON.stringify([resourceKey(item.key),[...item.waiting].sort()]);
+    keys.add(key);
+    return once(key);
+  });
+  for(const key of Object.keys(announced))if(key.startsWith('resource:')&&!keys.has(key))delete announced[key];
+  return due;
+}
+module.exports={DEFAULTS,agentRuns,speed,rate,baseline,inFlight,sleptWithin,resourceUse,resourceNotices};
 if(require.main===module){
   const [command,runArg,...rest]=process.argv.slice(2);
   try{

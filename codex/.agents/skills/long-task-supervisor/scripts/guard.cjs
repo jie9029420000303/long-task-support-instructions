@@ -58,10 +58,10 @@ function relocatedSource(run, binding, source) {
   need(matches.length <= 1, 'Duplicate source relocation');
   if (!matches.length) return false;
   const entry = matches[0];
-  need(entry.sha256 === source.sha256 && path.isAbsolute(entry.relocatedPath) &&
-    binding.allowedRoots.some(root => inside(entry.relocatedPath, root)) &&
-    fs.existsSync(entry.relocatedPath) && hash(entry.relocatedPath) === source.sha256,
-    'Relocated acceptance source missing, outside allowed roots or changed');
+  // Judged by the real file, like Jay's saved words: a link inside the roots may not reach a copy kept outside them.
+  const real = entry.sha256 === source.sha256 && path.isAbsolute(entry.relocatedPath) &&
+    require('./contract-state.cjs').within(entry.relocatedPath, binding.allowedRoots);
+  need(real && hash(real) === source.sha256, 'Relocated acceptance source missing, outside allowed roots or changed');
   return true;
 }
 function validateContract(contract, context = {}) {
@@ -90,11 +90,14 @@ function validateContract(contract, context = {}) {
   return contract;
 }
 // queue: executor events waiting behind this one (native-watch eventQueue); empty for a decision already processed.
-function validateDecision(config, contract, event, decision, queue = [], run) {
+// sent: the event's answer already went to the executor (decision-commit answerRecord), so the files the decision
+// cites, checked before the send, are not checked again (task-policy decision).
+function validateDecision(config, contract, event, decision, queue = [], run, sent = false) {
   if(config.workflowVersion===11&&decision){
     // Delivery formatting must never mutate signed decisionRaw.
     decision=structuredClone(decision);
-    require('./task-policy.cjs').decision(config,contract,event,decision);
+    if(decision.expertModel!==undefined)require('./expert-route.cjs').validateRuling(config,contract,decision);
+    require('./task-policy.cjs').decision(config,contract,event,decision,run,sent);
   }
   need(decision && decision.eventId === event.id, 'Decision belongs to another event');
   need(['accept', 'reject', 'reply', 'needs_user', 'observe'].includes(decision.disposition), 'Unknown disposition');
@@ -180,6 +183,9 @@ function validateDecision(config, contract, event, decision, queue = [], run) {
     }
     need(rows.size === contract.criteria.length, 'Unknown acceptance criterion');
     if(run)require('./submission-review.cjs').closeReview(config,contract,decision,manifest,run);
+    // The skill's error log (Jay 2026-12-19): a V4 run closes with its closing statement, every registration read back by
+    // the error-log chat, every recovered watch incident judged and every revision suggestion due (skill-issues.cjs).
+    if(run&&config.workflowRevision===4&&config.platform==='codex')require('./skill-issues.cjs').closingCheck(run,config,decision);
   } else if (decision.disposition === 'reject' || decision.disposition === 'reply') {
     need(typeof decision.reply === 'string' && decision.reply.trim(), 'Missing specific reply');
     if (decision.instruction !== undefined) {
@@ -199,6 +205,23 @@ function validateDecision(config, contract, event, decision, queue = [], run) {
   }
   return decision;
 }
+// Claude Code transcript rows. acceptance-protocol.cjs and telemetry-usage.cjs are the same file on both platforms
+// and read a Claude Code task's transcript from this installation too, so they find the same reading here as in the
+// Claude Code guard.cjs. Keep both copies identical.
+// A compaction summary replays older conversation, delivery markers included: it is history, never a receipt or
+// new input (2026-10-12: 8 Claude summaries carried LONG_TASK_DELIVERY markers).
+const replayed = row => Boolean(row?.isCompactSummary || row?.isVisibleInTranscriptOnly);
+// Who wrote a user row: 'human' typed in this chat, 'peer' forwarded by another desktop chat, 'scheduled' sent by an
+// automation; null for tool results, notifications and replayed summaries. Older transcripts carry no origin, so a
+// plain text row without one is the person.
+function inputSource(row) {
+  if (!row || row.type !== 'user' || row.isSidechain || replayed(row)) return null;
+  if (row.turnOrigin === 'scheduled') return 'scheduled';
+  const kind = row.origin?.kind, content = row.message?.content;
+  if (kind === 'human' || kind === 'peer') return kind;
+  if (kind || row.isMeta) return null;
+  return typeof content === 'string' || (Array.isArray(content) && content.some(block => block?.type === 'text')) ? 'human' : null;
+}
 module.exports = { packageReview:()=>require('./package-review.cjs'), hash, read, inside, need, validateContract, validateDecision, PROGRESS_REVIEW_MS,
   REVIEW_INTERVAL_MS, OVERDUE_TIERS, OVERDUE_NEAR, REPEAT_FAILURES, BLOCKED_MS, NO_EVENT_REVIEW_MS, IDLE_WORK_MS,
-  INSTRUCTION_DEADLINE_MS, UNPLANNED_MS, ONLINE_MS, AUTOMATION_CHECK_MS, PLATFORM_ERROR_MS, quietReview, executorBusy };
+  INSTRUCTION_DEADLINE_MS, UNPLANNED_MS, ONLINE_MS, AUTOMATION_CHECK_MS, PLATFORM_ERROR_MS, quietReview, replayed, inputSource, executorBusy };

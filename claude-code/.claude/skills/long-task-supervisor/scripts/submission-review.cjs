@@ -48,7 +48,7 @@ function readyEvidence(input,files) {
   const kept=Object.values(selected).flat();
   const subset=map=>Object.fromEntries(Object.entries(map||{}).filter(([key])=>kept.includes(key)));
   const gapFiles=new Set(Object.values(gaps).flat());
-  return {input:{...input,packageCriteria:selected,intent:subset(input.intent),evidence:subset(input.evidence),deferred:gaps},
+  return {input:{...input,packageCriteria:selected,intent:subset(input.intent),evidence:subset(input.evidence),...(input.partial?{partial:subset(input.partial)}:{}),deferred:gaps},
     files:files.filter(file=>!missing.has(file)||!gapFiles.has(file))};
 }
 function citationNotes(citations,paths,criteria){
@@ -65,6 +65,27 @@ function citationNotes(citations,paths,criteria){
   }
   return notes;
 }
+// Carry a reviewer index, not an automatic verdict. A semantic step still needs its
+// complete original. A contradiction or a change to a source invalidates this index.
+function testIndex(run,packages,scope){
+  const selected=Object.values(packages).flat().filter(p=>p.deliveryRole==='test'&&scope.packageCriteria[p.id]&&p.testRun);
+  return selected.flatMap(p=>scope.packageCriteria[p.id].map(criterionId=>{
+    const row={packageId:p.id,commit:p.commit,criterionId};
+    try{
+      const {cases,history,notes}=require('./verify-run.cjs').review(run,p,{criterionId});
+      return {...row,cases,history,...(notes?{notes}:{})};
+    }catch(error){return {...row,unresolved:error.message};}
+  }));
+}
+function partial(review){
+  for(const [id,value] of Object.entries(review.partial||{})){
+    need(review.evidenceOnly&&review.intent[id]==='remaining'&&review.evidence[id]?.length&&distinct(value?.verified)&&text(value.gap)&&text(value.owner),
+      id+'：部分送件須標只送證據、remaining，附已驗題號、原件、缺口及責任線');
+  }
+  if(review.evidenceOnly)for(const id of review.criteria){
+    if(review.intent[id]==='remaining'&&review.evidence[id].length)need(review.partial?.[id],id+'：附 partial 的 verified、gap、owner');
+  }
+}
 function build(run,binding,packages,ids,files,input) {
   const scope=scopeOf(packages,ids,input);
   const contract=require('./contract-state.cjs').effective(run,binding);
@@ -74,7 +95,8 @@ function build(run,binding,packages,ids,files,input) {
   if(input?.evidenceOnly)need(object(input.intent)&&object(input.evidence),'只送證據時請逐條填寫 intent 與 evidence');
   const notes=citationNotes(input?.citations,paths,scope.criteria);
   if(Object.keys(notes).length)console.error('逐條核對原件（提示） '+JSON.stringify(notes));
-  return {...scope,intent,evidence,...(input?.citations?{citations:input.citations,notes}:{}),contractStateSha256:version(contract,binding),
+  return {...scope,intent,evidence,...(input?.partial?{partial:input.partial}:{}),
+    ...(binding.workflowRevision===4?{testIndex:testIndex(run,packages,scope)}:{}),...(input?.citations?{citations:input.citations,notes}:{}),contractStateSha256:version(contract,binding),
     criterionVersions:Object.fromEntries(scope.criteria.map(id=>[id,criterionFingerprint(contract,id)])),
     authorizationVersions:(contract.authorizationUpdates||[]).map(row=>JSON.stringify(row)),
     ...(input?.integration?{integration:input.integration}:{}),
@@ -93,6 +115,10 @@ function checkManifest(run,binding,manifest,scoped) {
     need(contract.criteria.some(row=>row.id===id)&&['pass','fail','remaining'].includes(review.intent[id]),'無效的送審條文或 intent：'+id);
     need(review.criterionVersions?.[id]===criterionFingerprint(contract,id),'條文與候選不符：'+id);
     need(distinct(review.evidence[id],review.intent[id]==='remaining')&&review.evidence[id].every(file=>paths.has(file)),id+'：原件須列在本候選的 files');
+  }
+  if(binding.workflowRevision===4){
+    partial(review);
+    realTests(run,binding,contract,manifest,review.criteria.filter(id=>review.intent[id]==='pass'));
   }
   verifyChecks(contract,manifest,'eachSubmission',run,binding);
 }
@@ -150,21 +176,75 @@ function registered(run,event) {
 function realTests(run,binding,contract,manifest,passed){
   if(binding.workflowVersion!==11||!passed.length)return;
   const file=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
-  const packages=fs.existsSync(file)?Object.values(read(file).packages||{}).flat():[];
+  const snapshot=fs.existsSync(file)?read(file).packages||{}:{},packages=Object.values(snapshot).flat();
+  const strict=binding.workflowRevision===4;
+  if(strict){
+    const commit=manifest.source?.commit||manifest.source?.revision;
+    const criteria=passed.filter(id=>{
+      const item=contract.criteria.find(c=>c.id===id);
+      return !(item?.evidenceOnly===true||item?.verificationPlan?.evidenceOnly===true)||item?.verificationPlan?.requiresIntegration;
+    });
+    if(criteria.length){
+      require('./test-batch.cjs').guard(run,'accept',{criteria,commit});
+      require('./deployment.cjs').guardDelivery(run,{segment:manifest.review?.segment,commit,criteria});
+    }
+    if(manifest.review?.packageCriteria){
+      // A note says only that a file time moved after intake; it never decides whether the index still holds.
+      const selected=rows=>(rows||[]).filter(row=>passed.includes(row.criterionId)).map(({notes,...row})=>row);
+      const actual=selected(testIndex(run,snapshot,manifest.review));
+      need(!actual.some(row=>row.unresolved)&&JSON.stringify(actual)===JSON.stringify(selected(manifest.review.testIndex)),
+        '送審測題或原件有變動，請重核該條文及補驗來源');
+    }
+  }
+  // A test package keeps its commit as written at dispatch, and an integration receipt as its sender wrote it, often 7
+  // characters, while candidate.cjs stores the full commit it resolved. The task repo decides whether both name one
+  // commit, through the match collect uses (r6 R6I-5, R6I-7).
+  const sameVersion=(version,commit)=>require('./acceptance-audit.cjs').sameCommit(run,binding,version,commit);
+  // A refusal names each original whose commit is not the submitted one, why, and the submitted commit to copy (r6
+  // R6I-10). Before, every such case read only "缺當版測試或真實串接原件". Only the refusal reads this, and whether an
+  // original counts is still decided by sameVersion.
+  const commitGaps=(version,receipt,packs)=>{
+    const label=manifest.source?.commit?'送審提交':'送審版本';
+    const why=written=>{
+      if(!text(written))return '沒有寫';
+      if(!manifest.source?.commit)return '寫的 '+written+' 和'+label+'不同，這個版本不是 Git 提交，只認完全相同的寫法';
+      if(!/^[a-f0-9]{4,64}$/i.test(written))return '寫的 '+JSON.stringify(written)+' 不是提交的 SHA 寫法';
+      const repo=require('./acceptance-audit.cjs').taskRepo(run,binding);
+      if(!repo)return '寫的是 '+written+'，任務沒有登記 repo，無法核對是不是同一個提交';
+      try{return '寫的 '+written+' 是另一個提交 '+require('./acceptance-audit.cjs').resolveCommit(run,binding,repo,written);}catch(e){
+        return '寫的 '+written+(e.reason==='ambiguous'?' 在任務 repo '+repo+' 對到不只一個提交（'+e.candidates.map(sha=>sha.slice(0,12)).join('、')+'）':
+          e.reason==='missing'?' 在任務 repo '+repo+' 找不到':' 無法在任務 repo 核對（'+e.message+'）');
+      }
+    };
+    return [...(version&&receipt&&!sameVersion(version,receipt.commit)?['串接回執 '+(receipt.file||'（未填 file）')+' 的 commit '+why(receipt.commit)+'。'+label+'是 '+
+        version+'，回執證明的若是這個版本，commit 照抄 '+version+'。證明的是另一個版本，要對'+label+'重做真實串接']:[]),
+      ...(version?packs.filter(p=>!sameVersion(version,p.commit)):[]).map(p=>'測試包 '+p.id+' 的 commit '+why(p.commit)+'。'+label+'是 '+version+
+        '，要對這個版本重新派測，或在 packageCriteria 改列測這個版本的測試包')].map(line=>'。'+line).join('');
+  };
   for(const id of passed){
     const tests=packages.filter(p=>p.deliveryRole==='test'&&p.acceptanceIds?.includes(id)&&
-      (manifest.review?.packageCriteria?.[p.id]?.includes(id)||manifest.source?.commit&&p.commit===manifest.source.commit));
+      (manifest.review?.packageCriteria?.[p.id]?.includes(id)||manifest.source?.commit&&sameVersion(manifest.source.commit,p.commit)));
     const c=contract.criteria.find(c=>c.id===id);
     if(!tests.length&&!c?.verificationPlan?.requiresIntegration)continue;
     const version=manifest.source?.commit||manifest.source?.revision;
     const receipt=manifest.review?.integrationProof?.[id];
-    const integrationProof=Boolean(version&&receipt?.commit===version&&receipt.inputSource==='real'&&text(receipt.upstream)&&text(receipt.effects)&&
+    const integrationProof=Boolean(version&&sameVersion(version,receipt?.commit)&&receipt.inputSource==='real'&&text(receipt.upstream)&&text(receipt.effects)&&
       manifest.files.some(f=>f.path===receipt.file)&&manifest.review.evidence[id]?.includes(receipt.file));
     // Integration can be delivered by another lane. It cannot clear an
     // unrelated breakpoint or turn a test from another version into a pass.
-    const valid=tests.length?tests.some(p=>p.commit===version&&require('./verify-run.cjs').eligible(run,p,{integrationProof})&&
+    if(strict){
+      const selected=tests.filter(p=>manifest.review?.packageCriteria?.[p.id]?.includes(id));
+      const applicable=selected.length?selected:tests;
+      if(integrationProof)proof(binding,manifest.files.find(f=>f.path===receipt.file),id);
+      const valid=p=>sameVersion(version,p.commit)&&require('./verify-run.cjs').eligible(run,p,
+        {criterionId:id,integrationProof,requiresIntegration:c?.verificationPlan?.requiresIntegration});
+      if(!(applicable.length?(selected.length?applicable.every(valid):applicable.some(valid)):integrationProof))
+        need(false,id+'：缺當版測試、前置、原件或真實串接，先列待補'+commitGaps(version,receipt,selected));
+      continue;
+    }
+    const valid=tests.length?tests.some(p=>sameVersion(version,p.commit)&&require('./verify-run.cjs').eligible(run,p,{integrationProof})&&
       (!c?.verificationPlan?.requiresIntegration||integrationProof||p.testRun.results.some(v=>v.inputSource==='real'))):integrationProof;
-    need(valid,id+'：缺當版測試或真實串接原件，先列待補');
+    if(!valid)need(false,id+'：缺當版測試或真實串接原件，先列待補'+commitGaps(version,receipt,tests));
   }
 }
 function closeReview(config,contract,decision,manifest,run) {

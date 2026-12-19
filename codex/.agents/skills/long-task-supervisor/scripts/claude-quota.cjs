@@ -28,7 +28,7 @@ function weightOf(plan){
   const match=/^max_(\d+)x$/.exec(plan||'');return match?Number(match[1])/5:null;
 }
 const {fresh,millis,setLine,stopLine,shared,planStops,applyStops,stopsFile,loadStops,saveStops,stoppedIds,
-  pausedAccounts,describePause,read,temporary,runSharedCycle,READ_EVERY_MS,RETRY_MS}=require('./shared-account-quota.cjs');
+  pausedAccounts,describePause,actionProblems,read,temporary,runSharedCycle,READ_EVERY_MS,RETRY_MS}=require('./shared-account-quota.cjs');
 // The main slot and a pool slot of one ChatGPT account are one account, whose line is the one set. They share an
 // upstream key; a reading where a slot comes without that key (2026-11-27: prolite's main slot, one read in three,
 // counted twice) matches them by the masked email and plan instead.
@@ -240,7 +240,9 @@ async function refresh(state,now=Date.now(),run=null,{force=false,manageShared=t
   // The OpenAI reset is read at once too, so the subscription comes back a minute after it.
   const resets=[result.nextResetAt,result.openai.resetAt].filter(at=>Number.isFinite(at)&&at>now);
   result.nextResetAt=resets.length?Math.min(...resets):null;
-  result.nextReadAt=actions.some(action=>action.error)?now+RETRY_MS:nextReadAt(result,now);
+  // The round says when it wants an early retry; a ledger problem alone keeps the regular reading.
+  const retry=typeof cycle.retry==='boolean'?cycle.retry:actions.some(action=>action.error);
+  result.nextReadAt=retry?now+RETRY_MS:nextReadAt(result,now);
   result.settings=settingsFingerprint();
   result.plaintext=plain;
   result.openrouter=credit;
@@ -263,7 +265,7 @@ function describe(quota){
     '：子代理退 '+floorOf(quota,'subagent')+' 站、監督退 '+floorOf(quota,'supervisor')+' 站、執行主線退 '+floorOf(quota,'executor')+' 站';
   const stops=(quota.stops||[]).map(describePause);
   const released=(quota.accounts||[]).filter(r=>r.setLine!==undefined).map(r=>r.label+' 是共用帳號，'+when(r.weeklyResetAt)+' 重置前 72／48／24 小時分段放寬停用線，從 '+r.setLine+'% 逐步放到 100%，目前 '+r.line+'%');
-  const failed=(quota.stopActions||[]).filter(a=>a.error&&a.type!=='recheck').map(a=>a.label+(a.type==='pause'?' 暫停':' 恢復')+'失敗：'+a.error);
+  const failed=actionProblems(quota.stopActions);
   return 'Agent 可用量 '+share+'（停用線以上留給你）：'+why+(next!==undefined&&quota.available!==null?'；低於 '+next+'% 再降一階':'')+
     [...released,...stops,...failed].map(s=>'；'+s).join('')+(quota.error?'；讀取錯誤：'+quota.error:'')+unread;
 }

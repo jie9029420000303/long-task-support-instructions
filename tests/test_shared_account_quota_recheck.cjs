@@ -12,7 +12,7 @@ const roots=[
 ];
 const day=86400000;
 
-for(const root of roots)test(root.split('/')[0]+' shared-quota cycle restores first and applies both staged release examples', async()=>{
+for(const root of roots)test(root.split('/')[0]+' shared-quota cycle checks manual pauses before resuming and applies both staged release examples', async()=>{
   const policy=require(path.resolve(__dirname,'..',root,'shared-account-quota.cjs'));
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'lt-shared-quota-'));
   const ledger=path.join(dir,'stops.json'),roster=path.join(dir,'roster.json'),bin=path.join(dir,'ocx');
@@ -49,17 +49,17 @@ if(verb==='pause'){
 `,{mode:0o700});
     process.env.LONG_TASK_CLAUDE_QUOTA_FILE=roster;
     process.env.OPENCODEX_OCX_BIN=bin;
-    let calls=0, value=input(82);
+    let calls=0, manual=0, value=input(82);
     const probe=async account=>{
-      assert.equal(account.id,'shared','a manually paused account is never checked');
-      assert.equal(row().paused,false,'the account was restored before its fresh read');
+      if(account.id==='manual'){manual++;return {quota:input(55,Date.now()+6*day)};}
+      assert.equal(row().paused,account.paused,'the account must not change before its fresh read');
       calls++;
       return {quota:value};
     };
     await policy.sharedCycle(ledger,0,probe,()=>false);
     assert.equal(calls,0);
     let cycle=await policy.sharedCycle(ledger,0,probe,()=>true,()=>'watcher-pause');
-    assert.deepEqual(cycle.actions.map(a=>a.type),['resume','pause']);
+    assert.deepEqual(cycle.actions.map(a=>a.type),[]);
     assert.equal(row().paused,true);
     assert.equal(cycle.ledger.accounts.shared.line,80);
     assert.equal(cycle.ledger.accounts.shared.weeklyUsed,82);
@@ -93,17 +93,53 @@ if(verb==='pause'){
 
     const count=calls;
     await policy.sharedCycle(ledger,0,probe,()=>true,()=> 'operator-pause');
-    assert.equal(calls,count);
+    assert.equal(calls,count+1);
+    assert.equal(calls,manual);
     assert.equal(row().paused,true);
-    assert.equal(read(ledger).accounts.shared,undefined);
+    assert.equal(read(ledger).accounts.shared.revision,'operator-pause');
     assert.equal(read(roster).accounts[1].paused,true);
+    // A crash after the CLI changed the account must not strand it on restart.
+    value=input(1,Date.now()+6*day);
+    await policy.sharedCycle(ledger,0,probe,()=>true);
+    assert.equal(row().paused,false);
+    const rename=fs.renameSync;
+    try{
+      fs.renameSync=(from,to)=>{if(to===ledger)throw Object.assign(Error('ENOSPC'),{code:'ENOSPC'});return rename(from,to);};
+      value=input(95,Date.now()+6*day);
+      await assert.rejects(policy.sharedCycle(ledger,0,probe,()=>true),/ENOSPC/);
+    }finally{fs.renameSync=rename;}
+    assert.equal(row().paused,true);
+    assert.equal(read(ledger).accounts.shared.state,'managed');
+    for(const bad of [input(1,Date.now()-1),input(90,Date.now()+6*day),input(95,Date.now()+6*day),null]){
+      value=bad;
+      const before=calls;
+      await policy.sharedCycle(ledger,0,probe,()=>true);
+      assert.equal(calls,before+1);
+      assert.equal(row().paused,true);
+    }
+    let active=true;
+    const stopped=await policy.sharedCycle(ledger,0,async()=>{active=false;return {quota:input(1)};},()=>active);
+    assert.equal(stopped.skipped,true);
+    assert.equal(row().paused,true);
+    value=input(1,Date.now()+6*day);
+    const withoutLine=read(roster);
+    withoutLine.accounts[0].autoSwitchThresholdOverride=null;
+    save(roster,withoutLine);
+    const missing=await policy.sharedCycle(ledger,0,probe,()=>true);
+    assert.equal(missing.ledger.accounts.shared.failure,'threshold_unavailable');
+    assert.equal(row().paused,true);
+    withoutLine.accounts[0].autoSwitchThresholdOverride=55;
+    save(roster,withoutLine);
+    await policy.sharedCycle(ledger,0,probe,()=>true);
+    assert.equal(row().paused,false);
+
   }finally{
     for(const [key,value] of Object.entries(old))if(value===undefined)delete process.env[key];else process.env[key]=value;
     fs.rmSync(dir,{recursive:true,force:true});
   }
 });
 
-for(const root of roots)test(root.split('/')[0]+' same id from another provider does not inherit an owned pause',()=>{
+for(const root of roots)test(root.split('/')[0]+' same id from another provider gets its own threshold check',()=>{
   const policy=require(path.resolve(__dirname,'..',root,'shared-account-quota.cjs'));
   const now=Date.now(),weeklyResetAt=now+5*day;
   const ledger={accounts:{shared:{state:'paused',provider:'anthropic',resetAt:weeklyResetAt,pausedAt:now-day}}};
@@ -111,10 +147,10 @@ for(const root of roots)test(root.split('/')[0]+' same id from another provider 
     quota:{weeklyPercent:10,weeklyResetAt}};
   const other={...account,provider:'openai'};
   assert.deepEqual(policy.planStops({accounts:[other,account]},ledger,now,{requireFresh:true}).map(a=>[a.type,a.provider]),
-    [['resume','anthropic']],'a manually paused OpenAI account must not inherit the Anthropic pause');
+    [['resume','openai'],['resume','anthropic']],'manual and watcher pauses both recover independently');
 });
 
-for(const provider of ['anthropic','openai'])test(provider+' installed OpenCodex readers check 82% and 83% after resuming on both watcher bridges', {
+for(const provider of ['anthropic','openai'])test(provider+' installed OpenCodex readers check 82% and 83% before resuming on both watcher bridges', {
   skip:!process.env.TEST_OPENCODEX_PACKAGE,
 },async()=>{
   const actualPackage=process.env.TEST_OPENCODEX_PACKAGE;
@@ -135,7 +171,7 @@ for(const provider of ['anthropic','openai'])test(provider+' installed OpenCodex
     fs.writeFileSync(wrapper,'#!/bin/sh\nexec "'+bun+'" --preload "'+preload+'" "$@"\n',{mode:0o700});
     const slot={id:'shared',provider,label:'共用帳戶',paused:true,autoSwitchThresholdOverride:70,quota:null};
     put(roster,{accounts:[slot]});
-    put(ledger,{accounts:{shared:{state:'paused',label:slot.label,provider,resetAt:reset,pausedAt:Date.now()-day}}});
+    // Start with a manual pause and no ledger.
     if(provider==='anthropic')put(path.join(dir,'auth.json'),{anthropic:{activeAccountId:'shared',accounts:[{
       ...slot,alias:slot.label,addedAt:Date.now(),credential:{access:'fixture-token',refresh:'fixture-refresh',expires:Date.now()+day},
     }]}});
@@ -163,11 +199,12 @@ globalThis.fetch=async(url,init)=>{
     return Response.json({access_token:'fixture-renewed',refresh_token:'fixture-rotated',expires_in:3600});
   }
   const fail=process.env.TEST_QUOTA_RESPONSE==='fail';
+  const paused=JSON.parse((await import('node:fs')).readFileSync(process.env.TEST_QUOTA_ROSTER)).accounts[0].paused;
   if(process.env.TEST_QUOTA_PROVIDER==='openai'){
     assert.equal(String(url),'https://chatgpt.com/backend-api/wham/usage');
     assert.equal(new Headers(init.headers).get('authorization'),'Bearer fixture-token');
-    assert.equal((loadConfig().pausedCodexAccountIds||[]).includes('shared'),false);
-    assert.equal(getEligiblePoolAccounts(loadConfig(),'__main__').includes('shared'),true);
+    assert.equal((loadConfig().pausedCodexAccountIds||[]).includes('shared'),paused);
+    assert.equal(getEligiblePoolAccounts(loadConfig(),'__main__').includes('shared'),!paused);
     appendFileSync(process.env.TEST_QUOTA_PROBE_LOG,'openai\\n');
     if(fail)return Response.json({error:'usage unavailable'},{status:503});
     return Response.json({plan_type:'pro',rate_limit:{allowed:true,limit_reached:false,
@@ -176,8 +213,8 @@ globalThis.fetch=async(url,init)=>{
   }
   assert.equal(String(url),'https://api.anthropic.com/api/oauth/usage');
   assert.match(new Headers(init.headers).get('authorization'),/^Bearer fixture-(token|renewed)$/);
-  assert.equal(Boolean(getAccountSet('anthropic').accounts[0].paused),false);
-  assert.equal(getEligibleAnthropicAccounts().includes('shared'),true);
+  assert.equal(Boolean(getAccountSet('anthropic').accounts[0].paused),paused);
+  assert.equal(getEligibleAnthropicAccounts().includes('shared'),!paused);
   appendFileSync(process.env.TEST_QUOTA_PROBE_LOG,'anthropic\\n');
   if(fail)return Response.json({error:'usage unavailable'},{status:503});
   return Response.json({seven_day:{utilization:used,resets_at:new Date(reset).toISOString()}});
@@ -242,7 +279,7 @@ console.log(JSON.stringify((process.env.TEST_QUOTA_PROVIDER==='anthropic'?
     const cycles=await Promise.all(bridges.map(bridge=>runBridge(bridge,82,1800000)));
     assert.equal(cycles.filter(cycle=>cycle.skipped).length,1);
     const first=cycles.find(cycle=>!cycle.skipped);
-    assert.deepEqual(first.actions.map(a=>a.type),['resume','pause']);
+    assert.deepEqual(first.actions.map(a=>a.type),[]);
     assert.equal(first.ledger.accounts.shared.line,80);
     assert.equal(first.ledger.accounts.shared.weeklyUsed,82);
     assert.equal(paused(),true);
@@ -281,11 +318,28 @@ fs.writeFileSync(file,JSON.stringify(state));
       await setManual(90);
       const low=await runBridge(bridge,83,0,nextReset);
       assert.deepEqual(low.actions.map(a=>a.type),['resume']);
+      assert.equal(low.actions[0].error,undefined);
       assert.equal(low.ledger.accounts.shared.line,96.67);
       assert.equal(low.ledger.accounts.shared.weeklyUsed,83);
       assert.equal(low.reading[provider].accounts[0].autoSwitchThresholdOverride,90);
       assert.equal(await inRotation(),true);
     }
+    // Exercise the same CJS->Bun path used by each watcher, not just the TS CLI.
+    const entry=async(index,usage)=>{
+      const cmd=index===0?
+        "const s={};require('./claude-quota.cjs').refresh(s,Date.now(),process.argv[1],{force:true}).then(()=>console.log(JSON.stringify(s.claudeQuota)))":
+        "require('./shared-account-quota.cjs').runSharedCycle(process.argv[1]).then(c=>console.log(JSON.stringify(c)))";
+      const p=await execFile(process.execPath,['-e',cmd,run],{cwd:path.dirname(bridges[index]),timeout:30000,
+        env:{...env,TEST_QUOTA_RESPONSE:String(usage),TEST_QUOTA_RESET:String(nextReset)}});
+      return JSON.parse(p.stdout);
+    };
+    const reached=await entry(0,100);
+    assert.equal(reached.stopActions[0].type,'pause');
+    assert.equal(await inRotation(),false);
+    const release=await entry(1,1);
+    assert.equal(release.actions[0].type,'resume');
+    assert.equal(release.actions[0].error,undefined);
+    assert.equal(await inRotation(),true);
     const unavailable=await runBridge(bridges[1],'fail',0,nextReset);
     assert.equal(unavailable.retry,true);
     assert.equal(await inRotation(),false);
@@ -294,10 +348,16 @@ fs.writeFileSync(file,JSON.stringify(state));
       const expired=JSON.parse(fs.readFileSync(auth));
       expired.anthropic.accounts[0].credential.expires=Date.now()-60000;
       put(auth,expired);
+      const expiredResult=await runBridge(bridges[0],83,0,nextReset);
+      assert.equal(expiredResult.ledger.accounts.shared.failure,'credential_expired');
+      assert.equal(await inRotation(),false);
+      assert.doesNotMatch(fs.readFileSync(probeLog,'utf8'),/refresh/);
+      expired.anthropic.accounts[0].credential.expires=Date.now()+day;
+      put(auth,expired);
       const renewed=await runBridge(bridges[0],83,0,nextReset);
       assert.equal(renewed.ledger.accounts.shared.line,96.67);
       assert.equal(await inRotation(),true);
-      assert.match(fs.readFileSync(probeLog,'utf8'),/refresh/);
+
     }
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });

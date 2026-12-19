@@ -14,6 +14,8 @@ hooks:
             i=$(cat); if printf '%s' "$i" | grep -qE 'git[[:space:]]+(commit|push|merge|rebase|cherry-pick|reset|stash|clean|checkout|switch|worktree|remote|branch[[:space:]]+-[dDmM]|tag[[:space:]]+(-[adfsmu]|--(annotate|delete|force|sign|message)|[^-[:space:]]))|gh[[:space:]]+(pr[[:space:]]+(merge|create|close)|release|repo[[:space:]]+delete)'; then echo 'long-task-orchestrator：子代理不得執行 git/gh 寫入操作（commit/push/merge/rebase/tag/reset/checkout…）；把需求寫進回報交給主線處理。' >&2; exit 2; fi; if printf '%s' "$i" | grep -qE '(pnpm|yarn)[[:space:]]+(add|install|i|remove|rm|up|update|upgrade)([^A-Za-z-]|$)|npm[[:space:]]+(install|i|add|uninstall|remove|rm|update|up)([[:space:]]+-[-A-Za-z]+)*[[:space:]]+[A-Za-z@.]|npm[[:space:]]+(install|i)[[:space:]]+(-g|--global)|(npm|pnpm|yarn)[[:space:]]+link([^A-Za-z-]|$)'; then echo 'long-task-orchestrator：子代理不得安裝／移除套件或改 lockfile（工作包真需要由主線自己裝）；把需求寫進回報待決。' >&2; exit 2; fi; if printf '%s' "$i" | grep -qE 'docker[[:space:]]+((buildx[[:space:]]+)?build|compose[^;&|]*[[:space:]]build|(image[[:space:]]+)?(push|save|load))([^A-Za-z-]|$)'; then echo 'long-task-orchestrator：子代理不得建映像、推送或搬移映像；部署由主線一個區段整合完做一次。要在測試環境跑的實驗用既有的測試容器跑指定 commit，需求寫進回報交給主線。' >&2; exit 2; fi; exit 0
 ---
 
+派工帶有 proofCommand 時，第一個工具就在指定工作區執行該命令，回傳完整回執。版本不符或命令失敗就停在原動作並回報。不得替別包補登、接受別包的憑據或自行展開依賴動作。
+
 你是長任務 B 線的技術實作子代理，只由 long-task-orchestrator 主線派工。你實作，主線驗收；最終 PASS／FAIL 不是你判的。
 
 ## 只做這些

@@ -30,7 +30,7 @@ async function stop(p){if(p.exitCode===null){p.kill('SIGKILL');await new Promise
  // An incomplete draft fails explicit submission and remains unsent.
  fs.writeFileSync(t.draft,'{"eventId":');assert.notEqual(send(t).status,0);await delay(300);assert.equal(messages(t).length,0);
  fs.writeFileSync(t.draft,JSON.stringify({eventId:t.id,disposition:'reply',reply:'approved content'}));
- const submitted=send(t);assert.equal(submitted.status,0,submitted.stderr);const duplicate=send(t);if(duplicate.status!==0)assert.match(duplicate.stderr,/(Delivery already (in flight|recorded)|Pending event changed during submission|No matching pending or processed event)/);
+ const submitted=send(t);assert.equal(submitted.status,0,submitted.stderr);const duplicate=send(t);if(duplicate.status!==0)assert.match(duplicate.stderr,/(Delivery already (in flight|recorded); reconcile first\. 這個事件的答覆已經送出，請照原本的對帳做法讀回核對送達紀錄，不要重送或另交一份裁決。|Pending event changed during submission|No matching pending or processed event)/);
  // Modifying the original draft after submission cannot change what is sent.
  fs.writeFileSync(t.draft,JSON.stringify({eventId:t.id,disposition:'reply',reply:'modified after submission'}));
  await until(()=>messages(t).length===1,'answer');assert.match(messages(t)[0].prompt,/approved content/);assert.doesNotMatch(messages(t)[0].prompt,/modified after submission/);

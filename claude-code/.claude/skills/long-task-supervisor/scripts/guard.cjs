@@ -59,10 +59,10 @@ function relocatedSource(run, binding, source) {
   need(matches.length <= 1, 'Duplicate source relocation');
   if (!matches.length) return false;
   const entry = matches[0];
-  need(entry.sha256 === source.sha256 && path.isAbsolute(entry.relocatedPath) &&
-    binding.allowedRoots.some(root => inside(entry.relocatedPath, root)) &&
-    fs.existsSync(entry.relocatedPath) && hash(entry.relocatedPath) === source.sha256,
-    'Relocated acceptance source missing, outside allowed roots or changed');
+  // Judged by the real file, like Jay's saved words: a link inside the roots may not reach a copy kept outside them.
+  const real = entry.sha256 === source.sha256 && path.isAbsolute(entry.relocatedPath) &&
+    require('./contract-state.cjs').within(entry.relocatedPath, binding.allowedRoots);
+  need(real && hash(real) === source.sha256, 'Relocated acceptance source missing, outside allowed roots or changed');
   return true;
 }
 function validateContract(contract, context = {}) {
@@ -94,7 +94,8 @@ function validateDecision(config, contract, event, decision, run) {
   if(config.workflowVersion===11&&decision){
     // Delivery formatting must never mutate signed decisionRaw.
     decision=structuredClone(decision);
-    require('./task-policy.cjs').decision(config,contract,event,decision);
+    if(decision.expertModel!==undefined)require('./expert-route.cjs').validateRuling(config,contract,decision);
+    require('./task-policy.cjs').decision(config,contract,event,decision,run);
   }
   need(decision && decision.eventId === event.id, 'Decision belongs to another event');
   need(['accept', 'reject', 'reply', 'needs_user', 'observe'].includes(decision.disposition), 'Unknown disposition');
@@ -228,8 +229,7 @@ function inputSource(row) {
 function overdueTier(item) { return [...OVERDUE_TIERS].reverse().find(tier => item.ratio >= tier) ?? null; }
 // Machine sleep does not count toward an awake-time window, as it does not count toward a package's elapsed time.
 function awakeSince(sleeps, from, nowMs = Date.now()) {
-  const slept = (sleeps || []).reduce((sum, item) => sum + Math.max(0, Math.min(nowMs, Date.parse(item.to)) - Math.max(from, Date.parse(item.from))), 0);
-  return nowMs - from - slept;
+  return nowMs-from-require('./pace.cjs').sleptWithin(sleeps,from,nowMs);
 }
 // Background subagents write their own transcripts beside the executor's; their growth is executor work.
 // Subagents of the executor, including the agents its dynamic workflows start one level down in workflows/<runId>/.

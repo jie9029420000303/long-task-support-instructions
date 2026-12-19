@@ -127,7 +127,7 @@ function recordRun(run,binding,input){
   const rows=history(run),prior=rows.find(r=>r.kind==='attempt'&&r.criterionId===row.criterionId&&r.id===row.id);
   if(prior){need(JSON.stringify(prior)===JSON.stringify(row),'這筆實跑已登記過、內容不同：'+row.id);return {recorded:row.id,duplicate:true};}
   const verdict=judge(expectations(run),row,rows);
-  fs.appendFileSync(require('./lanes.cjs').taskFile(run,HISTORY),[row,...(verdict?[verdict]:[])].map(r=>JSON.stringify(r)).join('\n')+'\n');
+  require('./telemetry-hook.cjs').append(require('./lanes.cjs').taskFile(run,HISTORY),[row,...(verdict?[verdict]:[])].map(r=>JSON.stringify(r)).join('\n')+'\n');
   return {recorded:row.id,minutes:round(minutesOf(row)),...(verdict?{counted:verdict.reason}:{})};
 }
 // A real-run package's baseline is the expectation of its cases (decision 48), so a slow run is late by its expectation.

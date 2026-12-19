@@ -42,6 +42,7 @@
 5. **研究後重做**。驗證小實驗通過才開始。第 2 次研究後開新子代理，推論升兩檔（最高 max），工作包寫 `[上次推論] <剛才的檔次>`；第 4 次研究後開新子代理，用主線的模型（Agent 的 `model` 參數）與主線 effort 對應的 Agent 定義；平台不接受時記執行問題並揭露。兩者都附研究選定的方案與前幾次的錯誤摘要，第一步先做專家寫的驗證小實驗，在本案環境確認方案能消除失敗再往下做；沒過就帶失敗證據回到第 4 點的內圈，受監督時用 `rework.cjs research` 帶 `experimentFailure` 重新登記同一次。
    - **環境或整合反證可提早研究**。根因與解法清楚就派定向修正；仍不清楚時，主線在派研究代理前執行 `rework.cjs research-open RUN INPUT`，登記 `criterionId,issueId,commit,reproduction,expected,actual,evidence`。evidence 是權限範圍內的原件絕對路徑。遇到同一問題沿用回傳的主責條文、issueId 與紀錄；同案不同線、不同工作包都讀同一帳。重送相同證據不再開工。正式不合格次數獨立計算。
    - 每輪用 `rework.cjs research RUN INPUT` 寫回。首輪為 0，保留同一 issueId。有證據可取才 followup，不能試也無新證填 exhausted。能試填 passCondition、workPackage 與原件。派實驗時把已關方向一併帶入。
+   - **V4 多線任務先等逐線裁決**。正式研究登記與 `research-reuse` 會結束這一輪的共用審查，程式要先看到監督對每條相關線的分線處置。被拒時用 question 事件請監督逐線裁決，拒收訊息寫了監督要做的步驟（reply 或 reject 附 laneDispositions，已 observe 的用 `supervise.cjs cross-lane` 補登），各線的分線處置登記後再執行同一個指令。續問輪次不受影響，舊案與單線任務照舊。
    - **試做收件**。指定子代理的工作包先以 `researchStep:"experiment"`、`handle`、`commit` 派工。實跑回執 JSON 填 criterionId、issueId、workPackage、handle、commit、ranAt、outcome（pass 或 fail）、expected、actual、evidence（原件絕對路徑）、sha256（原件雜湊）。主線用 `rework.cjs experiment RUN INPUT` 讀回，INPUT 填 `{"receipt":"/實跑回執.json"}`。通過才派正式實作或收件；未過回原問題續問，最後一輪失敗由程式交監督。程式核對同版、同包與原件，主線判斷實驗內容。
    - **到正式研究點時核對既有成果**。仍有未解問題就續原研究。第 2、4 次仍須取得當次單一專家的意見。其他研究點已有同條文且仍有效的解法，可用 `rework.cjs research-reuse RUN INPUT`，附 criterionId、原 issueId、逐次新增失敗 directCauses、能沿用的 applicability、實測原件 evidence 及接續的 workPackage；保留舊問答及正式計次。
 6. **轉問監督**。第 5 次品質不合格、追加輪次用完仍無解、沒有實驗或新證可取、同條連續兩次非子代理責任，程式交監督用 `rework.cjs decide` 全案評估。保留事項由監督列待決交 Jay。
@@ -62,7 +63,7 @@
 
 - 每包 prompt 先存成 `<狀態目錄>/wp/<id>.md`（重派、續接都從檔案讀），再派工：`Agent(subagent_type="<定義名>", prompt="<工作包>", description="<3–5 字>", run_in_background=true)`。有依賴的等前包 PASS 才派；已就緒的依 SKILL「積極派工」在同一則回覆內派到席位用滿。
 **派工檢查**。受監督時先用 `dispatch.cjs mark` 登記在途。程式連同比對所有執行線在途工作區、可修改範圍及獨占資源。兩包都唯讀才可共用工作區，衝突先隔離或依序。程式記錄批次，主線只寫少派或受阻理由。獨立執行時用 `scripts/scope-overlap.py` 做同一比對。
-- **B 技術包 worktree 隔離**：多個 B 技術包要並行修改 git 專案時，主線在派工前自己跑 `git worktree add <repo>.worktrees/<wp-id> <base>`（同一批用同一個 base commit；非 git 專案複製出獨立資料夾並記交付檔 SHA-256），把 `path`／`worktree`／`base` 寫進 wp 檔 `[工作區]` 與狀態檔「工作包」表，登記在「主線自做」。`[可修改範圍]` 仍寫相對於 repo 根的路徑，讓兩包改同一檔在整合時會撞的情況照樣被閘擋下。子代理只在 `[工作區] path` 內讀寫與跑定向測試，仍不得 Git；它回報的 `git status --short`／`git diff --stat` 只是該 worktree 的草稿。主線收回後核對實際變更檔 ⊆ 授權範圍、base 未漂移、定向測試輸出，只把授權檔案整合進 canonical worktree 形成單一候選版，再在該候選版跑完整回歸後判定；草稿各自的 PASS 不得拼成候選版 PASS。commit、merge、cherry-pick 或對外操作仍依上層 Git 授權；變更已整合（或確定不採用）的 worktree 屬測試中間產物，依[測試中間產物的刪除](../../long-task-supervisor/references/authorization.md#測試中間產物的刪除)：要清時先把 `git status --short` 與 `git diff` 存進 evidence/、記入刪除清冊。只讀或只寫 evidence 的包（A 查核、介面操作、研究）以自己的 `<狀態目錄>/evidence/<id>` 絕對路徑當 `[工作區] path`、`worktree:evidence-<id>`、`base:` 寫待驗候選版的 commit／SHA-256。
+- **B 技術包 worktree 隔離**：多個 B 技術包要並行修改 git 專案時，主線在派工前自己跑 `git worktree add <repo>.worktrees/<wp-id> <base>`（同一批用同一個 base commit；非 git 專案複製出獨立資料夾，base 寫 sha256: 加交付檔的 64 碼小寫雜湊），把 `path`／`worktree`／`base` 寫進 wp 檔 `[工作區]` 與狀態檔「工作包」表，登記在「主線自做」。`[可修改範圍]` 仍寫相對於 repo 根的路徑，讓兩包改同一檔在整合時會撞的情況照樣被閘擋下。子代理只在 `[工作區] path` 內讀寫與跑定向測試，仍不得 Git；它回報的 `git status --short`／`git diff --stat` 只是該 worktree 的草稿。主線收回後核對實際變更檔 ⊆ 授權範圍、base 未漂移、定向測試輸出，只把授權檔案整合進 canonical worktree 形成單一候選版，再在該候選版跑完整回歸後判定；草稿各自的 PASS 不得拼成候選版 PASS。commit、merge、cherry-pick 或對外操作仍依上層 Git 授權；變更已整合（或確定不採用）的 worktree 屬測試中間產物，依[測試中間產物的刪除](../../long-task-supervisor/references/authorization.md#測試中間產物的刪除)：要清時先把 `git status --short` 與 `git diff` 存進 evidence/、記入刪除清冊。只讀或只寫 evidence 的包（A 查核、介面操作、研究）以自己的 `<狀態目錄>/evidence/<id>` 絕對路徑當 `[工作區] path`、`worktree:evidence-<id>`、`base:` 寫待驗候選版的 commit，候選版不是 Git 版本時寫 sha256: 加版本檔的 64 碼小寫雜湊。
 - **介面代理序列化**：Browser pane、playwright MCP、chrome-devtools MCP 都是 session 級共用瀏覽器，cookies／登入狀態在同一工具的所有子代理間共享。同一工具同一時間只派一個介面代理；要並行就分配不同工具（最多三個）且登入帳號不重複。實跑數據：三個介面代理共用 playwright 造成互相干擾與一次全域登出，可歸因的重跑 5 批＝125 分鐘、1.39M tokens。
 - 子代理沿用：補問、補件、第 1、3 次（未受監督時含第 5 次）不合格的重做，以及同一區段同一程式區塊或同一 worktree 的後續包，用 `SendMessage(to="<agent 名或 id>")` 交給同一子代理（保留它的上下文）。研究後的重做與換區段、換程式區塊的工作新開 Agent，prompt 附上主線指正、更新後的來源／期望與可復用成果，不把整段對話貼進去。
 - 子代理一律背景跑（互動 session 預設的 fork 模式本來就強制背景）；完成通知以新回合送達，一到就依 SKILL「積極派工」第 5 步收回、更新狀態檔並補派。回合結束時仍有子代理或背景 shell 在跑，`/goal` 跳過該回合評估，等背景工作全部結束的回合才評估；背景工作讓 goal 等滿 30 分鐘會插入 check-in（之後間隔加倍），屆時讀輸出、還在進展就繼續等、卡住的就停掉並診斷，不放置。
@@ -80,7 +81,7 @@
 [驗收條目] 這包推進的驗收條件 ID，只寫現行契約的條文 ID，派工工具會擋下其他文字（受監督時成為快照的 acceptanceIds）；沒有就省略
 [區段] 這包所屬的區段 ID（受監督且 run 有區段表時必填，成為快照的 segment；一次送審只送一個區段）
 [候選版] 版號／雜湊、來源路徑或 URL
-[工作區] 每行一個：path:<絕對路徑>、worktree:<唯一識別值>、base:<commit 或 SHA-256>
+[工作區] 每行一個：path:<絕對路徑>、worktree:<唯一識別值>、base:<Git 工作區寫提交，非 Git 工作區寫 sha256: 加版本檔的 64 碼小寫雜湊>
 [問題] 要做什麼、精確範圍
 [判準] 客觀可核對的 PASS 條件（實作包只寫定向測試；完整測試由主線整合同組成果後跑一次，範圍是受影響範圍與必要回歸，不是整套）
 [程式規範] 改程式的包才寫：references/code-standards.md 與該 repo 規範檔的絕對路徑，交件前自查（使用者 2026-12-02 選 4A）
@@ -100,7 +101,7 @@
 [決策問題] 主線要靠這包回答的取捨問題原文（例：「同步用 CDC 還是批次？」），子代理回答事實不回答取捨
 [來源與截止時點] 可採用的來源類型（官方文件／規格／原始碼／論文／一手數據；二手只當線索）、截止日期；之後發布的來源列未證實不採用
 [必找反證] 主線已知或懷疑的反面主張清單，每條都要回「找到什麼」或「查過哪裡沒找到」
-[可修改範圍] 只有 <狀態目錄>/evidence/<id>/**（來源快照；寫 ** 才受閘比對）；[工作區] path 寫 evidence/<id> 的絕對路徑、worktree:evidence-<id>、base:待驗正式文件或 repo 的 SHA-256／commit；[共用資源] 預設「議題:<slug>」，JS 渲染頁才加 瀏覽器:pane
+[可修改範圍] 只有 <狀態目錄>/evidence/<id>/**（來源快照；寫 ** 才受閘比對）；[工作區] path 寫 evidence/<id> 的絕對路徑、worktree:evidence-<id>、base:待驗 repo 的 commit，或 sha256: 加待驗正式文件的 64 碼小寫雜湊；[共用資源] 預設「議題:<slug>」，JS 渲染頁才加 瀏覽器:pane
 [回報格式] 結論（DONE／PARTIAL／BLOCKED）、議題與決策問題複述、實際覆蓋（來源類型／數量／截止時點是否遵守）、發現（主張 → 原始來源 URL／路徑＋版本或日期＋擷取日期＋關鍵原句 → 支持／反證 → 適用範圍）、比較表（若要求）、候選方案（做法、適用條件、風險、依據的來源 URL）、未證實事項與來源衝突、證據位置、範圍外發現
 ```
 

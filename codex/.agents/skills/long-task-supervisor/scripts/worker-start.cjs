@@ -50,7 +50,7 @@ function continuation(snapshot,agent){
   if(!owner || (owners[agent.id] && owners[agent.path] && owners[agent.id]!==owners[agent.path]))return null;
   const lists=snapshot.packages;
   const prior=[...(lists.completed||[]),...(lists.returned||[]).filter(x=>x.integrated)].find(x=>x.id===owner);
-  if(!prior || prior.submission || prior.testKind==='formal' || prior.activeTurnId===agent.turnId)return null;
+  if(!prior || prior.attemptId || prior.submission || prior.testKind==='formal' || prior.activeTurnId===agent.turnId)return null;
   return prior;
 }
 module.exports={declared,fill,continuation};

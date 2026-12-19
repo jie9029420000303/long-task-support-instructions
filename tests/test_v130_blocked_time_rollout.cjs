@@ -250,7 +250,11 @@ test('Codex: when the App cannot return one oversized executor turn, the watcher
     assert.match(now.nowTaipei,TAIPEI);assert.ok(Math.abs(fromTaipei(now.nowTaipei)-Date.now())<120000,'status shows the clock now, in Taipei');
     // The question read from the rollout still reaches the supervisor.
     await until(()=>read(f.statePath).pending?.kind==='question',20000);
-    assert.ok(JSON.parse(fs.existsSync(sent+'.args.json')?fs.readFileSync(sent+'.args.json','utf8'):'[]').some(call=>call.threadId==='supervisor-qa'&&call.prompt.includes('t0')),'the event was delivered to the supervisor');
+    // The watcher saves the pending question before it sends it, so the send is waited for the same way (2026-12-19:
+    // with several suites running, the check ran between the two and failed).
+    const delivered=()=>JSON.parse(fs.existsSync(sent+'.args.json')?fs.readFileSync(sent+'.args.json','utf8'):'[]').some(call=>call.threadId==='supervisor-qa'&&call.prompt.includes('t0'));
+    await until(delivered,20000).catch(()=>{});
+    assert.ok(delivered(),'the event was delivered to the supervisor');
     assert.equal(child.exitCode,null,'the watcher kept running instead of restarting: '+err.slice(-300));
   }finally{
     if(child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}

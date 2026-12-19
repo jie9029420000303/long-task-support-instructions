@@ -84,7 +84,7 @@ test('quota is read every 30 minutes and once just after an account reset; a tes
     const temp={};
     await withEnv({LONG_TASK_CLAUDE_QUOTA_FILE:undefined,LONG_TASK_TEMP_ROOT:undefined},()=>quota.refresh(temp,now,path.join(root,'run')));
     assert.deepEqual([temp.claudeQuota.unconfigured,quota.step(temp)],[true,0]);
-    assert.equal(quota.temporary(path.join(root,'run')),true);assert.equal(quota.temporary(path.join(os.homedir(),'run')),false);
+    assert.equal(quota.temporary(path.join(root,'run')),true);assert.equal(quota.temporary(path.join(path.parse(os.homedir()).root+'lt-not-a-test-run','run')),false);
     const file=path.join(root,'quota.json');save(file,reading(now));
     const state={};
     await withEnv({LONG_TASK_CLAUDE_QUOTA_FILE:file},async()=>{

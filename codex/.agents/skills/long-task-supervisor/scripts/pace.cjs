@@ -359,10 +359,16 @@ function agentRun(file,meta){
         let row;try{row=JSON.parse(line);}catch{continue;}
         const at=Date.parse(row.timestamp),payload=row.payload||{};
         if(Number.isFinite(at)){item.startedAt??=at;item.lastAt=at;}
+        if(row.type==='response_item'&&/^(function|custom_tool)_call(_output)?$/.test(payload.type))
+          toolTime(item,payload.call_id,at,payload.type.endsWith('_output'));
         const image=Number.isFinite(at)&&imageCommand(payload);
         if(image&&item.builds.length<50)item.builds.push({at:new Date(at).toISOString(),turnId:item.turnId||null,command:image});
         const write=Number.isFinite(at)&&writeCommand(payload,item.cwd);
         if(write){item.writes.push({at:new Date(at).toISOString(),turnId:item.turnId||null,...write});if(item.writes.length>50)item.writes.shift();}
+        // The brief a subagent opens with: a user message, or a Codex multi-agent message delivered to it, whose brief
+        // can sit in a later part than its header (action-observation.cjs textOf).
+        if(!item.expertTicket&&((payload.type==='message'&&payload.role==='user')||payload.type==='user_message'||row.type==='response_item'&&payload.type==='agent_message'))
+          item.expertTicket=require('./expert-route.cjs').marker(require('./action-observation.cjs').textOf(payload.content??payload.message));
         if(row.type==='turn_context'){item.cwd=payload.cwd||item.cwd;item.model=payload.model||item.model;item.effort=payload.effort||item.effort;}
         else if(payload.type==='task_started'){item.turnAt=at;item.turnStartedAt=at;item.turnId=payload.turn_id||null;item.done=false;item.completedAt=null;item.completedTurnId=null;}
         else if(payload.type==='task_complete'||payload.type==='turn_aborted'){if(item.turnAt)item.activeMs+=at-item.turnAt;item.turnAt=null;item.done=payload.type==='task_complete'&&!payload.error;item.completedAt=at;item.completedTurnId=payload.turn_id||item.turnId||null;}
@@ -371,7 +377,7 @@ function agentRun(file,meta){
     }
   }
   const activeMs=item.activeMs+(item.turnAt&&item.lastAt?item.lastAt-item.turnAt:0);
-  return {id:meta.id,path:meta.agent_path||null,model:item.model,effort:item.effort,startedAt:item.startedAt,lastAt:item.lastAt,active:Boolean(item.turnAt),turnStartedAt:item.turnStartedAt,turnId:item.turnId,sourceFile:file,outputTokens:item.outputTokens,done:item.done,
+  return {id:meta.id,...(item.expertTicket?{expertTicket:item.expertTicket,parentId:meta.parent_thread_id}:{}),path:meta.agent_path||null,model:item.model,effort:item.effort,startedAt:item.startedAt,lastAt:item.lastAt,active:Boolean(item.turnAt),turnStartedAt:item.turnStartedAt,turnId:item.turnId,sourceFile:file,tools:item.tools,calls:item.calls,outputTokens:item.outputTokens,done:item.done,
     completedAt:item.completedAt||null,completedTurnId:item.completedTurnId||null,finished:Boolean(item.completedAt),seconds:activeMs/1000,builds:item.builds.slice(),writes:item.writes.slice()};
 }
 // Rollouts live in sessions/YYYY/MM/DD by local start date; subagents of this executor start after binding.
@@ -466,10 +472,32 @@ function processAlive(item){
   return null;
 }
 // Minutes the machine slept inside a window: a closed lid stops every package, so it is not lateness.
-function sleptWithin(sleeps,from,to){
-  let total=0;
-  for(const item of sleeps||[]){const start=Math.max(from,Date.parse(item.from)),end=Math.min(to,Date.parse(item.to));if(end>start)total+=end-start;}
+// Sleep can be observed by both the monotonic clock and the kernel. Count only their union.
+// Tool latency is also wall time, so concurrent calls are counted once. A missing result is not a zero.
+function covered(intervals,from,to){
+  let cursor=from,total=0;
+  for(const [start,end] of intervals.filter(([a,b])=>b>a).sort(([a],[b])=>a-b)){
+    const right=Math.min(to,end);
+    total+=Math.max(0,right-Math.max(start,cursor));
+    cursor=Math.max(cursor,right);
+  }
   return total;
+}
+function sleptWithin(sleeps,from,to){
+  return covered((sleeps||[]).map(item=>[Date.parse(item?.from),Date.parse(item?.to)]),from,to);
+}
+function toolTime(item,id,at,result){
+  if(!id||!Number.isFinite(at))return;
+  const calls=item.calls??=new Map();
+  if(!result){if(!calls.has(id))calls.set(id,at);return;}
+  if(calls.has(id)&&at>=calls.get(id)){
+    (item.tools??=[]).push([calls.get(id),at]);calls.delete(id);
+  }
+}
+function timing(run,declared,startedAt,now){
+  const intervals=run?.tools?.filter(([a,b])=>startedAt&&b>=startedAt&&a<=now);
+  return {estimatedOutputTokens:declared?.estimatedOutputTokens??null,estimatedToolMinutes:declared?.toolMinutes??null,
+    observedToolMs:intervals?.length?covered(intervals,startedAt,now):null,unresolvedTools:run?.calls?.size??null};
 }
 // In-flight packages against their baselines. An agent package is recomputed from its own rollout; a process
 // package can only carry the executor's measured baseline. Elapsed time excludes machine sleep, and an agent
@@ -489,7 +517,7 @@ function inFlight(binding,snapshot,now=Date.now(),sleeps=[],mainWorkAt=null){
     const mismatch=Boolean(declared?.minutes&&own?.minutes&&Math.abs(declared.minutes-own.minutes)/own.minutes>0.5);
     return {id:item.id,handle:item.handle,startedAt:startedAt?new Date(startedAt).toISOString():null,elapsedMinutes:elapsed,
       baselineMinutes:minutes,ratio:minutes&&elapsed!==null&&!finished?round(elapsed/minutes):null,executorBaselineMinutes:declared?.minutes??null,
-      supervisorBaselineMinutes:own?.minutes??null,mismatch,outputTokens:run?.outputTokens??null,
+      supervisorBaselineMinutes:own?.minutes??null,mismatch,outputTokens:run?.outputTokens??null,...timing(run,declared,startedAt,now),
       lastActivityAt:activity?new Date(activity).toISOString():null,process,main,alive,finished,sleptMinutes:round(slept/60000),baselineMissing:!minutes&&!finished};
   });
   // A live process counts as activity even while it writes nothing; so does the main line's own work.
@@ -507,20 +535,32 @@ function inFlight(binding,snapshot,now=Date.now(),sleeps=[],mainWorkAt=null){
 function resourceUse(snapshot){
   const declared=snapshot?.capacity?.resources;
   if(!Array.isArray(declared))return [];
-  const packages=snapshot.packages||{},uses=(item,key)=>(item.uses||[]).filter(use=>use&&use.key===key);
+  const {resourceKey,conflictWith}=require('./work-package.cjs');
+  const packages=snapshot.packages||{},uses=(item,key)=>(item.uses||[]).filter(use=>use&&resourceKey(use.key)===resourceKey(key));
   const units=(item,key)=>uses(item,key).reduce((total,use)=>total+(Number(use.units)||1),0);
   const resources=declared.filter(item=>item&&item.key&&Number(item.slots)>0).map(({key,slots})=>{
     const used=(packages.inFlight||[]).reduce((sum,item)=>sum+units(item,key),0);
     return {key,slots:Number(slots),used,free:Number(slots)-used};
   });
-  const free=new Map(resources.map(item=>[item.key,item.free])),completed=new Set((packages.completed||[]).map(item=>item.id));
-  const held=new Set((packages.inFlight||[]).flatMap(item=>(item.exclusiveResources||[]).map(claim=>claim?.key)));
-  const startable=item=>(item.dependencies||[]).every(id=>completed.has(id))&&(item.exclusiveResources||[]).every(claim=>!held.has(claim?.key))&&
-    (item.uses||[]).every(use=>!free.has(use?.key)||units(item,use.key)<=free.get(use.key));
+  const completed=new Set((packages.completed||[]).map(item=>item.id));
+  const startable=item=>(item.dependencies||[]).every(id=>completed.has(id))&&!conflictWith(item,packages.inFlight||[],resources);
   const candidates=[...(packages.ready||[]).filter(item=>item.independent&&item.safe),...(packages.blocked||[]).filter(item=>item.kind==='resource_conflict')].filter(startable);
   return resources.map(item=>({...item,waiting:candidates.filter(candidate=>uses(candidate,item.key).length).map(candidate=>candidate.id)}));
 }
-module.exports={IMAGE_BUILD,imageCommand,commandsOf,writeCommand,productionWrite,DEFAULTS,sessionsRoot,sessionFile,sessionFiles,markerIn,agentRuns,workerPaths,speed,rate,baseline,inFlight,sleptWithin,resourceUse};
+// A release ends this occurrence. Do not forget it on a transient missing snapshot.
+function resourceNotices(snapshot,announced,once){
+  if(!snapshot?.packages)return [];
+  const keys=new Set(),{resourceKey}=require('./work-package.cjs');
+  const due=resourceUse(snapshot).filter(item=>{
+    if(!(item.free>0&&item.waiting.length))return false;
+    const key='resource:'+JSON.stringify([resourceKey(item.key),[...item.waiting].sort()]);
+    keys.add(key);
+    return once(key);
+  });
+  for(const key of Object.keys(announced))if(key.startsWith('resource:')&&!keys.has(key))delete announced[key];
+  return due;
+}
+module.exports={IMAGE_BUILD,imageCommand,commandsOf,writeCommand,productionWrite,DEFAULTS,sessionsRoot,sessionFile,sessionFiles,markerIn,agentRuns,workerPaths,speed,rate,baseline,inFlight,sleptWithin,resourceUse,resourceNotices};
 if(require.main===module){
   const [command,runArg,...rest]=process.argv.slice(2);
   try{

@@ -36,6 +36,7 @@ function validateSnapshot(value, previous, run, binding) {
       item.deployment.every(row=>row && ['component','runtime','identity','dependencies','configuration','verify'].every(key=>text(row[key])) && fileExists(row.source)),
       'Deployment needs the component, runtime, identity, dependencies, configuration, target verification and a source file: '+item.id);
     if(old?.questions) need(JSON.stringify(old.questions)===JSON.stringify(item.questions), 'Original assigned questions changed: '+item.id);
+    if(item.deliveryIds!==undefined)need(strings(item.deliveryIds)&&item.deliveryIds.every(id=>item.acceptanceIds?.includes(id)),item.id+'：主責條文 deliveryIds 必須列在驗收條目內');
     checkAnswers(item,list);
     before.delete(item.id);
     const newRulings=(item.appliedRulings||[]).filter(row=>!old?.appliedRulings?.some(r=>r.eventId===row.eventId));
@@ -62,13 +63,23 @@ const open=row=>Boolean(row.remaining.length||(row.failed||[]).length);
 function delivered(run,binding,id,{eventId,revision}){
   let event,rows;
   if(require('./guard.cjs').packageReview){
-    const entry=require('./decision-commit.cjs').readSnapshot(run,eventId);
+    const commit=require('./decision-commit.cjs'),entry=commit.readSnapshot(run,eventId);
     need(entry && entry.contractSha256===binding.contractSha256, 'No committed ruling for this contract');
     event=read(path.join(run,'review-event-'+eventId+'.json'));
-    const receipt=read(path.join(run,'receipt-answer-'+eventId+'.json'));
     const digest=value=>require('node:crypto').createHash('sha256').update(value).digest('hex');
-    need(entry.eventSha256===digest(JSON.stringify(event)) && event.revision===revision && receipt.key==='answer-'+eventId &&
-      receipt.target===binding.executorId && receipt.confirmed===true && receipt.promptSha256===digest(entry.decision.reply),'Ruling delivery or revision mismatch');
+    const mismatch='Ruling delivery or revision mismatch：',report='不要重送答覆或另交裁決，把這段訊息回報監督，由監督讀回送達紀錄對帳。';
+    need(entry.eventSha256===digest(JSON.stringify(event)) && event.revision===revision, mismatch+'這次 collect 帶的 ruling 和監督裁決的那次送審對不上。'+
+      '照監督答覆附的 ruling（eventId、revision）原樣填入結果檔再執行，原樣填入仍被擋時把這段訊息回報監督，不要自行改寫裁決。');
+    // The receipt keeps the hash of the reply the watcher sent: the one it validated (decision-commit sentDecision).
+    const receiptFile=path.join(run,'receipt-answer-'+eventId+'.json'),stateFile=path.join(run,'daemon-state.json');
+    const receipt=fs.existsSync(receiptFile)?read(receiptFile):null,state=fs.existsSync(stateFile)?read(stateFile):{};
+    const wait='稍候再用同一份結果檔重跑 collect。一直被擋時回報監督，由監督執行 status 確認背景監看還在執行，停了就照 status 回傳的 '+
+      'watch.restartCommand 重啟，它會用已提交的裁決完成套用。';
+    need(receipt?.confirmed===true, mismatch+'監看還沒確認這筆答覆已送達（'+path.basename(receiptFile)+' 不存在或尚未確認）。'+wait);
+    need(receipt.key==='answer-'+eventId && receipt.target===binding.executorId, mismatch+'送達紀錄不是這個執行對話收到的這筆答覆。'+report);
+    const sent=commit.sentDecision(entry,state),same=typeof sent?.reply==='string' && receipt.promptSha256===digest(sent.reply);
+    need(same || state.pending?.id!==eventId, mismatch+'答覆已送達，監看還在套用這筆裁決，處理紀錄還沒寫完。'+wait);
+    need(same, mismatch+'送達紀錄裡的答覆和監督提交的裁決對不上。'+report);
     rows=entry.decision.packageRulings;
   }else{
     const state=read(path.join(run,'daemon-state.json')),entry=state.resolved?.[eventId];
@@ -95,7 +106,10 @@ function apply(run,binding,id,before,result){
     else need(committed?.submission?.revision===revision && !result.updates.some(u=>u.status==='PASS'&&!row.accepted.includes(u.id)),'Cannot replay updates on a different submission');
     return;
   }
-  const recorded=scope.registered(run,event);
+  // The same question rework.scope asks before a ruling: a V4 ruling applies only to a registered submission.
+  const recorded=require('./rework.cjs').rulingRegistration(binding,scope.registered(run,event));
+  if(recorded)need(row.accepted.every(criterion=>recorded.review.intent?.[criterion]==='pass'),
+    '部分送證或失敗項不能採認，請補足後重新送審');
   if(before.submission?.revision!==revision || before.submission.manifest!==event.manifest){
     need(recorded?.review.packageCriteria?.[id],'Ruling is for a different package submission');
     result.state={...before,appliedRulings:[...(before.appliedRulings||[]),{eventId,revision,accepted:row.accepted,
@@ -106,7 +120,7 @@ function apply(run,binding,id,before,result){
   if(recorded&&['completed','archived'].includes(result.state.list)){
     const snap=read(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'));
     const pkg=entries(snap).find(({item})=>item.id===id)?.item;
-    const passed=new Set((snap.acceptance?.items||[]).filter(i=>i.status==='PASS').map(i=>i.id));
+    const passed=new Set(require('./acceptance-audit.cjs').effectiveItems(run,snap).filter(i=>i.status==='PASS').map(i=>i.id));
     for(const criterion of row.accepted)passed.add(criterion);
     need((pkg?.acceptanceIds||[]).every(criterion=>passed.has(criterion)),'分批採認只能結束已通過條文，原包仍有其餘條文要處理');
   }

@@ -157,7 +157,7 @@ test('a collect result JSON the mainline writes is the dispatch tool\'s data, an
   const cell={type:'custom_tool_call',name:'exec',input:'const patch = \x60*** Begin Patch\n'+added('/tmp/c16-result.json',result)+added('/repo/config/app.json','{"port":1}')+
     '*** Update File: /repo/src/x.ts\n@@\n-a\n+b\n*** End Patch\x60;\nawait tools.apply_patch(patch);'};
   assert.deepEqual(clock.selfWorkOf(cell).map(hit=>hit.item),['/repo/config/app.json','/repo/src/x.ts']);
-  const direct={type:'function_call',name:'apply_patch',arguments:JSON.stringify({input:'*** Begin Patch\n'+added('/tmp/c20-result.json','{"verdict":{"kind":"adopt"}}')+'*** End Patch'})};
+  const direct={type:'function_call',name:'apply_patch',arguments:JSON.stringify({input:'*** Begin Patch\n'+added('/tmp/c20-result.json','{"status":{"list":"returned","resultEvidence":["/tmp/c20.log"]},"verdict":{"kind":"adopt"}}')+'*** End Patch'})};
   assert.deepEqual(clock.selfWorkOf(direct),[]);
   const claude=require(path.join(claudeScripts,'activity-correlation.cjs'));
   const write=(file,content)=>({type:'tool_use',id:'t1',name:'Write',input:{file_path:file,content}});

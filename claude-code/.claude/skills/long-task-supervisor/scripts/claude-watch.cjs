@@ -36,13 +36,13 @@ const watchStartedAt=Date.now();
 const now=()=>new Date().toISOString();
 const settleMs=Number(process.env.CLAUDE_WATCH_SETTLE_MS||15000);
 function save(file,value){fs.writeFileSync(file+'.tmp',JSON.stringify(value,null,2)+'\n');fs.renameSync(file+'.tmp',file);}
-function checkpoint(){require('./watch-flow.cjs').bundle(state);state.updatedAt=now();save(statePath,state);}
+function checkpoint(){require('./watch-flow.cjs').bundle(state);state.updatedAt=now();save(statePath,state);require('./telemetry-hook.cjs').checkpoint(run,binding,state);}
 function stopped(){return fs.existsSync(path.join(run,'STOP'));}
 // The background notification carries a locator, not the event body: the supervisor reads it with one context call.
 function wake(event){
   require('./watch-flow.cjs').bundle(state);
   const {text,pace:_pace,...rest}=event;
-  console.log('LONG_TASK_WAKE '+JSON.stringify({...rest,...require('./watch-flow.cjs').context(state),...(typeof text==='string'?{textChars:text.length}:{}),
+  console.log('LONG_TASK_WAKE '+JSON.stringify({...rest,...require('./watch-flow.cjs').guide(run,event,'claude-code'),...require('./watch-flow.cjs').context(state),...(typeof text==='string'?{textChars:text.length}:{}),
     context:[process.execPath,path.join(__dirname,'supervise.cjs'),'context',run,event.id].map(value=>"'"+String(value).replaceAll("'","'\\''")+"'").join(' ')}));
 }
 // Waiting on the supervisor's own ruling is a question for the supervisor, whatever kind the executor marked it
@@ -160,7 +160,7 @@ function trackTools(row,offset,agentObservations){
     // The mainline's deploys, by the commands registered in deploy.json, each command the shell runs judged on its own
     // (segment-tests.cjs deployHit; deployNotice; the dashboard counts them per segment).
     if(row.type==='assistant'&&block?.type==='tool_use'&&block.name==='Bash'&&typeof block.input?.command==='string'&&state.deployCommands?.length){
-      const hit=segmentTests.deployHit(activityCorrelation.shellCommands(block.input.command),state.deployCommands);
+      const hit=segmentTests.deployHit([block.input.command],state.deployCommands,activityCorrelation.shellCommands);
       if(hit){const list=state.deploys||=[];list.push({at:row.timestamp||now(),callId:block.id,turnId:state.selfWork?.turn||null,command:hit});if(list.length>300)list.splice(0,list.length-300);}
     }
     if(row.type==='user'&&block?.type==='tool_result'){const deploy=state.deploys?.find(item=>item.callId===block.tool_use_id&&!item.finishedAt);if(deploy)deploy.finishedAt=row.timestamp||now();}
@@ -299,8 +299,10 @@ function supervisorClock(){
   // A checked wait on Jay's approval already says what is missing, and a rate limit is a known wait: asking again only spends turns.
   const waitingUser=state.checkedWait?.kind==='user_approval',limited=rateLimited();
   // The idle and hourly reviews stay quiet only while that wait names why every open criterion depends on a pending
-  // item (Jay 2026-11-13: work unrelated to his answer goes on); see checked-wait.cjs silencesIdle.
-  const idleSilenced=waitingUser&&checkedWait.silencesIdle(state.checkedWait,snapshot,new Set(questions.view(run,state).open.map(item=>item.key)));
+  // item (Jay 2026-11-13: work unrelated to his answer goes on); see checked-wait.cjs silencesIdle. A criterion counts
+  // as on the dashboard (acceptance-audit counted): in a V4 run an executor's own PASS is still open.
+  const idleSilenced=waitingUser&&checkedWait.silencesIdle(state.checkedWait,require('./acceptance-audit.cjs').counted(run,binding,snapshot),
+    new Set(questions.view(run,state).open.map(item=>item.key)));
   // Rule A (Jay 2026-10-13): each baseline wakes the supervisor once at 1.5x and once more at 3x, whether or not the
   // package still produces, to judge whether it runs, is stuck, can go faster or grew in scope (GDB and IA: 12
   // packages past 1.5x, 3 analysed). A rate-limited supervisor cannot act, so the tier waits for the reset.
@@ -326,7 +328,7 @@ function supervisorClock(){
   const blocked=blockedTools().filter(item=>once('blocked:'+item.id));
   // Once per resource and set of packages that could start on it now: a package starting or ending elsewhere no longer
   // re-wakes (2026-10-14/15 IA: the old key held the used count, 19 wakes and 15 observed).
-  const resources=pace.resourceUse(snapshot).filter(item=>item.free>0&&item.waiting.length&&once('resource:'+item.key+':'+[...item.waiting].sort().join(',')));
+  const resources=pace.resourceNotices(snapshot,announced,once);
   let rateReset=null;
   // Every refusal row of a limit that reset is old news, so the cursor moves to the reset itself: a subagent's
   // transcript is read again on every tick.
@@ -366,7 +368,7 @@ function supervisorClock(){
   // review shows the set in brief.allBlocked; the clock wakes the supervisor once per set, and only when no ruling on an
   // executor event came while the set stood, as when the executor waits inside a turn. Waiting on Jay's approval does
   // not silence it: that is the wait it is for.
-  const blockedSet=require('./dispatch-audit.cjs').allBlocked(snapshot);
+  const blockedSet=require('./dispatch-audit.cjs').allBlocked(snapshot,run,binding);
   let allBlocked=null;
   if(blockedSet){
     const key='all_blocked:'+require('node:crypto').createHash('sha256').update(blockedSet.packages.map(item=>item.id+'='+item.kind).sort().join('\n')).digest('hex').slice(0,16);
@@ -378,17 +380,7 @@ function supervisorClock(){
   // A supervisor instruction not acted on by its deadline: its done actions not all met (instructions.cjs), or without
   // them no completed executor turn and no snapshot update since it
   // was sent. Action closes it even while Jay's approval is awaited; only the overdue notice waits.
-  let instructionOverdue=null;const sent=state.instruction;
-  if(sent){
-    const acted=require('./instructions.cjs').acted(run,sent,state,snapshot);
-    if(acted)state.instruction=null;
-    else if(!waitingUser&&!limited&&awake(sent.sentAt)>=sent.deadlineMs*((sent.misses||0)+1)){
-      sent.misses=(sent.misses||0)+1;
-      instructionOverdue={eventId:sent.eventId,what:sent.what,doneWhen:sent.doneWhen,minutes:Math.round(awake(sent.sentAt)/60000),misses:sent.misses,
-        handling:sent.misses>=2?'第二次逾時：監督自行處理（改派子代理、拆小或接手判定），不通知使用者':'第一次逾時：監督改道，例如交子代理、拆小或換做法'};
-      if(sent.misses>=2)state.instruction=null;
-    }
-  }
+  const instructionOverdue=require('./instructions.cjs').overdue(run,binding,state,snapshot,awake,waitingUser||limited);
   // Auto mode: tell the supervisor once while the executor runs under it, again only when a refusal blocks a work item
   // not refused before, and once more when Jay switches the chat to bypass permissions so blocked work resumes.
   const settings=state.executorSettings;
@@ -423,7 +415,7 @@ function supervisorClock(){
     state.lastHealthAt=Date.now();
     const iso=value=>value?new Date(value).toISOString():null;
     fs.appendFileSync(path.join(run,'clock.jsonl'),JSON.stringify({at:now(),executorAt:iso(state.lastExecutorActivityAt),executorWorkAt:iso(state.lastExecutorWorkAt),subagentAt:iso(state.lastSubagentActivityAt),
-      processAt:iso(state.lastProcessActivityAt),packages:paced.packages.map(({id,elapsedMinutes,baselineMinutes,ratio,lastActivityAt,finished,alive})=>({id,elapsedMinutes,baselineMinutes,ratio,lastActivityAt,finished,alive})),
+      processAt:iso(state.lastProcessActivityAt),packages:paced.packages.map(({id,elapsedMinutes,baselineMinutes,ratio,lastActivityAt,finished,alive,outputTokens,estimatedOutputTokens,estimatedToolMinutes,observedToolMs,unresolvedTools})=>({id,elapsedMinutes,baselineMinutes,ratio,lastActivityAt,finished,alive,outputTokens,estimatedOutputTokens,estimatedToolMinutes,observedToolMs,unresolvedTools})),
       problems:reasons,open:[...paced.packages.filter(item=>overdueTier(item)).map(item=>'overdue:'+item.id),...paced.packages.filter(item=>item.baselineMissing).map(item=>'baseline_missing:'+item.id),
         ...paced.packages.filter(quietProcess).map(item=>'process_stalled:'+item.id),...paced.packages.filter(item=>item.finished).map(item=>'snapshot_stale:'+item.id),
         ...blockedTools().map(item=>'executor_blocked:'+item.id),...(idle?['idle_with_work']:[]),...(quietEvent&&!limited?['no_event_hour']:[]),
@@ -438,10 +430,12 @@ function supervisorClock(){
     ...(docBudget?{docBudget}:{})};
 }
 let lastDashboardAt=0;
-function writeDashboard(){
-  if(Date.now()-lastDashboardAt<60000)return;
+// alive false: the watcher is ending on a stopped or accepted run and writes the page once more, so the page shows clock
+// times only and a listed instruction's deadline as no longer tracked (UI-N12, as native-watch does on Codex).
+function writeDashboard(alive=true){
+  if(alive&&Date.now()-lastDashboardAt<60000)return;
   lastDashboardAt=Date.now();
-  try{const snapshot=snapshotNow();dashboard.write(run,{binding,state,snapshot,paced:paceNow(snapshot),alive:true,hold:holdAlive(run),paused:paused()});}
+  try{const snapshot=snapshotNow();dashboard.write(run,{binding,state,snapshot,paced:paceNow(snapshot),alive,hold:holdAlive(run),paused:paused()});}
   catch(error){state.dashboardError={message:error.message,at:now()};}
 }
 // Jay's questions reach his phone once the supervisor has finished the event that raised them and remounted this
@@ -499,7 +493,7 @@ async function waitChange(){
     try{watcher=fs.watch(path.dirname(binding.executorLog),done);watcher.on('error',done);}catch{}
   });
 }
-async function watch(){
+function lock(){
   need(!fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock')),'Contract update is in progress');
   if(fs.existsSync(lockPath)){
     const old=read(lockPath);
@@ -507,6 +501,11 @@ async function watch(){
     fs.unlinkSync(lockPath);
   }
   fs.writeFileSync(lockPath,JSON.stringify({pid:process.pid,run,at:now()}),{flag:'wx'});ownsLock=true;
+}
+async function watch(){
+  const incidents=require('./watch-incidents.cjs');
+  if(binding.workflowRevision===4&&!stopped()&&incidents.paused(run))return;
+  require('./lanes.cjs').withTaskLock(run,'watch-start.lock',lock);
   // The system guard (watch-guard.cjs, launchd) checks registered runs every 3 minutes and pushes Jay when a watch that
   // should run has been gone or failing for 10 minutes (Jay 2026-10-29).
   try{require('./watch-guard.cjs').register(run,{platform:'claude-code'});}catch{}
@@ -549,18 +548,21 @@ async function watch(){
     if(event.kind==='waiting'){
       if(waitingHasBlocker(event.text))event.kind='blocked';
       else{
+        const report=binding.workflowRevision===4&&require('./wait-report.cjs').register(binding,event,executionWake.inspect(binding,{event},snapshotNow()));
         const minutes=event.waitMinutes;
         if(!(minutes>0&&minutes<=120))Object.assign(event,protocolError('waitMinutes','是大於 0、不超過 120 分鐘',minutes));
         // Every declared wait goes to the supervisor at once (Jay 2026-11-08: 主線寫明下一步就直接續做，其他所有停下一律
         // 立刻交監督). The wait stays registered: the executor's own watcher still resumes it when the result lands.
-        else{state.progressWait={event,deadline:writtenAt+minutes*60000};
+        else{state.progressWait={event,deadline:report?.until??writtenAt+minutes*60000};
           event.completion=executionWake.facts(executionWake.inspect(binding,state.progressWait,snapshotNow(),pace.agentRuns(binding)));}
       }
     }
+    // After the lane closed (watch-flow closed()), a progress report or a turn that ends with no event is the expected
+    // end. It is only recorded and does not wake the supervisor (V4 S4-3, the same judgment as native-watch on Codex).
+    if(require('./watch-flow.cjs').closed(run,binding,state,event)){
+      state.seen.push(event.id);state.lastClosedProgress=event.id;checkpoint();return false;
+    }
     if(event.kind==='progress'){
-      if(require('./watch-flow.cjs').closed(run,binding,state,event)){
-        state.seen.push(event.id);state.lastClosedProgress=event.id;checkpoint();return false;
-      }
       state.repeatedProgress=state.lastProgressAction===event.nextAction?(state.repeatedProgress||0)+1:1;
       state.lastProgressAction=event.nextAction;
       if(event.needsSupervisor||state.repeatedProgress>=2)event.kind='stalled';
@@ -574,6 +576,18 @@ async function watch(){
   }
   let sharedQuotaCheckAt=0;
   while(!stopped()){
+    // add-root extends allowedRoots while this watcher runs. Read them back; an unreadable or partial file keeps the last.
+    try{const roots=JSON.parse(fs.readFileSync(path.join(run,'binding.json'),'utf8')).allowedRoots;if(Array.isArray(roots))binding.allowedRoots=roots;}catch{}
+    if(binding.workflowRevision===4&&!paused()&&process.env.CLAUDE_SESSION_ID===binding.supervisorId){
+      let item;
+      try{item=incidents.claim(run,binding);}catch(error){state.relayError={at:now(),message:error.message};}
+      if(item){
+        const event={id:item.id,kind:'watch_outage',at:now(),text:incidents.text(item),source:item.source};
+        state.pending=event;state.phase='awaiting_decision';checkpoint();
+        incidents.update(run,binding,item.id,{attemptedAt:event.at});
+        wake(event);return;
+      }
+    }
     const laneSchedule=require('./lane-schedule.cjs');
     if(!binding.lane)laneSchedule.reconcile(run);
     if(binding.lane&&laneSchedule.pausedLane(run)){await waitChange();continue;}
@@ -582,8 +596,19 @@ async function watch(){
     state.deployCommands=segmentTests.deployCommands(run);
     tickSleep();
     if(handoffRequest()){wake(state.pending);return;}
-    const rows=readNew();
-    if(rows.length)lastGrowthAt=Date.now();
+    let rows;
+    for(let attempt=0;;attempt++){
+      try{rows=readNew();(state.appHealth??={}).lastOkAt=now();break;}
+      catch(error){
+        if(!['EINTR','EAGAIN','ETIMEDOUT','ESTALE','ENOENT'].includes(error.code)||attempt>=3)throw error;
+        await waitChange();
+      }
+    }
+    let wpDirectory;
+    if(rows.length){
+      lastGrowthAt=Date.now();
+      try{wpDirectory=JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'))).workPackageDirectory;}catch{}
+    }
     let finalized=false;const agentObservations={};
     for(const {row,start,end} of rows){
       const toolResult=row?.type==='user'&&Array.isArray(row.message?.content)&&
@@ -608,7 +633,7 @@ async function watch(){
           delete state.unconfirmedDeliveries[id];
         }
       }
-      if(state.executorKnowsRun)activityCorrelation.observeSelfWork(state,row);
+      if(state.executorKnowsRun)activityCorrelation.observeSelfWork(state,row,run,wpDirectory);
       trackTools(row,start,agentObservations);trackExecutor(row,start);
       // Platform error rows are control signals, not assistant message text to assemble and persist.
       if(row.type==='assistant'&&row.isApiErrorMessage)continue;
@@ -624,7 +649,18 @@ async function watch(){
       }
       if(state.message.finalId)state.message.finalEnd=end;
     }
-    checkpoint();
+    // A failed poll checkpoint must not advance delivery. Retry it under this same lock.
+    while(!stopped()){
+      try{checkpoint();break;}
+      catch(error){
+        if(!['ENOSPC','EDQUOT','EIO'].includes(error.code))throw error;
+        state.heartbeatFault={at:now(),code:error.code};
+        console.error('Watcher state not persisted: '+error.message);
+        await waitChange();
+        if(read(lockPath).pid!==process.pid){ownsLock=false;throw Error('Watcher ownership changed');}
+      }
+    }
+    if(stopped())break;
     if(finalized)continue;
     if(state.message?.finalId&&Date.now()-lastGrowthAt>=settleMs){
       if(finishFinal())return;
@@ -684,6 +720,7 @@ async function watch(){
     if(!isPaused&&state.progressWait){
       const wait=state.progressWait,delivery=executionDelivery(wait.event);
       const completion=executionWake.inspect(binding,wait,snapshotNow(),pace.agentRuns(binding));
+      if(!wait.diagnose&&require('./wait-report.cjs').advance(run,wait,completion))checkpoint();
       const due=Date.now()>=wait.deadline;
       // Healthy routine completion is owned by the executor's native watcher, not by this supervisor Bash.
       // Only a missing/unread execution delivery (or an old unregistered wait) needs supervisor recovery.
@@ -701,7 +738,7 @@ async function watch(){
     scanSupervisor();
     // An executor's declared wait no longer silences the supervisor (Jay 2026-10-07): silence, an overdue or
     // unbaselined package, a stalled test process and repeated failures each start a check while work goes on.
-    const held=checkedWait.unchanged(state);
+    const held=checkedWait.unchanged(state,Date.now(),run);
     // A wait that ended on its condition, its deadline or Jay's input is reviewed now; one that ended only because the
     // executor went back to work leaves a line in the run and is not (checked-wait.cjs).
     if(hadCheckedWait&&!state.checkedWait)checkedWait.logRelease(run,state);
@@ -752,5 +789,7 @@ async function watch(){
     }
     console.error(error.stack||error);process.exitCode=1;
   }
-  finally{if(ownsLock){try{if(read(lockPath).pid===process.pid)fs.unlinkSync(lockPath);}catch{}}}
+  // A run that ends here, after STOP or already accepted when this watcher started, gets its page written once more (UI-N12).
+  // A state write that fails here (a full disk) must not keep the lock below from being released.
+  finally{if(ownsLock){if(dashboard.ended(state))try{writeDashboard(false);checkpoint();}catch{}try{if(read(lockPath).pid===process.pid)fs.unlinkSync(lockPath);}catch{}}}
 })();

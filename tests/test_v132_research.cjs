@@ -170,6 +170,16 @@ for(const [platform, directory] of platforms){
     assert.notEqual(migrate(nextRun,{...carry,contract:cfg.contract}).status,0,'a new contract cannot borrow another task’s research');
     assert.equal(fs.existsSync(nextRun),false);
     const next=migrate(nextRun,carry);assert.equal(next.status,0,next.stderr);
+    for(const dir of [run,nextRun]){
+      const b=JSON.parse(fs.readFileSync(path.join(dir,'binding.json')));
+      assert.equal(b.workflowVersion,11);assert.equal(b.workflowRevision,4);
+    }
+    const prior=JSON.parse(fs.readFileSync(path.join(nextRun,'binding.json')));
+    delete prior.workflowRevision;save(path.join(nextRun,'binding.json'),prior);
+    const old=path.join(root,'existing');
+    const oldResult=migrate(old,{...carry,inheritFrom:nextRun,workflowRevision:4});
+    assert.equal(oldResult.status,0,oldResult.stderr);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(old,'binding.json'))).workflowRevision,undefined);
     for(const file of ['contract.json','intake.json','prior-art.json'])
       assert.deepEqual(fs.readFileSync(path.join(nextRun,file)),fs.readFileSync(path.join(run,file)),'same task inherits the original '+file+' without another interview');
     fs.appendFileSync(source,' changed after locking');

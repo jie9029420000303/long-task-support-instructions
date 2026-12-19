@@ -43,7 +43,7 @@ swap 97%：已結束的長任務留下 50 個容器（佔 Docker 95% CPU），de
            被新版取代的整套輸出、建置產物。路徑可寫絕對路徑或相對於該資料夾。逐項核對：在登記的資料夾裡面（不含資料夾
            本身）、不符合 --keep、沒被驗收結果帳、evidence/ 與決策帳引用、沒有程序在用；每筆先記進 deletions.md、
            刪後讀回，不符的保留並說明。FAIL 或還沒判定的一律不刪。沒有可刪的用 --none --reason 記一筆。
-  wait     --timeout 30m [--interval 20s] -- 查核指令…
+  wait     --timeout 30m [--interval 20s] [--receipt /絕對路徑/查核.json] -- 查核指令…
            每隔 interval 跑一次查核指令，exit 0 就結束；逾時 exit 124。逾時必填。
   check    --state S [--final]
            印出帳本實況與未登記資源；需收尾時 exit 4。--final＝以「即將宣稱完成」的標準核對。
@@ -167,8 +167,12 @@ def local_home():
 
 
 def temporary(path):
-    tmp, real = os.path.realpath(tempfile.gettempdir()), os.path.realpath(path)
-    return real == tmp or real.startswith(tmp.rstrip(os.sep) + os.sep)
+    """系統暫存目錄下的任務（多半是測試）：有設 LONG_TASK_TEMP_ROOT 就只認它；沒設時認 tempfile.gettempdir() 與 /tmp
+    （Windows 不加 /tmp）。根目錄和受測路徑都換成實際路徑比對：macOS 的 /tmp 是 /private/tmp、/var/folders 是
+    /private/var/folders；已刪除的目錄由最近存在的上層接回其餘路徑，同樣判得出來。與監督技能 notify.cjs 的 temporary() 同一條規則。"""
+    chosen = os.environ.get("LONG_TASK_TEMP_ROOT")
+    roots = [chosen] if chosen else [tempfile.gettempdir(), *([] if os.name == "nt" else ["/tmp"])]
+    return inside(path, [os.path.realpath(root) for root in roots])
 
 
 def indexed_ledgers():
@@ -201,7 +205,7 @@ def index_ledger(path):
 
 
 @contextlib.contextmanager
-def locked(path):
+def locked(path, *, index=True):
     """鎖住帳本讀改寫；主線與子代理可能同時登記，所以一律經過檔案鎖與原子替換。"""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -212,7 +216,8 @@ def locked(path):
         tmp = Path(str(path) + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
-    index_ledger(path)
+    if index:
+        index_ledger(path)
 
 
 def ledger_of(args):
@@ -228,9 +233,15 @@ def package_ledger(args):
     stop --remove 與 prune 只在帳本旁邊找判定，登記到別的狀態目錄，判定 PASS 後也刪不掉（2026-12-02 學習模式：
     線 b、c 把 163 筆資源登記在整合線的帳本，工作包與判定卻在各線自己的 sidecar）。"""
     path = ledger_of(args)
-    if args.state and package_passed(path.parent, args.wp) is None:
-        die(f"工作包 {args.wp} 不在 {path.parent}：--state 用這包所在的狀態目錄（多條線時是這條線自己的 sidecar）；"
-            "主線自己的資源寫 --wp 主線")
+    if args.state:
+        state = Path(args.state).expanduser()
+        if not state.is_file():
+            die(f"--state 缺檔：{state}，請選這條線自己的 sidecar/state.md")
+        if state.name != "state.md" or state.resolve().parent != path.resolve().parent:
+            die("--state 與帳本錯線，請選這條線自己的 sidecar/state.md")
+        _, error = package_status(path.parent, args.wp)
+        if error:
+            die(f"工作包 {args.wp}：{error}；--state 用這條線自己的 sidecar/state.md，主線自己的資源寫 --wp 主線")
     return path
 
 
@@ -924,7 +935,9 @@ def cmd_run(args):
     """start 的內部監管程序：與指令同一個 process group；到期或指令結束時收掉整組並記帳。"""
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     try:
-        child = subprocess.Popen(command)
+        # A wait started under this ledger records its own deadline after the wrapper has registered it.
+        child = subprocess.Popen(command, env={**os.environ, "LONG_TASK_WAIT_OWNER": json.dumps(
+            [str(Path(args.ledger).resolve()), args.id, os.getpid()])})
     except OSError as error:
         mark_stopped(args.ledger, args.id, f"啟動失敗：{error}")
         return 127
@@ -1011,7 +1024,7 @@ def cmd_register(args):
             die(f"找不到資料夾：{folder}")
         if os.path.exists(os.path.join(folder, ".git")):
             die(f"這是 git 工作樹，改用 --worktree：{folder}")
-        record.update(kind="workdir", path=folder, keep=list(args.keep or []))
+        record.update(kind="workdir", path=folder, identity=identity(folder), keep=list(args.keep or []))
     elif args.worktree:
         tree = os.path.realpath(os.path.expanduser(args.worktree))
         if git(tree, "rev-parse", "--is-inside-work-tree")[1].strip() != "true":
@@ -1222,9 +1235,15 @@ def git(cwd, *argv):
 
 
 def package_passed(state_dir, wp):
-    """True＝判定 PASS；False＝FAIL（含舊紀錄的主線接手）或還沒判定；None＝查不到這包。主線自己的資源（wp 寫「主線」）不經判定。"""
+    return package_status(state_dir, wp)[0]
+
+
+def package_status(state_dir, wp):
+    """回傳判定與查不到的原因。True＝PASS 或主線，False＝未過或未判，None＝所屬工作包待釐清。"""
     if wp == "主線":
-        return True
+        return True, None
+    if not wp or Path(wp).name != wp or wp in (".", ".."):
+        return None, "工作包 ID 格式錯誤，不能含路徑"
     found = None
     for name in ("archive.md", "state.md"):
         with contextlib.suppress(OSError, UnicodeDecodeError):
@@ -1234,11 +1253,35 @@ def package_passed(state_dir, wp):
                 if row and row[0] == wp:
                     text = row[i_state] if i_state is not None and i_state < len(row) else " ".join(row[1:])
                     found = bool(PASSED.search(text)) and not NOT_PASSED.search(text)
-    if found is None:
-        with contextlib.suppress(OSError, UnicodeDecodeError, ValueError, AttributeError):
-            line = re.search(r"^\[狀態\][ \t]*(\{.*\})", (state_dir / "wp" / f"{wp}.md").read_text(encoding="utf-8"), re.M)
-            found = json.loads(line.group(1)).get("list") == "completed"
-    return found
+    if found is not None:
+        return found, None
+    file = state_dir / "wp" / f"{wp}.md"
+    try:
+        if file.resolve().parent != state_dir.resolve() / "wp" or file.is_symlink():
+            return None, f"錯線，工作包檔離開本線：{file}"
+        body = file.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        other = next((p for p in state_dir.parent.iterdir() if p != state_dir and
+                      (p / "state.md").is_file() and (p / "wp" / file.name).is_file()), None)
+        if other:
+            return None, f"錯線，工作包在 {other}，不能掛在 {state_dir}"
+        return None, f"工作包缺檔：{file}，狀態表與封存也查不到"
+    except (OSError, UnicodeError, RuntimeError) as exc:
+        return None, f"無法讀取 {file}：{exc}"
+    header = re.search(r"^\[工作包\].*?\bid\s*[=＝]\s*([^；;\s]+)", body, re.M)
+    if header and header[1] != wp:
+        return None, f"錯線或工作包 ID 不符：{file}"
+    rows = re.findall(r"^\[狀態\][ \t]*(.*)$", body, re.M)
+    if not rows:
+        return None, f'{file} 缺 [狀態] 行，首次登記前先填實際狀態，例如 [狀態] {{"list":"ready"}}'
+    try:
+        status = json.loads(rows[0])
+        if len(rows) == 1 and isinstance(status, dict) and status.get("list") in (
+                "ready", "inFlight", "returned", "blocked", "completed", "archived"):
+            return status["list"] == "completed", None
+    except ValueError:
+        pass
+    return None, f"{file} [狀態] 格式錯誤，須為單行 JSON 物件並有有效 list"
 
 
 def referenced(state_dir, needles, extra=()):
@@ -1532,6 +1575,14 @@ def tmp_base():
     return os.environ.get("LONG_TASK_TMP_BASE") or "/tmp"
 
 
+def tmp_folder(path, wp):
+    task = hashlib.sha256(os.path.realpath(path).encode("utf-8")).hexdigest()[:8]
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", wp).strip("_.")[:24]
+    if slug != wp:
+        slug = (slug + "-" if slug else "") + hashlib.sha256(wp.encode("utf-8")).hexdigest()[:4]
+    return Path(tmp_base()) / f"lt-{task}" / slug
+
+
 def cmd_tmpdir(args):
     """工作包自己的暫存資料夾（使用者 2026-11-19 定案）：測試把瀏覽器設定檔、驅動暫存丟進系統暫存區，跑完不刪，只有
     重開機才清（2026-11-19 重開機後 12 小時 12,291 項、2.24GiB；前一天清理前 12GiB）。放在任務自己的資料夾，判定後整個刪。"""
@@ -1540,44 +1591,135 @@ def cmd_tmpdir(args):
         for res in data["resources"]:
             if (res.get("kind") == "tmp" and res.get("wp") == args.wp and not res.get("stopped_at")
                     and os.path.isdir(res.get("path") or "")):
+                if not tmp_owned(res, path):
+                    die("無法核對暫存所有權，未沿用")
                 print(res["path"])
                 return 0
-        task = hashlib.sha256(os.path.realpath(path).encode("utf-8")).hexdigest()[:8]
-        slug = re.sub(r"[^A-Za-z0-9._-]+", "_", args.wp).strip("_.")[:24]
-        if slug != args.wp:
-            slug = (slug + "-" if slug else "") + hashlib.sha256(args.wp.encode("utf-8")).hexdigest()[:4]
-        folder = Path(tmp_base()) / f"lt-{task}" / slug
-        folder.mkdir(parents=True, exist_ok=True)
+        folder = tmp_folder(path, args.wp)
+        if folder.is_symlink() or folder.parent.is_symlink() or folder.exists():
+            die(f"位置已被占用，無法核對暫存所有權：{folder}")
+        folder.mkdir(parents=True, mode=0o700, exist_ok=False)
         for own in (folder.parent, folder):
             os.chmod(own, 0o700)
         data["resources"].append({"id": next_id(data), "kind": "tmp", "wp": args.wp, "close": "wp", "reason": "",
-                                  "created_at": now().isoformat(), "path": str(folder)})
+                                  "created_at": now().isoformat(), "path": str(folder), "identity": identity(folder)})
     print(folder)
     return 0
 
 
-def users_of(folder):
-    """還在用這個資料夾的程序 pid：指令列寫到它、工作目錄在裡面，或開著裡面的檔案。查不了回 None（當成有人在用）。
-    本指令自己與呼叫它的上層 shell 不算：它們的指令列本來就寫著要刪的路徑。"""
-    real, procs = os.path.realpath(folder), ps_table()
-    mine, pid = set(), os.getpid()
-    while pid in procs and pid not in mine:
-        mine.add(pid)
-        pid = procs[pid]["ppid"]
-    found = {p["pid"] for p in procs.values() if real in p["command"] or str(folder) in p["command"]}
-    if Path("/proc/self/cwd").exists():
-        for name in os.listdir("/proc"):
-            with contextlib.suppress(OSError):
-                if name.isdigit() and inside(os.readlink(f"/proc/{name}/cwd"), [real]):
-                    found.add(int(name))
+def identity(folder):
+    info = os.stat(folder, follow_symlinks=False)
+    return [info.st_dev, info.st_ino, info.st_uid, getattr(info, "st_birthtime_ns", None)]
+
+
+def tmp_owned(res, path):
+    folder = Path(res["path"])
+    expected = tmp_folder(path, res["wp"])
+    return (not folder.is_symlink() and not folder.parent.is_symlink() and
+            folder.resolve() == expected.resolve() and folder.stat().st_uid == os.getuid() and
+            ("identity" not in res or res["identity"] == identity(folder)))
+
+
+def docker_socket_missing():
+    """True only when the current docker context names a local unix socket that does not exist: no daemon can answer,
+    so no container runs there. Any other endpoint, an unreadable context or a socket that exists stays unknown."""
+    result = subprocess.run(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+                            capture_output=True, text=True, timeout=30)
+    host = result.stdout.strip()
+    if result.returncode or result.stderr or not host.startswith("unix://"):
+        return False
+    try:
+        os.stat(host[len("unix://"):])
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def mounted_at(real):
+    """Native child mounts and live container bind sources. Query failures are not empty results."""
+    if sys.platform == "linux":
+        for line in Path("/proc/self/mountinfo").read_text().splitlines():
+            mount = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[4])
+            if inside(mount, [real]):
+                return "系統掛載"
     else:
-        try:
-            out = subprocess.run(["lsof", "-Fp", "+D", real], capture_output=True, env=C_ENV,
-                                 timeout=120).stdout.decode("utf-8", "replace")
-        except (OSError, subprocess.SubprocessError):
+        mounts = subprocess.run(["mount"], capture_output=True, text=True, check=True, timeout=30, env=C_ENV)
+        if not mounts.stdout or mounts.stderr:
+            raise ValueError("掛載查詢異常")
+        for line in mounts.stdout.splitlines():
+            mount = line.split(" on ", 1)[1].rsplit(" (", 1)[0]
+            if inside(mount, [real]):
+                return "系統掛載"
+    if shutil.which("docker"):
+        running = subprocess.run(["docker", "ps", "-q", "--no-trunc"], capture_output=True, text=True, timeout=30)
+        if running.returncode and docker_socket_missing():
             return None
-        found |= {int(line[1:]) for line in out.splitlines() if line.startswith("p") and line[1:].isdigit()}
-    return sorted(found - mine - {os.getpid()})
+        running.check_returncode()
+        ids = running.stdout.split()
+        if running.stderr:
+            raise ValueError("容器清單查詢異常")
+        if ids:
+            result = subprocess.run(["docker", "inspect", "--format", "{{json .Mounts}}", *ids],
+                                    capture_output=True, text=True, check=True, timeout=60)
+            if result.stderr or len(result.stdout.splitlines()) != len(ids):
+                raise ValueError("容器掛載查詢不完整")
+            for line in result.stdout.splitlines():
+                for mount in json.loads(line):
+                    if mount["Type"] != "bind":
+                        continue
+                    source = mount["Source"]
+                    if sys.platform == "darwin" and source.startswith("/host_mnt/"):
+                        source = source[len("/host_mnt"):]
+                    if inside(source, [real]) or inside(real, [os.path.realpath(source)]):
+                        return "容器掛載"
+    return None
+
+
+def lsof_users(output):
+    """lsof -Fpf 的輸出換成 {pid: 檔案代號}：p 行起一個程序，其後的 f 行是它用到的檔案（cwd＝工作目錄）。
+    任何一行不是這兩種，就是讀不懂的輸出，丟 ValueError 當查詢失敗。"""
+    users, pid = {}, None
+    for line in output.splitlines():
+        if re.fullmatch(rb"p\d+", line):
+            pid = int(line[1:])
+            users.setdefault(pid, set())
+        elif pid is not None and re.fullmatch(rb"f\S+", line):
+            users[pid].add(line[1:])
+        else:
+            raise ValueError("lsof 輸出無法解析")
+    return users
+
+
+def usage_blocker(folder):
+    """A pathname in argv is not an open file. Never exempt ancestors or VM processes with real open descriptors."""
+    real = os.path.realpath(folder)
+    probe = "掛載"
+    try:
+        mount = mounted_at(real)
+        if mount:
+            return f"還有程序在用（{mount}）"
+        probe = "開檔及工作目錄"
+        args = ["lsof", "-Fpf", *(["+D"] if os.path.isdir(real) else []), real]
+        result = subprocess.run(args, capture_output=True, env=C_ENV, timeout=120)
+        # lsof exits 1 whenever any file it was asked about is not open. With +D that is every unused file in the
+        # folder, so a folder in use exits 1 as well (macOS 14.6.1, lsof 4.91: a subfolder that is another process's
+        # working directory gives "p<pid>\nfcwd\n" and exit 1). The processes it lists are the answer: a listed process
+        # uses the folder even when lsof also warns. With none listed, only exit 1 and a silent stderr mean nobody;
+        # a warning, exit 0 or any other code is a failed check.
+        users = lsof_users(result.stdout)
+        if not users:
+            if result.returncode == 1 and not result.stderr:
+                return None
+            raise ValueError("lsof 查詢不完整")
+        cwd = sorted(pid for pid, fds in users.items() if b"cwd" in fds)
+        opened = sorted(set(users) - set(cwd))
+        found = [f"{kind} pid {', '.join(map(str, pids[:6]))}"
+                 for kind, pids in (("工作目錄", cwd), ("開檔", opened)) if pids]
+        return f"還有程序在用（{'；'.join(found)}）"
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError, KeyError, TypeError) as exc:
+        return f"{probe}查核失敗（{type(exc).__name__}）"
 
 
 def tree_size(path):
@@ -1615,14 +1757,11 @@ def remove_tmp(res, path):
         mark_stopped(path, res["id"], "暫存資料夾已不存在")
         return True, "暫存資料夾已不存在"
     real, base = os.path.realpath(folder), os.path.realpath(tmp_base())
-    parts = os.path.relpath(real, base).split(os.sep)
-    if len(parts) != 2 or not parts[0].startswith("lt-") or parts[1] in ("", ".", ".."):
-        return False, f"不在 {base}/lt-<任務代碼>/<工作包> 底下，不是 tmpdir 建立的位置，未刪"
-    users = users_of(folder)
-    if users is None:
-        return False, "查不了有沒有程序在用，未刪"
-    if users:
-        return False, f"還有程序在用（pid {'、'.join(map(str, users[:6]))}），未刪；程序結束後再 stop"
+    if not tmp_owned(res, path):
+        return False, f"不在 {base}/lt-<任務代碼>/<工作包> 或所有權已變，未刪"
+    blocker = usage_blocker(folder)
+    if blocker or not tmp_owned(res, path):
+        return False, (blocker or "所有權已變") + "，未刪；確認後再 stop"
     size = tree_size(real)
     readback = deletion_row(Path(path).parent, f"任務暫存 {folder}（{megabytes(size)}）",
                             f"工作包 {res.get('wp')}（帳本 {res['id']}）", "測試暫存，證據與測試結果不放這裡", "暫存不作證據，未搜尋")
@@ -1680,7 +1819,13 @@ def cmd_prune(args):
                           stopped_at=res.get("stopped_at") or stamp)
         print(f"✓ 工作包 {args.wp}：已記錄沒有可刪的過程檔（{args.reason}）")
         return 0
-    roots = {os.path.realpath(r["path"]): r for r in folders}
+    for res in folders:
+        root = res["path"]
+        if (not os.path.isdir(root) or root != os.path.realpath(root) or
+                "identity" in res and res["identity"] != identity(root)):
+            print(f"工作資料夾身分已變或無法核對，未刪：{root}")
+            return 4
+    roots = {r["path"]: r for r in folders}
     failed, freed, cleaned = 0, 0, {}
     for raw in paths:
         given = os.path.expanduser(raw)
@@ -1703,9 +1848,9 @@ def cmd_prune(args):
         if used is not False:
             print(f"・ {raw}：{search}，未刪")
             continue
-        users = users_of(target) if os.path.isdir(target) and not os.path.islink(target) else []
-        if users is None or users:
-            print(f"・ {raw}：" + ("查不了有沒有程序在用" if users is None else f"還有程序在用（pid {users[0]}）") + "，未刪")
+        blocker = None if os.path.islink(target) else usage_blocker(target)
+        if blocker:
+            print(f"・ {raw}：{blocker}，未刪")
             continue
         size = tree_size(target)
         readback = deletion_row(state_dir, f"過程檔 {target}（{megabytes(size)}）", f"工作包 {args.wp}（帳本 {res['id']}）",
@@ -1801,12 +1946,46 @@ def cmd_prune_images(args):
     return 4 if failed else 0
 
 
+def wait_record(args):
+    """Keep one check identity and wall deadline across all reports. Only the original wait runs commands."""
+    if args.receipt:
+        path = Path(args.receipt)
+        if not path.is_absolute():
+            die("--receipt 需要未使用的絕對路徑")
+        rid = "wait"
+        try:
+            with path.open("x", encoding="utf-8") as out:
+                json.dump({"resources": [{"id": rid, "kind": "process", "pgid": os.getpgrp(),
+                                          "created_at": now().isoformat()}]}, out)
+        except FileExistsError:
+            die("查核帳本已存在，請讀原等待狀態，不可另啟同一查核")
+    elif os.environ.get("LONG_TASK_WAIT_OWNER"):
+        path, rid, owner = json.loads(os.environ.pop("LONG_TASK_WAIT_OWNER"))
+        if owner != os.getppid() or owner != os.getpgrp():
+            return None
+        path = Path(path)
+    else:
+        return None
+    with locked(path, index=not args.receipt) as data:
+        row = next((r for r in data["resources"] if r["id"] == rid and r.get("pgid") == os.getpgrp()), None)
+        if not row or row.get("wait") or row.get("stopped_at"):
+            die("無法確認唯一等待程序，請核對原查核帳本")
+        started = dt.datetime.now(dt.timezone.utc)
+        check = row["wait"] = {"checkId": os.urandom(16).hex(), "startedAt": started.isoformat(),
+                               "deadline": (started + dt.timedelta(seconds=args.timeout)).isoformat(),
+                               "timeoutSeconds": args.timeout}
+        begin = time.monotonic()
+    print(json.dumps({"waitFor": [{"ledger": str(path), "id": rid}], **check}, ensure_ascii=False), flush=True)
+    return path, rid, check, begin
+
+
 def cmd_wait(args):
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         die("缺少查核指令：wait --timeout 30m -- <查核指令>")
     shell = len(command) == 1
-    begin = time.monotonic()
+    record = wait_record(args)
+    begin = record[3] if record else time.monotonic()
     deadline = begin + args.timeout
     tries, output = 0, ""
     while True:
@@ -1818,12 +1997,20 @@ def cmd_wait(args):
             code, output = result.returncode, (result.stdout + result.stderr).strip()
         except subprocess.TimeoutExpired:
             code, output = 1, "（查核指令本身逾時）"
+        expired = time.monotonic() >= deadline
+        if record and (not code or expired):
+            path, rid, check, _ = record
+            with locked(path, index=not args.receipt) as data:
+                row = next(r for r in data["resources"] if r["id"] == rid and r.get("wait") == check)
+                row["wait"].update(result="ready" if not code else "timeout", tries=tries)
+                if args.receipt:
+                    row["stopped_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
         if code == 0:
             print(f"READY：條件成立（第 {tries} 次查核，等了 {human(time.monotonic() - begin)}）")
             if output:
                 print("\n".join(output.splitlines()[-20:]))
             return 0
-        if time.monotonic() >= deadline:
+        if expired:
             print(f"TIMEOUT：等了 {human(args.timeout)} 條件仍未成立（查核 {tries} 次）。最後一次查核輸出：")
             print("\n".join(output.splitlines()[-20:]) or "（無輸出）")
             return 124
@@ -2013,6 +2200,7 @@ def build_parser():
 
     p = sub.add_parser("wait")
     p.add_argument("--timeout", type=duration, required=True)
+    p.add_argument("--receipt", help="獨立等待的單筆資源帳本，不覆蓋舊檔；用 start 啟動時自動寫原帳本")
     p.add_argument("--interval", type=duration, default=20.0)
     p.add_argument("command", nargs=argparse.REMAINDER)
     p.set_defaults(func=cmd_wait)
