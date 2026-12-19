@@ -42,7 +42,11 @@ function read(run){
   const file=require('./lanes.cjs').taskFile(run,FILE);
   return fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')).segments:null;
 }
-function write(run,input,criterionIds){
+function write(run,input,criterionIds,binding){
+  const lanes=require('./lanes.cjs');
+  return lanes.withTaskLock(lanes.taskRun(run),'lane-schedule.lock',()=>writeLocked(run,input,criterionIds,binding));
+}
+function writeLocked(run,input,criterionIds,binding){
   // A segment names the lane that works on it (Jay 2026-12-02 1A); without one it is main's.
   const segments=validate(input,criterionIds,new Set(Object.keys(require('./efficiency.cjs').expectations(run)))),file=require('./lanes.cjs').taskFile(run,FILE),lanes=require('./lanes.cjs').all(run).map(lane=>lane.id);
   for(const segment of segments)need(!segment.lane||lanes.includes(segment.lane),'區段 '+segment.id+' 分給不存在的線：'+segment.lane+'（現有 '+lanes.join('、')+'）');
@@ -50,6 +54,9 @@ function write(run,input,criterionIds){
   const tests=require('./segment-tests.cjs'),registered=tests.readDeploy(run);
   need(registered,'這個任務還沒登記部署方式：先用 supervise.cjs deploy RUN <檔> 登記（{"commands":["部署指令開頭"],"minutes":一次部署幾分鐘,"repo":"部署的提交所在 repo 絕對路徑"}，沒有部署要驗就寫 null），再寫區段表');
   tests.requireSmoke(run,segments,registered.deploy);
+  // R6I-13: a new task stores each action version as its full commit. init passes the binding it has not written yet.
+  const config=path.join(require('./lanes.cjs').taskRun(run),'binding.json');
+  require('./segment-actions.cjs').pin(run,binding||(fs.existsSync(config)?JSON.parse(fs.readFileSync(config,'utf8')):{}),segments);
   fs.writeFileSync(file+'.tmp',JSON.stringify({schemaVersion:1,updatedAt:new Date().toISOString(),segments},null,2)+'\n');
   fs.renameSync(file+'.tmp',file);
   return segments;

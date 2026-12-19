@@ -1,0 +1,54 @@
+{
+  "sources": {
+    "segments.json": "06cb97baf8fdd9500bcc5431ead29c45caa00e74aca30c1d606884e6c730a6a3",
+    "dispatch.json": "1c7e6f170fc18f33e9f821475e1bfd8400f9c17f95f2dfd03cda8ea3b5dc601c",
+    "dispatch-history.jsonl": "5a4ad2f9c2cfa5850399b373c6b752190380725e8e28357c9e8b3e39484b727e",
+    "WEB.md": "add6de4cd3633800ffb3c7ebb821c4894b2433a782eb28dba95172b0f3e4fea0"
+  },
+  "events": [
+    {
+      "id": "WP-WEB-68",
+      "status": "blocked",
+      "firstActivity": "2026-12-17T02:45:28.589Z",
+      "lastActivity": "2026-12-17T02:49:39.381Z",
+      "wpHash": "21bca7fa046f9fe8844fbd6ffc1d68d6159afd701760c9251924d5859076b81e",
+      "nativeHash": "5e884367f58510951079485fbc16c95e4db25853d64a79c1ed4e98099e97f193"
+    },
+    {
+      "id": "WP-WEB-69",
+      "status": "completed",
+      "firstActivity": "2026-12-17T02:45:29.255Z",
+      "lastActivity": "2026-12-17T02:47:47.398Z",
+      "wpHash": "aa32911af29479beaa5c58819aa20ed1a1f0a5e0ae719bbb279e225607def7ed",
+      "nativeHash": "37311be30f2d184e481991b6397d7ed2b08b6b4a816323fe6d8011a21f9a06b5"
+    },
+    {
+      "id": "WP-WEB-70",
+      "status": "blocked",
+      "firstActivity": "2026-12-17T02:45:30.689Z",
+      "lastActivity": "2026-12-17T02:49:46.952Z",
+      "wpHash": "892c2dd9a74793cb562797544a453b74ce70715288dd7b51c607d6c08e01b1c5",
+      "nativeHash": "c2701229b28df48aed182102f2bdf4468bf06de444101689b84289b35f702a0f"
+    }
+  ],
+  "overlapMs": 136709,
+  "interval": "first tool call to last tool result before turn end, historical Codex evidence only",
+  "results": [
+    {
+      "adapter": "codex/.agents",
+      "existingPlanAllBlocked": true,
+      "isolatedInventoryAllowed": true,
+      "sameHandleSwitchBlocked": true,
+      "mergeWithoutReceiptBlocked": true,
+      "unregisteredNativeStarts": 3
+    },
+    {
+      "adapter": "claude-code/.claude",
+      "existingPlanAllBlocked": true,
+      "isolatedInventoryAllowed": true,
+      "sameHandleSwitchBlocked": true,
+      "mergeWithoutReceiptBlocked": true,
+      "unregisteredNativeStarts": 3
+    }
+  ]
+}

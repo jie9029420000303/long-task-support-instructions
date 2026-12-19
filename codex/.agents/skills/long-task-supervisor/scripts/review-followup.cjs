@@ -30,7 +30,9 @@ function validateUnblock(run,binding,event,decision) {
     const state=JSON.parse(fs.readFileSync(path.join(run,'daemon-state.json')));
     const keys=new Set(require('./pending-decisions.cjs').view(run,state).open.map(item=>item.key));
     const dependencies=decision.wait.dependsOn||[];
-    const ids=event.idleWithWork?.openCriteria || (snapshot.acceptance?.items||[]).filter(item=>!['PASS','EXCLUDED'].includes(item.status)).map(item=>item.id);
+    // Counted as on the dashboard (acceptance-audit counted): in a V4 run an executor's own PASS is still open.
+    const ids=event.idleWithWork?.openCriteria || (require('./acceptance-audit.cjs').counted(run,binding,snapshot).acceptance?.items||[])
+      .filter(item=>!['PASS','EXCLUDED'].includes(item.status)).map(item=>item.id);
     if(dependencies.length && dependencies.every(item=>keys.has(item.pendingKey)) && ids.every(id=>dependencies.some(item=>item.id===id)))return;
     throw Error('等待本人決定需要已登記的待決事項，以及每條受阻驗收對應的待決 key');
   }

@@ -31,7 +31,7 @@ function rows(run){
   const file=require('./lanes.cjs').taskFile(run,HISTORY);
   return fs.existsSync(file)?fs.readFileSync(file,'utf8').split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)):[];
 }
-function append(run,list){if(list.length)fs.appendFileSync(require('./lanes.cjs').taskFile(run,HISTORY),list.map(row=>JSON.stringify(row)).join('\n')+'\n');}
+function append(run,list){if(list.length)require('./telemetry-hook.cjs').append(require('./lanes.cjs').taskFile(run,HISTORY),list.map(row=>JSON.stringify(row)).join('\n')+'\n');}
 // Per criterion: the failures since Jay's last ruling (resume), the studies and supervisor decisions registered since
 // then, the outside causes in a row (an adoption or a quality failure starts them again), every resume and every failure
 // ever recorded. A study counts for the failures before it; the count itself goes on. Jay's ruling on outside causes
@@ -143,6 +143,7 @@ function status(run){
     research:t.research.length?{issueId:t.research.at(-1).issueId,kind:t.research.at(-1).kind,
       innerRounds:t.research.at(-1).innerRounds||0,followup:t.research.at(-1).followup||null,
       evidence:t.inputs.filter(row=>row.issueId===t.research.at(-1).issueId)}:null,studies:t.resets.length,rulings:t.resumes.length,totalFailures:t.all.length,next:nextStep(t),
+    ...(t.external.length?{outside:t.external.map(({packageId,handle,reason,at,lane})=>({packageId,handle,reason,at,lane}))}:{}),
     current:t.failures.map(f=>({source:f.source,packageId:f.packageId||null,reason:f.reason,at:f.at}))}));
 }
 // Who is calling: a Codex subagent's shell carries its own thread ID and the top conversation's session ID; in the
@@ -164,14 +165,13 @@ function criteriaFor(run,binding,named,fallback,where){
   need(ids.length&&ids.every(id=>active.has(id)),where+'：品質不合格要對到現行契約的驗收條文。在判定寫 "criteria":["條文 ID"]，或在工作包加 [驗收條目]；現行條文有 '+[...active].join('、'));
   return [...new Set(ids)];
 }
-// 收件判定 (Jay 2026-11-23): a delivery taken back is one of three — adopt, a quality failure of the delivery, or
-// not the deliverer's fault (tool, model route, permission, source, timeout, changed requirement).
-const VERDICTS={adopt:'採用',fail:'品質不合格',external:'非子代理責任'};
+// A delivery may be adopted, rejected or blocked externally. A registration correction or zero-case wait is not a delivery.
+const VERDICTS={adopt:'採用',fail:'品質不合格',external:'非子代理責任',registration:'主線登記錯誤',waiting:'尚無可測題目'};
 function verdictRows(run,binding,{id,verdict,before,tagIds,handle,at=new Date().toISOString()}){
   const where='收件 '+id;
-  need(verdict&&Object.hasOwn(VERDICTS,verdict.kind),where+'：收回交付要在結果檔寫 "verdict":{"kind":"adopt|fail|external",...}，三選一：'+
-    Object.entries(VERDICTS).map(([k,v])=>k+'＝'+v).join('、')+'。fail 與 external 要寫 reason');
-  // An adoption or an outside cause is not counted as a failure; they only start or extend the outside causes in a row
+  need(verdict&&Object.hasOwn(VERDICTS,verdict.kind),where+'：收回交付要在結果檔寫 "verdict":{"kind":"adopt|fail|external|registration|waiting",...}：'+
+    Object.entries(VERDICTS).map(([k,v])=>k+'＝'+v).join('、')+'。除採用外要寫 reason');
+  // Only verified outside causes extend the streak. Adoption clears it
   // (Jay 2026-11-30 D32: the 2nd outside cause in a row of one criterion goes to the supervisor).
   const named=Array.isArray(verdict.criteria)&&verdict.criteria.length?verdict.criteria:before.acceptanceIds||tagIds||[];
   let active=null;const current=()=>active||=new Set(contract.effective(run,binding).criteria.map(item=>item.id));
@@ -180,9 +180,11 @@ function verdictRows(run,binding,{id,verdict,before,tagIds,handle,at=new Date().
     return [...new Set(named)].filter(criterionId=>t.get(criterionId)?.external.length).map(criterionId=>({kind:'adopt',criterionId,packageId:id,handle:handle||null,at}));
   }
   need(text(verdict.reason),where+'：'+VERDICTS[verdict.kind]+'要寫 reason（fail 寫具體指正，external 寫是哪個外部原因）');
-  if(verdict.kind==='external'){
-    const known=new Set(rows(run).filter(r=>r.kind==='external'&&r.packageId===id&&r.handle===(handle||null)&&r.reason===verdict.reason.trim()).map(r=>r.criterionId));
-    return [...new Set(named)].filter(criterionId=>current().has(criterionId)&&!known.has(criterionId)).map(criterionId=>({kind:'external',criterionId,packageId:id,handle:handle||null,reason:verdict.reason.trim(),at}));
+  // Administrative corrections and zero-case waits are traceable, but neither advance nor reset the external streak.
+  if(['external','registration','waiting'].includes(verdict.kind)){
+    const lane=require('./lanes.cjs').laneOf(run)?.id||'main';
+    const known=new Set(rows(run).filter(r=>(r.lane||'main')===lane&&r.kind===verdict.kind&&r.packageId===id&&r.handle===(handle||null)&&r.reason===verdict.reason.trim()).map(r=>r.criterionId));
+    return [...new Set(named)].filter(criterionId=>current().has(criterionId)&&!known.has(criterionId)).map(criterionId=>({kind:verdict.kind,lane,criterionId,packageId:id,handle:handle||null,reason:verdict.reason.trim(),at}));
   }
   // A failed formal or real run of this package already counted itself (formalFailure, efficiency.cjs); judging the
   // same delivery again does not count the one failure twice. Nor does collecting the same failed delivery twice: a
@@ -206,9 +208,24 @@ function formalFailure(run,permit,attempt,at=new Date().toISOString()){
   append(run,[{kind:'verdict',criterionId:permit.criterionId,outcome:'FAIL',source:'formal',packageId:permit.workPackage,attemptId:permit.id,reason:attempt.reason,at}]);
 }
 const entries=snapshot=>Object.entries(snapshot?.packages||{}).flatMap(([list,items])=>(Array.isArray(items)?items:[]).map(item=>({list,item})));
+// A V4 submission is registered by candidate.cjs --review in the same command that sends it (acceptance-audit.cjs
+// checkSubmission), and a per-package ruling answers that registration: the originals, amendments, real tests and the
+// decision version are all checked against it. A V4 revision without one gets no per-package ruling and no application,
+// only a request to resend. Before V4 an unregistered submission is the normal v1.33.0 path. package-review.cjs apply
+// asks the same question before it applies a ruling.
+function rulingRegistration(binding,manifest){
+  need(manifest||binding.workflowRevision!==4,'這一版沒有工作包登記，無法逐包裁決或套用：請執行端用 candidate.cjs 重送（送審指令會一併登記工作包）；監督對這筆用 observe 記為等待重送');
+  return manifest;
+}
 // The submission a ruling answers covers every criterion of every submitted package, each one of three: accepted
 // (採認), failed (這次未過) or remaining (還沒做完). A reject names at least one failed criterion of the current
 // contract (Jay 2026-11-24, 代決原則: what the criteria already require is returned against its ID).
+// The refusal when the rulings do not answer each registered package once. task-policy lists it beside a decision's
+// other gaps (V4 N10), so both read this one text.
+function coverage(ids,supplied){
+  return '逐包裁決要和這次送審登記的工作包一一對應。這一版登記在：'+(ids.join('、')||'（沒有工作包登記這一版）')+
+    '；裁決附了：'+(supplied.map(r=>r?.id).join('、')||'（沒附）')+'。每個登記的工作包附一筆 {id,accepted,failed,remaining}，不多不少';
+}
 function scope(run,binding,event,decision){
   if(event.kind!=='submission'||!['reply','reject'].includes(decision.disposition))return;
   const file=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
@@ -218,9 +235,7 @@ function scope(run,binding,event,decision){
   const supplied=decision.packageRulings||[];
   const ids=scoped.map(({item})=>item.id);
   need(scoped.length||decision.disposition!=='reject','這一版沒有工作包登記，無法逐條退件：請執行端用 candidate.cjs 重送（送審指令會一併登記工作包）；這筆用 observe 記為等待重送');
-  need(scoped.length===supplied.length&&scoped.every(({item})=>supplied.some(r=>r.id===item.id)),
-    '逐包裁決要和這次送審登記的工作包一一對應。這一版登記在：'+(ids.join('、')||'（沒有工作包登記這一版）')+
-    '；裁決附了：'+(supplied.map(r=>r.id).join('、')||'（沒附）')+'。每個登記的工作包附一筆 {id,accepted,failed,remaining}，不多不少');
+  need(scoped.length===supplied.length&&scoped.every(({item})=>supplied.some(r=>r.id===item.id)),coverage(ids,supplied));
   const outcomes=new Map();
   for(const {item} of scoped){
     const row=supplied.find(r=>r.id===item.id),named=new Set([...row.accepted,...(row.failed||[]),...row.remaining]);
@@ -238,6 +253,7 @@ function scope(run,binding,event,decision){
     }
     need(!missing.length,item.id+' 的驗收條文要逐條分到採認、這次未過或還沒做完：還沒分的有 '+missing.join('、'));
   }
+  if(supplied.length)rulingRegistration(binding,manifest);
   if(manifest){
     const effective=contract.effective(run,binding),review=manifest.review;
     const amended=review.contractStateSha256!==reviewScope.version(effective,binding);
@@ -626,6 +642,10 @@ function recordStudy(run,binding,mode,input,at){
     row.reason=input.reason.trim();row.by='supervisor';
     if(text(input.commonCause))row.commonCause=input.commonCause.trim();
   }
+  // V4 with several lanes: a registration that ends the criterion's wait for study closes its shared review, so each
+  // relevant lane's ruling is recorded first (R5L-2 waive, R5L-4 research). A research round keeps the wait and the review.
+  if(!waitsForStudy(tally([...history,row]).get(row.criterionId)))
+    require('./lane-coordination.cjs').release(run,binding,row.criterionId,'acceptance_rework',mode==='research'?'executor':'supervisor');
   append(run,[row]);
   const after=tally(rows(run)).get(row.criterionId);
   return {registered:row.criterionId,mode,directions:directions(after),directionReminder:row.directionReminder,...(mode==='research'?{issueId:row.issueId,innerRounds:row.innerRounds,waitingForMore:row.kind==='research-round',waitsForSupervisor:supervisorTrigger(after)}:{}),cycle:row.cycle,failures:row.failureCount,next:nextStep(after),waitsForJay:waitsForJay(after)};
@@ -679,6 +699,8 @@ function reuseResearch(run,binding,input,at=new Date().toISOString()){
     need(waitsForStudy(t)&&t.research.at(-1)===previous&&experimentFor(t)?.result?.outcome!=='fail','須在正式研究點核對已有研究，不能跳過尚待解決的新反證、待決或正在進行的研究');
     const covered=t.failures.slice(last?.after||0);
     need(Array.isArray(input.directCauses)&&input.directCauses.length===covered.length&&input.directCauses.every(text),'沿用研究仍要逐次列出新失敗的直接原因');
+    // Reusing a study ends the wait for study as registering one does (R5L-4).
+    require('./lane-coordination.cjs').release(run,binding,input.criterionId,'acceptance_rework','executor');
     append(run,[{...previous,kind:'reset',requiresExperiment:true,reusedStudy:previous.reusedStudy||previous.at,applicability:input.applicability,...proof,at,
       cycle:t.resets.length+1,failureCount:t.failures.length,failures:covered.map(f=>({source:f.source,packageId:f.packageId||null,at:f.at})),
       directCauses:input.directCauses,workPackage:input.workPackage,workPackageLane:require('./lanes.cjs').laneOf(run)?.id||'main'}]);
@@ -706,6 +728,8 @@ function decide(run,binding,input,at=new Date().toISOString()){
   const records=qaRecords(input.qaRecords??[],since,{overview:true,desk:binding.expertDesk});
   need(records.length||byJay,'qaRecords 寫監督這次以全案面問專家的問答紀錄路徑（提問附最初需求文件與商業目的、功能需求、相關契約條文、環境表、已試過的方案與失敗證據、執行那一輪的問答紀錄）');
   if(binding.workflowVersion===11&&(trigger==='fifth'||!byJay))consult.validate(input,records,'full',binding);
+  // V4 with several lanes: each relevant lane's ruling is recorded before the shared hold lifts (R5L-2).
+  require('./lane-coordination.cjs').release(run,binding,input.criterionId,'acceptance_supervisor');
   const row={kind:'decide',criterionId:input.criterionId,trigger,consultation:input.consultation,decision:input.decision.trim(),
     qaRecords:records.map(({path:file,createdAt})=>({path:file,createdAt})),failures:t.failures.length,
     ...(text(input.ruling)?{ruling:input.ruling.trim()}:{}),...(text(input.pendingKey)?{pendingKey:input.pendingKey.trim()}:{}),at};
@@ -749,7 +773,7 @@ function raiseAlerts(run,binding,{title}={}){
     options:a.trigger==='external'?['排除外部原因後照原決定重派','我要調整方向（請寫明）']:['照研究結論再做一輪','我要調整方向（請寫明）']}))},{binding});
   return fresh.map(a=>a.key);
 }
-module.exports={noteDirection,directions,needsExperiment,openingResearch,openingIntake,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,scope,rulingRows,recordRuling,dispatchCheck,qaRecords,questionGate,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
+module.exports={noteDirection,directions,needsExperiment,openingResearch,openingIntake,LIMIT,STUDY_AT,SUPERVISOR_AT,JAY_AT,EXTERNAL_LIMIT,INNER_ROUNDS,QA_ROOT,TRIGGERS,rows,tally,held,jayTrigger,supervisorTrigger,nextStep,status,caller,mainlineOnly,verdictRows,formalFailure,coverage,scope,rulingRegistration,rulingRows,recordRuling,dispatchCheck,qaRecords,questionGate,reset,resume,decide,alerts,describe,raiseAlerts,keyOf};
 // Opening research (Jay 2026-11-28「監督任務今天如果被觸發了時候，他第一件事情應該是要先去看給他的這個計畫內容，有沒有先做外部
 // 開源 GitHub 或是一些技術文件 ... 的引用」, then「大部分的狀況我應該在事前就會先做完 ... 如果有疏漏的話，就是進到監督任務後他
 // 再做一次 ... 如果裡面已經有做過的話，那他就是再做一次驗證」). Before a new run exists the supervisor's own research subagent
@@ -758,11 +782,10 @@ module.exports={noteDirection,directions,needsExperiment,openingResearch,opening
 // search. A continued run keeps its first run's opening research; a run under the system temp directory is a test, and
 // there the record is checked only when it is given.
 // An opening record may be left out only by a run continued from another (it keeps that run's) or a test run made under
-// the temporary folder. The run folder does not exist yet: the nearest existing parent is resolved (macOS /var is /private/var).
+// the temporary folder, as notify.cjs temporary() recognizes it (the run folder does not exist yet: it resolves the
+// nearest existing parent, and macOS /var is /private/var).
 function openingOptional(run,inherited){
-  const real=file=>{const full=path.resolve(file);try{return fs.realpathSync(full);}catch{const up=path.dirname(full);return up===full?full:path.join(real(up),path.basename(full));}};
-  const tmp=real(process.env.LONG_TASK_TEMP_ROOT||require('node:os').tmpdir()),at=real(path.dirname(run));
-  return inherited||Boolean(process.env.NODE_TEST_CONTEXT)&&(at===tmp||at.startsWith(tmp+path.sep));
+  return inherited||Boolean(process.env.NODE_TEST_CONTEXT)&&require('./notify.cjs').temporary(path.dirname(run));
 }
 function openingResearch(run,conversation,input,{inherited=false}={}){
   if(input===undefined&&openingOptional(run,inherited))return null;
@@ -809,7 +832,6 @@ function openingResearch(run,conversation,input,{inherited=false}={}){
 // shared understanding.
 const INTAKE_ROOTS={business:'商業目的',need:'功能需求目的'};
 const TEXT_SOURCE=/\.(md|markdown|txt|json|ya?ml|csv|html?)$/i;
-const squash=value=>String(value).replace(/\s+/g,'');
 function openingIntake(run,input,{inherited=false,priorArt=null,binding=null}={}){
   if(input===undefined&&openingOptional(run,inherited))return null;
   need(input&&typeof input==='object'&&Array.isArray(input.branches),'intake is required: the opening decision tree, every branch settled and Jay\'s confirmation (see references/intake.md)');
@@ -824,7 +846,13 @@ function openingIntake(run,input,{inherited=false,priorArt=null,binding=null}={}
     const out={id:branch.id,question:branch.question.trim(),answer:branch.answer.trim(),dependsOn:[...(branch.dependsOn||[])],settledBy:branch.settledBy};
     if(branch.settledBy==='source'){
       need(typeof branch.source==='string'&&path.isAbsolute(branch.source)&&fs.statSync(branch.source,{throwIfNoEntry:false})?.isFile()&&text(branch.quote),name+' 用來源文件定：寫 source（來源文件絕對路徑）與 quote（原文）');
-      need(!TEXT_SOURCE.test(branch.source)||squash(fs.readFileSync(branch.source,'utf8')).includes(squash(branch.quote)),name+' 的 quote 不在來源文件裡：'+branch.source);
+      // A quote from a text source is found with spaces and line breaks ignored on both sides, and it stands only where
+      // the source's words break, so a quote cut inside a run of characters cannot reverse what he wrote. A JSON source
+      // is read as the words its strings hold, and as written only when the quote is nowhere in them (contract-state
+      // findInSource).
+      const found=TEXT_SOURCE.test(branch.source)?contract.findInSource(branch.source,branch.quote):'';
+      need(found!=='absent',name+' 的 quote 不在來源文件裡：'+branch.source);
+      need(found!=='cut',name+' 的 quote 頭或尾落在字中間，可能把原意截反。請引用到標點、空白處或整句：'+branch.source);
       Object.assign(out,{source:branch.source,quote:branch.quote.trim()});
     }else if(branch.settledBy==='jay'){
       need(text(branch.quote)&&!Number.isNaN(Date.parse(branch.at||'')),name+' 用 Jay 的回答定：寫 quote（原話）與 at（時間）');

@@ -47,9 +47,9 @@
 程式在建立 run 之前檢查，不過就拒絕開案：
 
 - 樹根 `business` 與 `need` 都要有，而且只能用 `source` 或 `jay` 定。
-- 每個分支都要有 `settledBy`：`source` 要附來源文件與原文（文字檔會核對原文在檔案裡）；`jay` 要附原話與時間；`expert` 要附問答紀錄；`supervisor` 要附依據、改回方法與 `technical`，在技術做法之間選擇時另附問答紀錄。
+- 每個分支都要有 `settledBy`：`source` 要附來源文件與原文（文字檔會核對原文在檔案裡，空白與換行不計，頭尾要落在原文的開頭、結尾、標點或空白處，JSON 檔先去掉開頭的 BOM，核對字串解開後的文字，找不到才核對檔案原樣，兩者的切點都照跳脫寫法代表的字判斷，例如 `\u3002` 算句號、`\n` 算換行）；`jay` 要附原話與時間；`expert` 要附問答紀錄；`supervisor` 要附依據、改回方法與 `technical`，在技術做法之間選擇時另附問答紀錄。
 - `dependsOn` 只能指向樹上的分支，不能形成循環。
 - `lanes` 寫 Jay 確認的最多同時執行對話數（含整合線，至少 1；一個區段一個對話），分支 `lanes` 只能用 `source` 或 `jay` 定。init 把它記成 `RUN/lanes.json`，同時在做的對話不能超過它。
-- `confirmed` 與各 `settledBy: "jay"` 分支，照錄本案監督對話中真人的原話和原始時間（含時區）。程式讀回原訊息及時間；監督判讀其語意，最終確認須在研究判讀後。外部答覆可加 `external: {source, author, locator, review}` 指定本案契約已登記的來源檔、回答人、位置與監督判讀。原件為圖像時另附可比對的 `transcript` 絕對路徑；原件採其他時間格式可填 `timestamp` 原文。
+- `confirmed` 與各 `settledBy: "jay"` 分支，照錄本案監督對話中真人的原話和原始時間（含時區）。程式讀回原訊息及時間；監督判讀其語意，最終確認須在研究判讀後。可以只引原話的一段，但頭尾要落在原話的開頭、結尾、標點或空白處，`intake.json` 的 `proof` 會記下原話所在的紀錄檔、該行的位元組位置（`offset`）與整則原話的雜湊（`messageSha256`）。外部答覆可加 `external: {source, author, locator, review}` 指定本案契約已登記的來源檔、回答人、位置與監督判讀。原件為圖像時另附可比對的 `transcript` 絕對路徑；原件採其他時間格式可填 `timestamp` 原文。
 
 開案通過後保存 `RUN/prior-art.json`（研究原件）和 `RUN/intake.json`（決策與真人確認）。同一任務用 `inheritFrom` 續接時原樣帶過兩份紀錄。

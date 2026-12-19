@@ -90,7 +90,12 @@ function resolve(input) {
     const allowed=usable.filter(item=>(stopIndex(item.id,side)??0)>=floorAt);
     let basis=Object.keys(override).length?'explicit-user-override':'role-policy', selected, restoreAfter;
     if(require('./work-package.cjs').lowModel(override.model))throw Error('監督指定模型不得低於 Sonnet');
-    if(override.model)selected=catalog.find(x=>x.id===override.model);
+    if(override.model){
+      if(input.expert&&(!serving(override.model)||subscriptionMainline&&override.model!==order[0]?.id)){
+        unavailable('專家選模與可用額度或平台交接能力衝突，交監督處理');continue;
+      }
+      selected=catalog.find(x=>x.id===override.model);
+    }
     else if(worker&&(step===MAINLINE_AT||step===SUPERVISOR_AT||research)){
       // The 4th, the 5th after the supervisor's decision, and every research: the executor's own model and effort.
       if(research){
@@ -155,6 +160,14 @@ function observedInput(input,threadId){
   const observed=require('./model-fallback.cjs').settingsOf(threadId);
   return observed?.model?{...full,executorModel:observed.model,...(observed.effort?{executorEffort:observed.effort}:{})}:full;
 }
-module.exports={resolve,observedInput};
+// An expert keeps the exact caller or case ruling. Never silently substitute
+// the first worker station if that selection is unavailable.
+function expert(run,caller,selected){
+  if(!selected.effort)return {status:'unavailable',reason:'缺少專家推理強度，交監督核對'};
+  return resolve({roles:['general'],expert:true,supervisorModel:caller.model,executorModel:caller.model,
+    catalogs:{subagent:installed()},fallback:require('node:path').join(run,'model-fallback.json'),
+    overrides:{general:{model:selected.model,effort:selected.effort}}}).roles.general;
+}
+module.exports={resolve,observedInput,expert};
 if(require.main===module){try{console.log(JSON.stringify(resolve(observedInput(JSON.parse(fs.readFileSync(process.argv[2],'utf8')),process.env.CODEX_THREAD_ID)),null,2));}
 catch(error){console.error(error.message);process.exitCode=1;}}

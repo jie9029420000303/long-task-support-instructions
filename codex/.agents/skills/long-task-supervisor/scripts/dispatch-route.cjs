@@ -5,12 +5,13 @@
 // the same problem (kind and affected items) still there after the mainline finished a turn, or back after it cleared,
 // wakes the supervisor, and the count starts again. Kinds not in the table wake the supervisor at once.
 const ROUTES={
+  action_reconciliation:'平台已有活動但工作包 {items} 缺啟動登記。先跑 dispatch.cjs reconcile RUN，核對原代理與回合，取回交件。不得重派或補造核准。',
   dependency_ready_review:'工作包 {items} 依賴的工作包都完成了：派出去，或用 dispatch.cjs from-wp --reviewed "<理由>" 寫明為什麼還不派。',
   returned_unintegrated:'工作包 {items} 已交回還沒整合：整合、收件判定後更新狀態。',
-  snapshot_missing:'派工快照不存在：用 dispatch.cjs from-wp 從工作包寫出快照。',
+  snapshot_missing:'派工快照不存在，首次建檔請用 dispatch.cjs from-wp RUN STATE --base BASE 從工作包建立。',
   snapshot_mismatch:'派工快照和工作包檔不一致（{items}）：用 dispatch.cjs from-wp 重寫快照，讓兩邊一致。',
   wp_mismatch:'派工快照和工作包檔不一致（{items}）：用 dispatch.cjs from-wp 重寫快照，讓兩邊一致。',
-  snapshot_invalid:'派工快照讀不了或驗證不過：照錯誤訊息修好工作包，再用 dispatch.cjs from-wp 重寫。',
+  snapshot_invalid:'請核對派工快照與原件。既有快照遺失、損毀或權限異常時先還原或修復，勿重新初始化。',
   planning_review:'契約或修訂變了：核對工作包仍符合現行條文，用 dispatch.cjs from-wp --reviewed "<核對結果>" 登記。',
   ready_capacity:'有空位，可派的工作包 {items} 還沒派：派出去，或寫明為什麼不派。',
   submission_due:'條文 {items} 的工作包都交回 30 分鐘以上還沒送驗：證據齊了就送驗（多條線時送 lane_ready），還缺什麼就派工補。',

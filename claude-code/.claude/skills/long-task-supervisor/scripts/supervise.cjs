@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const contractState = require('./contract-state.cjs');
 const checkedWait = require('./checked-wait.cjs');
 const path = require('node:path');
-const { hash, read, need, inside, validateContract, validateDecision, PROGRESS_REVIEW_MS, ONLINE_MS, INSTRUCTION_DEADLINE_MS, quietReview, deliveryRecorded,
+const { hash, read, need, validateContract, validateDecision, PROGRESS_REVIEW_MS, ONLINE_MS, INSTRUCTION_DEADLINE_MS, quietReview, deliveryRecorded,
   deliveredText, inputSource, replayed, subagentActivityAt } = require('./guard.cjs');
 const { holdAlive } = require('./claude-hold.cjs');
 const review = require('./review-context.cjs');
@@ -78,6 +78,7 @@ function visibleSupervisor(toolSessionId, projectRoot, executorId) {
 function load() {
   need(run && fs.existsSync(path.join(run, 'binding.json')), 'Run not initialized');
   const binding = read(path.join(run, 'binding.json'));
+  if(command==='amend')contractState.recover(run,binding,read(inputArgument));
   const contractFile = path.join(run, 'contract.json');
   need(hash(contractFile) === binding.contractSha256, 'Locked contract changed');
   return {binding, contract:validateContract(contractState.effective(run,binding), {run, binding})};
@@ -113,8 +114,6 @@ function init() {
   // How the task deploys (segment-tests.cjs, v1.29.0), from the environment table like the production hosts: null says it
   // has no deploy to verify; a run continued from another keeps that run's entry unless a new one is given.
   need(input.deploy !== undefined || Boolean(inherited?.files.includes('deploy.json')), 'deploy is required: {"commands":[the deploy commands the mainline types],"minutes":about how long one deploy takes,"repo":"the git repo of the deployed commits"}, or null when this task has no deploy to verify');
-  const deploy = input.deploy === undefined ? undefined : segmentTests.validateDeploy(input.deploy);
-  if (checkedSegments && deploy) segmentTests.requireSmoke(null, checkedSegments, deploy);
   const visible = visibleSupervisor(input.supervisorId,input.projectRoot,input.executorId);
   const supervisorLog = visible.log;
   need(desktopLog(supervisorLog),'Supervisor is not a Claude Desktop conversation');
@@ -128,6 +127,9 @@ function init() {
   // A continued task keeps its consent and original schema. All new formal
   // openings carry the research and interview checked above.
   const workflowVersion=inherited?inherited.binding.workflowVersion:(intake&&priorArt||contract.criteria.some(c=>c.mainPath!==undefined)?11:undefined);
+  const workflowRevision=inherited?inherited.binding.workflowRevision:workflowVersion===11?4:undefined;
+  const deploy = input.deploy === undefined ? undefined : segmentTests.validateDeploy(input.deploy,workflowRevision===4);
+  if (checkedSegments && deploy) segmentTests.requireSmoke(null, checkedSegments, deploy);
   const policy=require('./task-policy.cjs');
   if(workflowVersion===11){
     policy.lock(contract);
@@ -156,14 +158,14 @@ function init() {
   // The number of lanes Jay settled in the interview (Jay 2026-12-02 2A); a run without it has the single lane main.
   const laneBranch = intake?.branches.find(branch => branch.id === 'lanes');
   if (intake) lanes.confirm(run, {limit:intake.lanes, quote:laneBranch.quote, at:laneBranch.at || intake.confirmed.at});
-  if (input.segments !== undefined) segments.write(run, input.segments, criterionIds);
+  if (input.segments !== undefined) segments.write(run, input.segments, criterionIds, {workflowRevision, projectRoot:input.projectRoot, allowedRoots:input.allowedRoots.concat(run)});
   if (input.efficiency !== undefined) efficiency.write(run, {allowedRoots:input.allowedRoots}, input.efficiency, new Set(criterionIds));
   // One page of formats and commands to reread after compaction instead of the whole skill (Jay 2026-10-29).
   fs.copyFileSync(path.join(__dirname, '..', 'references', 'formats.md'), path.join(run, '格式摘要.md'));
   fs.writeFileSync(path.join(run, 'executor-prompt.txt'),
     input.executorPrompt.replaceAll(input.supervisorId,visible.id).replaceAll('{{SUPERVISOR_ID}}',visible.id));
   save(path.join(run, 'binding.json'), {
-    workflowVersion,expertDesk,
+    workflowVersion,workflowRevision,expertDesk,
     platform:'claude-code', projectRoot:input.projectRoot, allowedRoots:input.allowedRoots.concat(run),
     supervisorId:visible.id, supervisorDesktopId:input.supervisorDesktopId, toolSessionId:visible.toolSessionId,
     executorId, executorDesktopId:input.executorDesktopId,
@@ -189,6 +191,7 @@ function status() {
   const hold = holdAlive(run);
     // The system clock, for every time written this turn (2026-11-10): copy it, never estimate or convert by hand.
   return {run,supervisorId:binding.supervisorId,executorId:binding.executorId,
+    ...require('./watch-incidents.cjs').outstanding(run,binding),
     // Every lane of the task (Jay 2026-12-02): run status on a lane's folder for that lane's watcher.
     lane:binding.lane?.id || lanes.MAIN, lanes:lanes.all(run).map(({id, run:dir, executorId, executorDesktopId, environment}) => ({id, run:dir, executorId, executorDesktopId, environment})),
     nowTaipei:require('./execution-wake.cjs').taipei(),
@@ -197,7 +200,9 @@ function status() {
     ...require('./knowledge-recovery.cjs').closing(run,state),
     unconfirmedDeliveries:Object.keys(state.unconfirmedDeliveries||{}), queued:handoffQueue(run).length,
     // The latest question push that did not reach Jay's phone (Jay 2026-11-09): say so first in the next reply to him.
-    questionPush:pending.pushProblem(run)};
+    questionPush:pending.pushProblem(run),
+    // Work roots registered after init by add-root, each with its folder, repository, purpose, route and the words or source behind it.
+    ...require('./acceptance-audit.cjs').addedRoots(run)};
 }
 function snapshotOf(binding) {try {return read(path.join(run, binding.dispatchAudit?.snapshot || 'dispatch.json'));} catch {return null;}}
 function parallelPreflight(binding,state,event){
@@ -268,7 +273,7 @@ function brief() {
   const pausedFile = path.join(run, 'PAUSED.json');
     // The system clock, for every time written this turn (2026-11-10): copy it, never estimate or convert by hand.
   return {now:{utc:new Date().toISOString(), taipei:require('./execution-wake.cjs').taipei()},
-    ...require('./watch-flow.cjs').context(state),status:status(), pending:review.summary(state.pending,binding), pace:pace.inFlight(binding, snapshot, Date.now(), state.sleeps, state.lastExecutorWorkAt),
+    ...require('./watch-flow.cjs').context(state),...(state.pending?require('./watch-flow.cjs').guide(run,state.pending,'claude-code'):{}),status:status(), pending:review.summary(state.pending,binding), pace:pace.inFlight(binding, snapshot, Date.now(), state.sleeps, state.lastExecutorWorkAt),
     sleeps:(state.sleeps || []).slice(-5),
     // Jay is online for 10 minutes after typing in the supervisor chat: then ask every open ledger item at once.
     user:{online:Boolean(state.lastUserInputAt && Date.now() - state.lastUserInputAt < ONLINE_MS), lastInputAt:iso(state.lastUserInputAt)},
@@ -285,9 +290,10 @@ function brief() {
     dispatch:snapshot ? {activity:snapshot.activity, planningRevision:snapshot.planningRevision, ready:(snapshot.packages?.ready || []).map(item => item.id),
       inFlight:(snapshot.packages?.inFlight || []).map(item => item.id), blocked:(snapshot.packages?.blocked || []).map(item => ({id:item.id, kind:item.kind}))} : null,
     // Every remaining package blocked with none ready or in flight (2026-11-10): check each reason before accepting a wait.
-    allBlocked:snapshot ? require('./dispatch-audit.cjs').allBlocked(snapshot) : null,
+    allBlocked:snapshot ? require('./dispatch-audit.cjs').allBlocked(snapshot,run,binding) : null,
     // Each segment and the criteria passed so far (Jay 2026-11-25): a submission names its segment and criteria.
-    segments:segments.progress(segments.read(run), snapshot?.acceptance?.items),
+    // A V4 run counts only applied rulings, as its dashboard does (acceptance-audit.cjs counted).
+    segments:segments.progress(segments.read(run), require('./acceptance-audit.cjs').counted(run, binding, snapshot)?.acceptance?.items),
     eventQueue:executorQueue().map(({id, kind, at}) => ({id, kind, at})),
     // The whole pending-decision ledger on every wake, so compaction never loses what waits on Jay.
     pendingDecisions:pending.view(run, state), questionPush:pending.pushProblem(run), recentDecisions:resolved, unconfirmedDeliveries:state.unconfirmedDeliveries || {}};
@@ -303,7 +309,7 @@ function permissionOf(settings) {
 function modelReminderOf(binding) {
   let reported = [];
   try {reported = read(path.join(run, 'model-reminders.json')).reported || [];} catch {}
-  try {return require('./execution-wake.cjs').modelReminder(require('./pace.cjs').agentRuns(binding), {mainModel:'claude', reported})?.text || null;} catch {return null;}
+  try {return require('./execution-wake.cjs').modelReminder(require('./pace.cjs').agentRuns(binding), {run,binding,mainModel:'claude', reported})?.text || null;} catch {return null;}
 }
 // After starting the watcher in the background, wait briefly until it reports a verified read.
 function waitActive(seconds) {
@@ -326,6 +332,7 @@ function context() {
         : 'No event is pending: if status shows no live watcher, re-arm it (watchArgv) and it promotes this event at once; never start a second watcher.',
       watchArgv:[node,path.join(__dirname,'claude-watch.cjs'),run]};
   }
+  if(event.kind==='watch_outage')require('./watch-incidents.cjs').update(run,binding,event.id,{receivedAt:now()});
   const saved = review.persistSafe(run, event, binding), operational = ['progress_review','dispatch_review','continue'].includes(event.kind);
   // Reviewing a submission, the supervisor reads what the executor queued behind it: a newer submission is reviewed
   // first, and questions or blocks close with an acceptance and go on Jay's closing list.
@@ -334,23 +341,22 @@ function context() {
   // environment is told to hand over instead of submitting. The watcher cannot send, so the supervisor sends this message.
   const step = lanes.route(run, binding, event);
   if(event.kind==='submission'&&!step)require('./lane-delivery.cjs').receiveSubmission(run,event);
-  const laneRoute = !step ? null : step.target === binding.executorId
+  const laneRoute = !step ? null : step.deferred ? {record:'代測結果已留原線，待排程確認接手。寫 observe，勿提前喚醒。'} : step.target === binding.executorId
     ? {reply:step.prompt, record:'寫 disposition reply，reply 照抄這段，照一般 reply 預檢、送給這條線並記 delivery'}
     : {executorDesktopId:lanes.all(run).find(lane => lane.executorId === step.target)?.executorDesktopId, message:'LONG_TASK_DELIVERY:' + event.id + '\n' + step.prompt,
       record:'用桌面送訊工具把 message 送到 executorDesktopId（整合線），再寫 disposition observe，回報的 status 與 messageId 寫在 laneDelivery'};
-  return {eventId:event.id, stopped:fs.existsSync(path.join(run,'STOP')), event:saved, brief:brief(), ...(!operational ? {detail:event} : {}),
+  const guide=require('./watch-flow.cjs').guide(run,event,'claude-code');
+  return {eventId:event.id,...guide, stopped:fs.existsSync(path.join(run,'STOP')), event:saved, brief:brief(), ...(!operational ? {detail:event} : {}),
     ...(laneRoute ? {laneRoute} : {}),
     authorization:operational ? {command:'supervise.cjs authorization RUN', contractSha256:binding.contractSha256, contractStateSha256:contract.contractStateSha256 || null} : review.authorization(contract,binding),
     ...(event.kind === 'submission' ? {contract, ...(queue.length ? {queue} : {})} : {}),
     ...(event.kind === 'progress_review' ? {preflightArgv:[node,script,'progress-preflight',run,event.id]} : {}),
     ...(event.kind === 'dispatch_review' ? {preflightArgv:event.preflightArgv || [node,script,'dispatch-preflight',run,event.id]} : {}),
-    instructions:fs.readFileSync(path.join(__dirname,'../references/event-review.md'),'utf8'),
-    decisionPath:path.join(run,'decision-' + event.id + '.json'),
+    instructions:guide.decisionGuide+'\n'+fs.readFileSync(path.join(__dirname,'../references/event-review.md'),'utf8'),
     watchArgv:[node,path.join(__dirname,'claude-watch.cjs'),run], holdArgv:[node,path.join(__dirname,'claude-hold.cjs'),run]};
 }
 // Read-only check before the supervisor calls the native desktop messaging tool. It cannot control that tool.
 function decisionPreflight() {
-  need(inputArgument && path.isAbsolute(inputArgument), 'Use absolute decision draft path');
   const expectedEvent = process.argv[5], expectedContract = process.argv[6], expectedState = process.argv[7];
   need(/^[a-f0-9]{64}$/.test(expectedEvent || ''), 'Expected event hash is required');
   need(/^[a-f0-9]{64}$/.test(expectedContract || ''), 'Expected locked contract hash is required');
@@ -361,6 +367,8 @@ function decisionPreflight() {
     'Contract or authorization state changed; refresh context');
   const state = read(path.join(run, 'daemon-state.json'));
   need(!['stopped', 'accepted'].includes(state.phase), 'Run was stopped or accepted');
+  if(binding.workflowRevision===4&&state.pending)require('./watch-flow.cjs').checkDraft(run,state.pending,'claude-code',inputArgument);
+  else need(inputArgument && path.isAbsolute(inputArgument), 'Use absolute decision draft path');
   const input = read(inputArgument), event = state.pending;
   need(event && event.id === input.eventId && !state.resolved?.[input.eventId], 'Pending event changed');
   const eventSha256 = crypto.createHash('sha256').update(JSON.stringify(require('./clock-safety.cjs').event(event,binding)) + '\n', 'utf8').digest('hex');
@@ -382,9 +390,10 @@ function decisionPreflight() {
     messageSha256:crypto.createHash('sha256').update(message, 'utf8').digest('hex'),...(parallel?{parallelTestReview:parallel}:{})};
 }
 function decision() {
-  need(inputArgument && path.isAbsolute(inputArgument), 'Use absolute decision path');
   const {binding,contract} = load();
   const state = read(path.join(run,'daemon-state.json'));
+  if(binding.workflowRevision===4&&state.pending)require('./watch-flow.cjs').checkDraft(run,state.pending,'claude-code',inputArgument);
+  else need(inputArgument && path.isAbsolute(inputArgument), 'Use absolute decision path');
   const input=read(inputArgument),resolved=state.resolved?.[input.eventId];
   const event=state.pending?.id===input.eventId?state.pending:resolved?.event;
   need(event,'No matching pending or processed event');
@@ -402,7 +411,7 @@ function decision() {
   const newer = queue.filter(item => item.kind==='submission').map(item => item.id);
   need(!newer.length, 'A newer submission is queued (' + newer.join(', ') + '): record this event as observe, reason "superseded by queued submission <id>", then review that submission');
   // A lane's finished segment was sent to the integrating mainline by the supervisor (context laneRoute).
-  const laneStep = lanes.route(run, binding, event), handedOver = event.kind==='lane_ready' && laneStep.target!==binding.executorId;
+  const laneStep = lanes.route(run, binding, event), handedOver = event.kind==='lane_ready' && !laneStep.deferred && laneStep.target!==binding.executorId;
   if (handedOver) need(value.disposition==='observe' && ['delivered','queued'].includes(input.laneDelivery?.status) && typeof input.laneDelivery.messageId==='string' && input.laneDelivery.messageId,
     'lane_ready：照 context 的 laneRoute 把 message 送給整合線，再寫 observe，送訊回報的 status 與 messageId 寫在 laneDelivery');
   if (value.disposition==='needs_user') return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:false};
@@ -450,9 +459,19 @@ function decision() {
   save(path.join(run,'daemon-state.json'),state);
   for (const item of queue) fs.rmSync(item.file, {force:true});
   rework.recordRuling(run,event,value);
+  // V4: each lane's ruling on a shared review becomes that lane's own cross-lane row (R5L-1). The next dispatch check lists
+  // each lane's notice as lane_delivery_due, and the row stays open until that lane's own receipt.
+  const dispositions=binding.workflowVersion===11&&binding.workflowRevision===4?require('./lane-coordination.cjs').dispose(run,event,value):[];
   // The task is accepted: every other lane stops with it.
   if (state.phase==='accepted') for (const lane of lanes.all(run)) if (lane.run!==run) fs.writeFileSync(path.join(lane.run,'STOP'),now()+'\n');
-  if (handedOver && laneStep.handoff) fs.appendFileSync(lanes.taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff,messageId:input.laneDelivery.messageId})+'\n');
+  // The watcher ended at the wake that raised this ruling, so the page is written once more as the run closes (UI-N12, as
+  // native-watch does on Codex): clock times only, and a listed instruction's deadline is no longer tracked.
+  if (state.phase==='accepted') try {
+    const snapshot=snapshotOf(binding);
+    require('./dashboard.cjs').write(run,{binding,state,snapshot,paced:pace.inFlight(binding,snapshot,Date.now(),state.sleeps,state.lastExecutorWorkAt),
+      alive:false,hold:holdAlive(run),paused:fs.existsSync(path.join(run,'PAUSED.json'))});
+  } catch (error) {state.dashboardError={message:error.message,at:now()};save(path.join(run,'daemon-state.json'),state);}
+  if (handedOver && laneStep.handoff) require('./telemetry-hook.cjs').append(lanes.taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff,messageId:input.laneDelivery.messageId})+'\n');
   // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
   const laneRework = lanes.reworkTargets(run,binding,value).flatMap(lane=>{
     const message='LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）。請依判定處理。\n'+value.reply;
@@ -462,25 +481,39 @@ function decision() {
   return {eventId:value.eventId,disposition:value.disposition,valid:true,processed:true,
     ...require('./knowledge-recovery.cjs').closing(run,state),
     ...(queue.length ? {closedWithAcceptance:queue.map(({id, kind}) => ({id, kind}))} : {}),
-    ...(laneRework.length ? {laneRework, next:'用桌面送訊工具把每筆 laneRework 的 message 送到它的 executorDesktopId'} : {})};
+    ...(laneRework.length ? {laneRework, next:'用桌面送訊工具把每筆 laneRework 的 message 送到它的 executorDesktopId'} : {}),
+    ...(dispositions.length ? {laneDispositions:dispositions.map(({key,lane,owner,action,state})=>({key,lane,owner,action,state})),
+      next:'逐線處置已記在跨線待辦。下一次派工檢查會把每條線的通知列成 lane_delivery_due，照它的 target 與 prompt 用桌面送訊工具送出；各線在自己的對話登記回執'} : {})};
 }
 // A pause or stop must come from words that reached the supervisor in this turn: typed by Jay (origin human) or
 // forwarded by another desktop chat (origin peer). A compaction summary replays older messages with no time; on
 // 2026-10-12 a Codex supervisor acted on a pause lifted the day before and stopped work for 5 hours.
+// An answer, a resume or more lanes lets work go on or grows it, so its quote must also be cut where Jay's words break
+// (contract-state findQuote): "先不要恢復" never yields "恢復". Wrongly taking a pause costs less than blocking one,
+// so a pause or stop only has to be this turn's.
+const WHOLE_QUOTE = new Set(['Answer', 'Resume', 'Lanes']);
 function freshQuote(binding, action, quote = inputArgument) {
   need(typeof quote === 'string' && quote.trim(), action + " needs Jay's exact words");
+  if(action==='Answer'&&binding.workflowRevision===4){
+    const proof=require('./acceptance-protocol.cjs').humanMessage(binding,binding.supervisorId,quote,{since:0,current:true});
+    need(proof,'待決答覆須核實本回合的真人原話，另有原件請附 source。引文頭或尾落在字中間也會被拒，可能把原意截反。請引用到標點、空白處或整句。引文中間的空白與換行要和原話相同，頭尾的空白不計');
+    return proof;
+  }
   const file = binding.supervisorLog;
   if (!file || !fs.existsSync(file)) return;
   const size = fs.statSync(file).size, length = Math.min(size, 32 * 1024 * 1024), buffer = Buffer.alloc(length), fd = fs.openSync(file, 'r');
   try { fs.readSync(fd, buffer, 0, length, size - length); } finally { fs.closeSync(fd); }
   const rows = buffer.toString('utf8').split('\n').map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
   const start = rows.findLastIndex(row => row.type === 'assistant' && !row.isSidechain && (row.message?.stop_reason === 'end_turn' || row.isApiErrorMessage));
-  const squash = text => String(text).replace(/\s+/g, '');
-  const wanted = squash(quote);
-  const found = rows.slice(start + 1).some(row => !replayed(row) &&
-    (['human','peer'].includes(inputSource(row)) || row.type === 'attachment') && squash(deliveredText(row)).includes(wanted));
-  need(found, action + ' quote did not reach the supervisor in this turn; it may be an old message replayed after ' +
+  // Claude Code's own reminders inside a row are dropped as for a new case (acceptance-protocol typed), leaving no break
+  // of their own, so they neither count as Jay's words nor split his.
+  const typed = require('./acceptance-protocol.cjs').typed;
+  const found = rows.slice(start + 1).filter(row => !replayed(row) && (['human','peer'].includes(inputSource(row)) || row.type === 'attachment'))
+    .map(row => contractState.findQuote(typed(deliveredText(row)), quote));
+  need(found.some(result => result !== 'absent'), action + ' quote did not reach the supervisor in this turn; it may be an old message replayed after ' +
     'compaction. Check the decision ledger and pause-history.jsonl before acting（這句不是本回合收到的話，可能是壓縮後重現的舊訊息；先查決策帳與暫停紀錄）');
+  need(!WHOLE_QUOTE.has(action) || found.includes(''), action + ' quote is cut inside the words received this turn' +
+    '（本回合原話裡有這句，但引文頭或尾落在字中間，可能把原意截反。請引用到標點、空白處或整句）');
 }
 // Stopping the task stops every lane; stopping a lane's folder stops that lane only.
 function stop() {
@@ -501,7 +534,12 @@ function resume() {
   if (!fs.existsSync(file)) return {run, paused:false};
   contractState.supervisorOnly(binding);freshQuote(binding,'Resume',inputArgument);
   const task=lanes.taskRun(run);
-  fs.appendFileSync(lanes.taskFile(run,'pause-history.jsonl'),JSON.stringify({...read(file),resumedAt:now(),resumeQuote:inputArgument})+'\n');
+  // A resume stopped between these two writes left PAUSED.json beside the written record, and the next resume wrote a
+  // second record of the same pause, which the measurement keeps as a conflict (r4_measure note 6). A pause already
+  // recorded is not recorded again, so resuming again finishes the first resume by clearing the switch.
+  const paused=read(file),journal=lanes.taskFile(run,'pause-history.jsonl');
+  const recorded=fs.existsSync(journal)&&fs.readFileSync(journal,'utf8').split('\n').some(line=>{try{return JSON.parse(line).at===paused.at;}catch{return false;}});
+  if(!recorded)require('./telemetry-hook.cjs').append(journal,JSON.stringify({...paused,resumedAt:now(),resumeQuote:inputArgument})+'\n');
   lanes.clearSwitch(run,'PAUSED.json');
   const reservations=require('./lane-schedule.cjs').reconcile(task);
   const watchers=lanes.all(task).map(l=>{
@@ -564,8 +602,8 @@ function relocateSources() {
     need(source && !seen.has(entry.originalPath), 'Relocation must identify one locked source exactly');
     need(entry.sha256 === source.sha256 && path.isAbsolute(entry.relocatedPath) && entry.relocatedPath !== entry.originalPath,
       'Relocation must preserve the locked source hash at another absolute path');
-    need(binding.allowedRoots.some(root => inside(entry.relocatedPath, root)) && fs.existsSync(entry.relocatedPath) && hash(entry.relocatedPath) === source.sha256,
-      'Relocated source missing, outside allowed roots or changed');
+    const real = contractState.within(entry.relocatedPath, binding.allowedRoots);
+    need(real && hash(real) === source.sha256, 'Relocated source missing, outside allowed roots or changed');
     seen.add(entry.originalPath);
   }
   const manifest = {schema:1, contractSha256:binding.contractSha256, entries:input.entries, registeredAt:now()};
@@ -573,7 +611,14 @@ function relocateSources() {
   validateContract(contract, {run, binding});
   return {run, relocated:manifest.entries.length, manifest:path.join(run, 'source-relocations.json')};
 }
-function attachDispatch(){const {binding}=load();binding.dispatchAudit={snapshot:'dispatch.json',attachedAt:now(),...binding.dispatchAudit,enabled:true};save(path.join(run,'binding.json'),binding);fs.writeFileSync(path.join(run,'DISPATCH_AUDIT'),now()+'\n');return {run,dispatchAudit:true,snapshot:path.join(run,'dispatch.json')};}
+// A work root added after init (V4 #013). acceptance-audit registerRoot checks the caller, the folder, its repository
+// and Jay's words, then writes the record and every lane's allowed roots.
+function addRoot() {
+  need(inputArgument && path.isAbsolute(inputArgument), 'Use absolute add-root input path');
+  return require('./acceptance-audit.cjs').registerRoot(run, load().binding, read(inputArgument));
+}
+// The binding is changed as it is on disk, under the lock every writer of it holds (lanes.updateBinding).
+function attachDispatch(){load();lanes.updateBinding(run,binding=>{binding.dispatchAudit={snapshot:'dispatch.json',attachedAt:now(),...binding.dispatchAudit,enabled:true};});fs.writeFileSync(path.join(run,'DISPATCH_AUDIT'),now()+'\n');return {run,dispatchAudit:true,snapshot:path.join(run,'dispatch.json')};}
 function dispatchPreflight(){
   const {binding}=load(),state=read(path.join(run,'daemon-state.json'));
   need(state.pending?.id===inputArgument&&state.pending.kind==='dispatch_review','No matching pending dispatch review');
@@ -603,7 +648,7 @@ function progressPreflight(){const {binding}=load(),state=read(path.join(run,'da
       :command==='init'?init():command==='status'?(inputArgument==='--wait-active'?waitActive(Number(process.argv[5])||10):status())
       :command==='brief'?brief():command==='context'?context()
       :command==='authorization'?(()=>{const {binding,contract}=load();return review.authorization(contract,binding);})()
-      :command==='pause'?pause():command==='resume'?resume():command==='relocate-sources'?relocateSources()
+      :command==='pause'?pause():command==='resume'?resume():command==='relocate-sources'?relocateSources():command==='add-root'?addRoot()
       :command==='decision-preflight'?decisionPreflight():command==='decision'?decision():command==='stop'?stop()
       :command==='pending'?pendingChange():command==='ask'?(load(),pending.ask(run))
       // Jay hears about the batch on his phone too (Jay 2026-10-29), one push per batch.
@@ -612,7 +657,8 @@ function progressPreflight(){const {binding}=load(),state=read(path.join(run,'da
       :command==='progress-preflight'?progressPreflight()
       :command==='lanes'?laneLimit():command==='lane'?laneAdd()
       :command==='deploy'?deployTable():command==='live-test'?liveTest()
-      :(()=>{throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, deploy RUN FILE, live-test RUN FILE, status RUN [--wait-active SECONDS], brief RUN, context RUN EVENT_ID, authorization RUN, decision-preflight RUN FILE EVENT_HASH CONTRACT_HASH STATE_HASH_OR_DASH, decision RUN FILE, pending RUN CHANGE.json, ask RUN, shown RUN KEY..., amend RUN FILE, effective-contract RUN, attach-acceptance RUN FILE, relocate-sources RUN FILE, segments RUN FILE, efficiency RUN FILE, attach-dispatch RUN, dispatch-preflight RUN EVENT_ID, progress-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN QUOTE; start the desktop watcher in App background Bash');})();
+      :(()=>{throw Error('Commands: init RUN INPUT, lanes RUN FILE, lane RUN FILE, deploy RUN FILE, live-test RUN FILE, status RUN [--wait-active SECONDS], brief RUN, context RUN EVENT_ID, authorization RUN, decision-preflight RUN FILE EVENT_HASH CONTRACT_HASH STATE_HASH_OR_DASH, decision RUN FILE, pending RUN CHANGE.json, ask RUN, shown RUN KEY..., amend RUN FILE, effective-contract RUN, attach-acceptance RUN FILE, relocate-sources RUN FILE, add-root RUN FILE, segments RUN FILE, efficiency RUN FILE, attach-dispatch RUN, dispatch-preflight RUN EVENT_ID, progress-preflight RUN EVENT_ID, pause RUN QUOTE, resume RUN [QUOTE], stop RUN QUOTE; start the desktop watcher in App background Bash');})();
+    if(!['status','brief','effective-contract','authorization','dispatch-preflight','decision-preflight','progress-preflight'].includes(command))require('./telemetry-hook.cjs').capture(run,command==='context'&&!value?.queued?{reviewEventId:value.eventId}:{});
     console.log(JSON.stringify(value));
   } catch(error) {console.error(error.message);process.exitCode=1;}
 })();

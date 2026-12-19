@@ -4,35 +4,69 @@
 用法：python3 scope-overlap.py <wp/*.md ...>
       加 --in-flight <檔...> 把在途工作包一併納入比對。
 輸出：每個交集項與它出現的工作包；有交集 exit 1，無交集 exit 0，缺必要段、[工作區] 欄位不合格或 [共用資源] 有看不懂的寫法 exit 2。
-[工作區]：每行一個 `鍵:值`，必填 `path:<絕對路徑>`、`worktree:<唯一識別值>`、`base:<commit 或 SHA-256>`；
-  相同 path 或相同 worktree 即交集，base 相同可並行。只讀／只寫 evidence 的包以自己的 evidence 目錄當工作區。
+[工作區]：每行一個 `鍵:值`，必填 `path:<絕對路徑>`、`worktree:<唯一識別值>`、`base:<這個工作區的版本>`。
+  Git 工作區的 base 寫提交，4～64 碼十六進位，完整提交或至少 4 碼的縮寫都可以，和登記入口 acceptance-audit.cjs 的 HEX 是同一條規則。
+  非 Git 工作區寫 sha256: 加版本檔的 64 碼小寫十六進位雜湊，和讀回核對 action-proof.cjs 是同一種寫法。
+  同工作區可共讀，寫入工作區即互斥。外部證據依實際路徑比對。
 [可修改範圍]：認路徑類項目（含 / 且以副檔名、`/**`、`/*` 結尾，或無目錄前綴的檔名）；路徑以空白與標點切成完整 token，
   `.worktrees` 這類含點的目錄不會被截斷；`dir/**`、`dir/*` 視為前綴，涵蓋其下所有路徑／單層路徑；
-  資料表、測試資料、帳號等非路徑項目用 `表:<名>`、`資料:<名>`、`帳號:<名>` 寫法。
+  中段有萬用字元（例如 `src/**/*.ts`）時，寫入範圍取第一個含 * 或 ? 的段落前的目錄，涵蓋其下所有路徑；
+  路徑與 worktree 識別值不分大小寫比對，只差大小寫的視為同一個；
+  資料表、測試資料、帳號等非路徑項目用 `表:<名>`、`資料:<名>`、`帳號:<名>` 寫法，也可寫 `table:`、`data:`、`account:`。
+  冒號後可以空格。名稱到空白、分隔符、括號、引號或句號為止，其他符號都算名稱，例如 qa@corp.com、ops+qa、
+  app/orders。用 | 隔開的多個名稱各算一個，和 [共用資源] 的讀法相同。名稱結尾緊貼的單一半形句點是英文句子的
+  句點，不算名稱，[共用資源] 也一樣，網域中間的句點照舊算名稱。
+  英文種類名緊接在英文字母、數字或底線後面時屬於較長的字，例如 docs/metadata:x，不算資源。
+  種類先用下方 KINDS 別名表統一再比對（表與資料都歸 database），中英寫法算同一個。這些項目算寫入宣告，和 [共用資源]
+  用同一把比對鍵，兩包不論在哪一節寫到同一個資源都算交集，判定與 work-package.cjs 相同。
 [共用資源]：只寫實際會讀取、鎖定或改動的 `鍵:值` 正值（全形冒號也可），同名即交集，例如 `瀏覽器:playwright`、
   `套件:安裝`、`migration:134`、`服務:3300`、`DB:ops_acceptance`、`帳號:ceo`、`議題:<slug>`；寫「無」代表沒有。
+  獨占工作區寫絕對路徑（`工作區:/路徑`）時涵蓋其下所有子目錄與連到其中的連結，別包的工作區、寫入目標或獨占工作區
+  落在其中或包住它都算交集；寫識別值時只跟同名的 worktree 交集。判定與監督端 work-package.cjs 相同。
   「不使用／不安裝／不修改／不啟動」等否定值不算占用，會被忽略（禁止事項寫在 [禁止事項]）。
   每項寫成「種類:名稱」，一行一項或用「、」分開，括號裡的說明不讀；寫成句子或沒有種類的項目
   （如「拋棄式 postgres:17（名稱加前綴）」「win-1」）退回。
+兩個平台共用這一份，內容須逐位一致。
 """
-import re, sys, collections, os
+import re, sys, collections, os, unicodedata
 
 SECTION = re.compile(r"\[可修改範圍\](.*?)(?=\n\[|\n## |\Z)", re.S)
 SHARED = re.compile(r"\[共用資源\](.*?)(?=\n\[|\n## |\Z)", re.S)
 WORKSPACE = re.compile(r"\[工作區\](.*?)(?=\n\[|\n## |\Z)", re.S)
-TAG = re.compile(r"(表|資料|帳號|table|data|account)[:：]([\w\-.]+)")
+TAG = re.compile(r"(表|資料|帳號|(?<![A-Za-z0-9_])(?:table|data|account))[:：]\s*([^\s、，,;；。：（）()「」『』《》〈〉`'\"]+)", re.I)
 LINE_KV = re.compile(r"^([A-Za-z一-鿿_]+)[:：](.+)$")
 BULLET = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)")
 # 路徑 token 的分隔：空白、反引號、引號與全形／半形標點（含半形逗號分號，不含 . / * - _ ( ) [ ]）
 TOKEN_SPLIT = re.compile(r"[\s`'\"，、。；：（）「」『』《》〈〉,;]+")
 FILE = re.compile(r"^[^/:]*[^/:.]\.[A-Za-z0-9]{1,8}$")
 TRAILING_NOTE = re.compile(r"\([^/()]*\)?$")
-BASE = re.compile(r"^[0-9a-fA-F]{7,64}$")
-NEGATIVE = {"", "-", "無", "none", "n/a", "na", "null", "disabled", "禁止", "not-used", "not_use", "not-use"}
+BASE = re.compile(r"^(?:[0-9a-fA-F]{4,64}|sha256:[0-9a-f]{64})$")
+NEGATIVE = {"", "-", "無", "none", "n/a", "na", "null", "disabled", "禁止", "not-used", "not_use", "not-use",
+            "不使用", "不安裝", "不修改", "不啟動", "不接觸", "不共用"}
 
 
 def _clean(line):
     return BULLET.sub("", line.strip())
+
+
+def _fold(value):
+    """比對用：不分大小寫與 Unicode 正規化形式，與 work-package.cjs 相同；不分大小寫的磁碟上同一路徑不會拆成兩個。"""
+    return unicodedata.normalize("NFC", value).lower()
+
+
+def _name(value):
+    """名稱結尾緊貼的單一半形句點是英文句子的句點（Rotate account:qa@corp.com.），不算名稱，網域中間的句點照舊。
+    [可修改範圍] 與 [共用資源] 的名稱都經過這裡，與 work-package.cjs 的 resourceKey 相同。"""
+    return value[:-1] if value.endswith(".") else value
+
+
+def _glob_prefix(item):
+    """萬用字元前的目錄：src/**/*.ts 取 src，涵蓋其下所有路徑（寧可多判衝突）；只認 * 與 ?，[id] 是實際目錄名。"""
+    parts = item.split("/")
+    i = next((n for n, part in enumerate(parts) if "*" in part or "?" in part), None)
+    if i is None:
+        return item
+    return "/".join(parts[:i]) or ("/" if item.startswith("/") else ".")
 
 
 def _is_path(token):
@@ -52,7 +86,8 @@ def _scope_items(body):
         line = _clean(raw)
         if not line or line.lower() in {"無", "none"}:
             continue
-        items |= {f"{k}:{v}" for k, v in TAG.findall(line)}
+        items |= {f"共用:{KINDS.get(k.lower(), k.lower())}:{_name(name)}"
+                  for k, v in TAG.findall(line) for name in v.split("|") if name}
         for tok in TOKEN_SPLIT.split(line):
             tok = tok.strip().rstrip(".")
             if tok.startswith("./"):
@@ -70,6 +105,12 @@ def _scope_items(body):
 NOTE = re.compile(r"（[^（）]*）|\([^()]*\)")
 ITEM_SPLIT = re.compile(r"[、，,;；]")
 CLAIM = re.compile(r"^([A-Za-z\u4e00-\u9fff_]+)[:：](\S+)$")
+
+
+KINDS = {"工作區": "worktree", "瀏覽器": "browser", "帳號": "account", "db": "database",
+         "資料庫": "database", "資料": "database", "data": "database", "表": "database", "table": "database",
+         "host": "test_environment", "主機": "test_environment",
+         "env": "test_environment", "environment": "test_environment", "測試環境": "test_environment"}
 
 
 def _shared_items(body):
@@ -90,16 +131,22 @@ def _shared_items(body):
                     "說明放在括號裡；只用本包自己開的資源也寫它的名稱，沒有共用資源寫「無」"
                 )
             key = match.group(1).lower()
+            if key in {"依賴", "名額", "容量", "dependencies", "capacity", "uses"}:
+                return None, "[共用資源] 看不懂「" + part + "」：只填獨占，依賴寫在 [工作包] 表頭，名額用 capacity.resources 及 uses"
+            key = KINDS.get(key, key)
             for value in match.group(2).split("|"):
-                value = value.strip().lower()
-                if value in NEGATIVE or value.startswith("不"):
+                value = value.strip()
+                if value.lower() in NEGATIVE or value.startswith("不"):
                     continue  # 否定值是禁止事項，不是資源占用
+                value = _name(value)
+                if key == "worktree":
+                    value = _fold(os.path.realpath(value) if os.path.isabs(value) else value)
                 items.add(f"共用:{key}:{value}")
     return items, None
 
 
 def _workspace_items(body):
-    """回傳 (項目集合, 錯誤)；path 必須是絕對路徑，base 必須是 commit 或 SHA-256。"""
+    """回傳 (項目集合, 錯誤)；path 必須是絕對路徑，base 是 4～64 碼十六進位的提交或 sha256: 版本檔雜湊，與登記入口和讀回核對相同。"""
     values = {}
     for raw in body.splitlines():
         m = LINE_KV.match(_clean(raw))
@@ -113,9 +160,44 @@ def _workspace_items(body):
     if not os.path.isabs(path):
         return None, f"[工作區] path 必須是絕對路徑（目前：{path}）"
     if not BASE.match(values["base"]):
-        return None, f"[工作區] base 必須是 commit 或 SHA-256（目前：{values['base']}）"
-    path = os.path.realpath(path).lower()
-    return {f"共用:工作區路徑:{path}", f"共用:worktree:{values['worktree'].lower()}"}, None
+        return None, (f"[工作區] base 要寫這個工作區的版本，Git 工作區寫提交（4～64 碼十六進位，完整提交或至少 4 碼的縮寫都可以），"
+                      f"非 Git 工作區寫 sha256: 加版本檔的 64 碼小寫十六進位雜湊，目前寫的是 {values['base']}")
+    path = _fold(os.path.realpath(path))
+    return {f"共用:工作區路徑:{path}", f"共用:worktree:{_fold(values['worktree'])}"}, None
+
+
+def _access(workspace, body):
+    # Resolve whole paths before comparing them. Keep original scope tokens for
+    # table/filename and single-level glob checks across isolated worktrees.
+    root = next(x.split(":", 2)[2] for x in workspace if x.startswith("共用:工作區路徑:"))
+    local = False
+    writes = set()
+    for raw in body.splitlines():
+        item = re.sub(r"(?:（[^（）]*）|\([^()]*\))\s*$", "", BULLET.sub("", raw.strip())).strip().strip("‘’'\"“”\x60")
+        if item.lower() in NEGATIVE or item.lower() in {"只讀", "唯讀", "read-only", "不修改"} or TAG.fullmatch(item):
+            continue
+        target = _fold(os.path.realpath(os.path.join(root, _glob_prefix(item))))
+        local |= os.path.commonpath([root, target]) in (root, target)
+        writes.add("寫入:" + target)
+    return writes | (workspace if local else {"唯讀:" + key for key in workspace})
+
+
+def _location(item):
+    """寫入目標、工作區路徑（含唯讀）與獨占工作區的實際路徑；識別值與其他項目回 None。"""
+    item = item.removeprefix("唯讀:")
+    for prefix in ("寫入:", "共用:工作區路徑:", "共用:worktree:"):
+        if item.startswith(prefix) and os.path.isabs(item[len(prefix):]):
+            return item[len(prefix):]
+    return None
+
+
+def _path_overlap(a, b):
+    # 寫入目標與獨占工作區的絕對路徑涵蓋其下所有路徑，連結與別名在讀入時已用 realpath 解開。
+    # 獨占工作區連只讀的包都擋，與 work-package.cjs 的 sameResource 及工作區鎖定相同。
+    if not a.startswith(("寫入:", "共用:worktree:")):
+        return False
+    mine, other = _location(a), _location(b)
+    return bool(mine and other) and os.path.commonpath([mine, other]) in (mine, other)
 
 
 def scope_of(path):
@@ -138,13 +220,13 @@ def scope_of(path):
     if shared is None:
         return None, unreadable
     edits = _scope_items(m.group(1))
-    if not edits:
-        ws = {"唯讀:" + key for key in ws}
-    return edits | shared | ws, None
+    return edits | shared | _access(ws, m.group(1)), None
 
 
 def covers(a, b):
-    """a 是否涵蓋 b（相等，或 a 是 dir/** / dir/* 前綴）。"""
+    """a 是否涵蓋 b（寫入目標或獨占工作區與 b 的路徑重疊、相等，或 a 是 dir/** / dir/* 前綴）。"""
+    if _path_overlap(a, b):
+        return True
     if a.startswith("唯讀:") and b.startswith("唯讀:"):
         return False
     a, b = a.removeprefix("唯讀:"), b.removeprefix("唯讀:")

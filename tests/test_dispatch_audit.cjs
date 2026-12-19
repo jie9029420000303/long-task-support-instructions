@@ -159,7 +159,8 @@ test('deterministic audit ignores transition underdispatch and flags exclusive o
     {...ready,id:'B5',exclusiveResources:[{key:'db:test',kind:'database'}]}
   ];
   const readyIssue=derive(snapshot('x',{packages:{ready:sameDb}})).find(item=>item.kind==='ready_capacity');
-  assert.deepEqual(readyIssue.detail.exclusiveConflictGroups,[{resource:'db:test',packages:['B4','B5']}]);
+  // A group is named by the same check and key the dispatch gate uses when it refuses the pair, in new and older runs alike.
+  assert.deepEqual(readyIssue.detail.exclusiveConflictGroups,[{resource:'database:test',packages:['B4','B5']}]);
   assert.equal(derive(snapshot('x',{packages:{ready:sameDb}})).some(item=>item.kind==='resource_conflict'),false);
   const clean=derive(snapshot('x',{packages:{inFlight:[
     {id:'B2',handle:'agent-2',exclusiveResources:[{key:'worktree:/a',kind:'worktree'}],evidence:['agent:2']},

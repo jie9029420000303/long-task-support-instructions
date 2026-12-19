@@ -42,6 +42,7 @@
 5. **研究後重做**。驗證小實驗通過才開始。第 2 次研究後開新的子代理，同一模型推論升兩檔（最高 max；開源模型不能升檔，Muse 改派可用的 GLM，已是 GLM 可改派恢復可用的 Muse），工作包寫 `[上次推論] <剛才的檔次>`。第 4 次研究後開新的子代理，用執行主線當下的模型與推理（例如主線在 Opus xhigh 就用 Opus xhigh）。兩者都附研究選定的方案、前幾次的錯誤摘要與可復用成果，工作包第一步先做專家寫的驗證小實驗，在本案環境確認方案能消除失敗再往下做；小實驗沒過，帶著失敗證據交回研究子代理再問專家（內圈加 1），研究子代理確認有新證可取後，用 `rework.cjs research` 帶 `experimentFailure`（失敗證據路徑與一句說明）重新登記同一次。模型與推理由[模型路由](../../long-task-supervisor/references/model-routing.md)依 `failures` 算出。
    - **環境或整合反證可提早研究**。根因與解法清楚就派定向修正；仍不清楚時，主線在派研究代理前執行 `rework.cjs research-open RUN INPUT`，登記 `criterionId,issueId,commit,reproduction,expected,actual,evidence`。evidence 是權限範圍內的原件絕對路徑。遇到同一問題沿用回傳的主責條文、issueId 與紀錄；同案不同線、不同工作包都讀同一帳。重送相同證據不再開工。正式不合格次數獨立計算。
    - 每輪用 `rework.cjs research RUN INPUT` 寫回。首輪為 0，保留同一 issueId。有證據可取才 followup，不能試也無新證填 exhausted。能試填 passCondition、workPackage 與原件。派實驗時把已關方向一併帶入。
+   - **V4 多線任務先等逐線裁決**。正式研究登記與 `research-reuse` 會結束這一輪的共用審查，程式要先看到監督對每條相關線的分線處置。被拒時用 question 事件請監督逐線裁決，拒收訊息寫了監督要做的步驟（reply 或 reject 附 laneDispositions，已 observe 的用 `supervise.cjs cross-lane` 補登），各線的分線處置登記後再執行同一個指令。續問輪次不受影響，舊案與單線任務照舊。
    - **試做收件**。指定子代理的工作包先以 `researchStep:"experiment"`、`handle`、`commit` 派工。實跑回執 JSON 填 criterionId、issueId、workPackage、handle、commit、ranAt、outcome（pass 或 fail）、expected、actual、evidence（原件絕對路徑）、sha256（原件雜湊）。主線用 `rework.cjs experiment RUN INPUT` 讀回，INPUT 填 `{"receipt":"/實跑回執.json"}`。通過才派正式實作或收件；未過回原問題續問，最後一輪失敗由程式交監督。程式核對同版、同包與原件，主線判斷實驗內容。
    - **到正式研究點時核對既有成果**。仍有未解問題就續原研究。第 2、4 次仍須取得當次單一專家的意見。其他研究點已有同條文且仍有效的解法，可用 `rework.cjs research-reuse RUN INPUT`，附 criterionId、原 issueId、逐次新增失敗 directCauses、能沿用的 applicability、實測原件 evidence 及接續的 workPackage；保留舊問答及正式計次。
 6. **轉問監督**。第 5 次品質不合格、追加輪次用完仍無解、沒有實驗或新證可取、同條連續兩次非子代理責任，程式交監督用 `rework.cjs decide` 全案評估。保留事項由監督列待決交 Jay。
@@ -100,7 +101,7 @@ sidecar 保存：原始目標、最新核准變更、驗收標準（逐條表：
 
 如果只派一包，或派出數少於可用席位與已就緒包數的較小值，sidecar 必須能看到下列其中一個原因：當下只有一包已就緒、其他包依賴這包結果、無法隔離的共用資源衝突，或其他包的交接／驗收成本已高於它們可並行的工作本身。
 
-**B 技術包 worktree 隔離**：主線建立專用 worktree 後，在 `[工作區]` 以 `path:<絕對路徑>`、`worktree:<唯一識別值>`、`base:<commit 或檔案 SHA-256>` 記錄；非 Git 任務也要以同樣三欄識別獨立工作區。子代理只編輯授權檔案，不執行 Git。主線收回後先確認實際變更檔、base commit、定向測試與不重疊條件；只將已授權檔案整合到 canonical worktree，再於單一候選版跑整合測試。worktree 內的結果在整合前只是工作包草稿，不是新候選版；任何 commit、merge、cherry-pick 或對外操作仍依上層授權。舊工作包沒有 `[工作區]` 時，並行閘必須 exit 2，先補齊而不猜測隔離狀態。
+**B 技術包 worktree 隔離**：主線建立專用 worktree 後，在 `[工作區]` 以 `path:<絕對路徑>`、`worktree:<唯一識別值>`、`base:<Git 工作區寫提交，非 Git 工作區寫 sha256: 加版本檔的 64 碼小寫雜湊>` 記錄；非 Git 任務也要以同樣三欄識別獨立工作區。子代理只編輯授權檔案，不執行 Git。主線收回後先確認實際變更檔、base commit、定向測試與不重疊條件；只將已授權檔案整合到 canonical worktree，再於單一候選版跑整合測試。worktree 內的結果在整合前只是工作包草稿，不是新候選版；任何 commit、merge、cherry-pick 或對外操作仍依上層授權。舊工作包沒有 `[工作區]` 時，並行閘必須 exit 2，先補齊而不猜測隔離狀態。
 
 主線開的每個子代理都有一個工作包，技術提問前和採用後寫回開的專家也一樣：類型寫「專家諮詢」，`[驗收條目]` 省略，`[問題]` 列要問的題目，派出時 `[狀態]` 改成 `inFlight`、handle 填專家的代理路徑，收回時 evidence 附問答紀錄。沒有工作包的子代理，監督的派工檢查會當成未登記的在途子代理叫醒監督（2026-12-02 學習模式新開的線 b、c 開專家沒建工作包，各叫醒監督一次；同一任務先前的區段建了「專家諮詢」工作包，就沒有被叫醒）。
 

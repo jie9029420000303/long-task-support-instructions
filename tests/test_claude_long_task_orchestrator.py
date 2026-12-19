@@ -1157,6 +1157,13 @@ class SharedSpecTests(unittest.TestCase):
                                                         codex_guard.main([str(state)], snapshot=live)), name)
 
     @canonical_only
+    def test_both_adapters_ship_the_same_scope_gate(self):
+        # 並行派工閘是共同語意（不變量 12）。兩邊 2026-09-23 各寫一份後讀法分歧，獨占工作區也一起漏掉子目錄與連結；
+        # 只修一邊，同一批工作包換平台就換結論。
+        codex = REPOSITORY / "codex" / ".agents" / "skills" / "goal-orchestrator" / "scripts" / "scope-overlap.py"
+        self.assertEqual((SCRIPTS / "scope-overlap.py").read_bytes(), codex.read_bytes(), "兩邊並行派工閘必須是同一份")
+
+    @canonical_only
     def test_spec_and_both_adapters_carry_release_prerequisite_wait_and_question_rules(self):
         spec = (REPOSITORY / "SPEC.md").read_text(encoding="utf-8")
         for marker in ("18. 驗收逐條與放行紀律", "19. 驗收條文只能依使用者明確授權變更", "20. 開工前置盤點", "21. 外部等待須有喚醒",

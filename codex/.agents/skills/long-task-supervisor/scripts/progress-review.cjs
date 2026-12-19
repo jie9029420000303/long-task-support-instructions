@@ -25,9 +25,9 @@ function observeActivity(state, poll, binding, nowMs = Date.now(), role = 'execu
   state[markerKey] = marker;
   return marker;
 }
-function due(state, nowMs = Date.now()) {
+function due(state, nowMs = Date.now(), run) {
   const hadWait=Boolean(state.checkedWait);
-  if(require('./checked-wait.cjs').unchanged(state,nowMs))return false;
+  if(require('./checked-wait.cjs').unchanged(state,nowMs,run))return false;
   // A wait that ended on its condition, its deadline or Jay's input is reviewed now. One that ended only because the
   // executor went back to work is not: it falls through to the ordinary quiet check below, counted from that activity.
   if(hadWait&&state.waitReleased?.review!==false)return true;

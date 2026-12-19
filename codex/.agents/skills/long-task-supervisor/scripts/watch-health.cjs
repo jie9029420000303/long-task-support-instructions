@@ -25,7 +25,10 @@ function outageOf(run,now=Date.now()){
     if(state.phase==='error')return {...base,kind:'watcher_error',since:Date.parse(state.error?.at)||now,detail:state.error?.message};
     const lock=readJson(path.join(run,'watcher.lock'));
     if(['watching','starting'].includes(state.phase)){
-      const processState=require('./process-probe.cjs').probe(lock?.pid??state.pid);
+      // claude-watch writes its pid together with phase watching, so a watching or starting state without a pid names no
+      // watcher process to wait for and counts as stopped, as v1.33.0's Claude Code copy did. Only a pid that cannot be
+      // checked (EPERM) is unknown, which neither alerts nor closes an open outage.
+      const pid=lock?.pid??state.pid,processState=Number.isInteger(pid)&&pid>0?require('./process-probe.cjs').probe(pid):false;
       if(processState===false)return {...base,kind:'watcher_dead',since:Date.parse(state.updatedAt)||now};
       if(processState===null)return {...base,processUnknown:true};
     }
@@ -66,7 +69,7 @@ function alertText(outage,run,now){
   if(outage.kind==='read_failing')return '【開發任務中止，需要開啟查看】『'+n.executor+'』的背景監看已 '+m+' 分鐘讀不到執行對話。請打開 '+n.app+' 的監督對話『'+n.supervisor+'』查看。';
   return '【開發任務中止，需要開啟查看】『'+n.executor+'』的背景監看已 '+m+' 分鐘因錯誤停住（'+short(outage.detail)+'）。請打開 '+n.app+' 的監督對話『'+n.supervisor+'』查看。';
 }
-const KIND_TEXT={watcher_dead:'監看程式已停止，App 外無法自動重開',read_failing:'讀不到執行對話',watcher_error:'監看程式出錯'};
+const KIND_TEXT={heartbeat_stale:'父程序心跳未更新，請核對落盤狀況',watcher_dead:'監看程式已停止，App 外無法自動重開',read_failing:'讀不到執行對話',watcher_error:'監看程式出錯'};
 // The dashboard line, kept between markers so the watcher's own rewrite and this check agree on one block.
 function banner(run,record=readJson(path.join(run,FILE))){
   const open=record?.open;
@@ -87,10 +90,10 @@ function markDashboard(run){
   const file=path.join(run,DASHBOARD);
   if(!fs.existsSync(file))return;
   const body=withBanner(fs.readFileSync(file,'utf8'),run);
-  fs.writeFileSync(file+'.tmp',body);fs.renameSync(file+'.tmp',file);
+  fs.writeFileSync(file+'.'+process.pid+'.tmp',body);fs.renameSync(file+'.'+process.pid+'.tmp',file);
 }
 async function check(run,{now=Date.now()}={}){
-  const outage=outageOf(run,now),file=path.join(run,FILE);
+  const outage=require('./watch-incidents.cjs').observe(run,outageOf(run,now),now,outageMs()),file=path.join(run,FILE);
   const record=readJson(file)||{open:null,history:[]};
   let changed=false;
   const close=reason=>{(record.history||=[]).push({...record.open,closedAt:iso(now),closedBy:reason});record.history=record.history.slice(-20);record.open=null;changed=true;};
@@ -104,7 +107,7 @@ async function check(run,{now=Date.now()}={}){
     if(notify.sent(run,record.open.key)?.ok)await notify.sendOnce(run,'recovered-'+record.open.key,'【已恢復，不用處理】『'+names(run,outage).executor+'』的背景監看已恢復運作。');
     close('recovered');
   }
-  if(changed){fs.writeFileSync(file+'.tmp',JSON.stringify(record,null,2)+'\n');fs.renameSync(file+'.tmp',file);markDashboard(run);}
+  if(changed){fs.writeFileSync(file+'.'+process.pid+'.tmp',JSON.stringify(record,null,2)+'\n');fs.renameSync(file+'.'+process.pid+'.tmp',file);markDashboard(run);}
   return {run,ended:Boolean(outage.ended),outage:outage.kind||null,since:outage.since?iso(outage.since):null,open:record.open};
 }
 module.exports={check,outageOf,banner,withBanner,alive,FILE};

@@ -31,7 +31,7 @@ for(const skill of roots){
  });
  test(skill+' rejects unsourced changes, terminal/live changes and journal removal',()=>{
   const f=fixture();try{
-   const bad=f.row('bad',[{action:'exclude',id:'A2'}],'The supervisor proposes skipping notification.');assert.throws(()=>append(f.run,f.binding,bad),/quote is absent/);
+   const bad=f.row('bad',[{action:'exclude',id:'A2'}],'The supervisor proposes skipping notification.');assert.throws(()=>append(f.run,f.binding,bad),/存檔原文裡找不到這段引文/);
    const agent=f.row('agent',[{action:'exclude',id:'A2'}]);agent.authority.role='assistant';assert.throws(()=>append(f.run,f.binding,agent),/human user quote/);
    save(path.join(f.run,'watcher.lock'),{pid:process.pid});assert.throws(()=>append(f.run,f.binding,f.row('busy',[{action:'exclude',id:'A2'}])),/writer is active/);fs.unlinkSync(path.join(f.run,'watcher.lock'));
    save(path.join(f.run,'daemon-state.json'),{phase:'watching',inflight:{key:'saved'}});assert.throws(()=>append(f.run,f.binding,f.row('flight',[{action:'exclude',id:'A2'}])),/reconcile delivery/);

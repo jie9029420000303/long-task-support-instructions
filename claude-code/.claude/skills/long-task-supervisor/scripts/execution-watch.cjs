@@ -29,7 +29,7 @@ function modelReminder(run,binding){
   const file=path.join(run,'model-reminders.json');let reported=[];
   try{reported=read(file).reported||[];}catch{}
   try{
-    const found=completion.modelReminder(pace.agentRuns(binding),{mainModel:'claude',reported});
+    const found=completion.modelReminder(pace.agentRuns(binding),{run,binding,mainModel:'claude',reported});
     if(!found)return '';
     save(file,{reported:[...reported,...found.ids].slice(-500),at:now()});
     return '\n\n'+found.text;
@@ -40,15 +40,18 @@ function register(run,input){
   need(!fs.existsSync(path.join(run,'STOP'))&&state.phase!=='accepted','Stopped or accepted run');
   need(input.kind===undefined||['progress','waiting'].includes(input.kind),'Questions, blocks and submissions use the supervisor handoff');
   need(input&&typeof input.nextAction==='string'&&input.nextAction.trim(),'State the next execution action');
-  need(input.kind==='progress'||Number.isFinite(input.waitMinutes)&&input.waitMinutes>0&&input.waitMinutes<=120,'Waiting needs the original bounded waitMinutes');
   const id=input.id||crypto.randomUUID(),p=paths(run,id);fs.mkdirSync(p.dir,{recursive:true});
   const item={id,executorId:binding.executorId,kind:input.kind==='progress'?'progress':'waiting',nextAction:input.nextAction,
     waitFor:input.waitFor||[],waitMinutes:input.waitMinutes??null,createdAt:now()};
   need(Array.isArray(item.waitFor),'waitFor must be a list');
   const check=completion.inspect(binding,{event:item},snapshot(run,binding),pace.agentRuns(binding));
   need(!check.issues.length,'Completion sources must be readable or safely observable within allowed roots');
+  const report=require('./wait-report.cjs').register(binding,item,check);
+  need(item.kind==='progress'||Number.isFinite(input.waitMinutes)&&input.waitMinutes>0&&item.waitMinutes<=120,'Waiting needs a bounded waitMinutes or the original resource check');
+  if(report)item.requestedMinutes=input.waitMinutes;
   if(fs.existsSync(p.request)){
-    const old=request(run,id,binding);need(old.nextAction===item.nextAction&&digest(old.waitFor)===digest(item.waitFor)&&old.kind===item.kind&&old.waitMinutes===item.waitMinutes,'Same execution watch ID has different work');
+    const old=request(run,id,binding);need(old.nextAction===item.nextAction&&digest(old.waitFor)===digest(item.waitFor)&&old.kind===item.kind&&(old.requestedMinutes??old.waitMinutes)===(input.waitMinutes??null)&&old.resourceWait?.checkId===item.resourceWait?.checkId&&old.resourceWait?.deadline===item.resourceWait?.deadline,'Same execution watch ID has different work');
+    Object.assign(item,old);
   }else fs.writeFileSync(p.request,JSON.stringify({...item,sha256:digest(item)},null,2)+'\n',{flag:'wx',mode:0o600});
   const lock=path.join(run,'execution-watcher.lock');
   return {id,request:p.request,watcherAlive:alive(lock),watchArgv:[process.execPath,__filename,'watch',run],
@@ -81,19 +84,23 @@ async function watch(run){
   fs.writeFileSync(lock,JSON.stringify({pid:process.pid,executorId:binding.executorId,at:now()})+'\n',{flag:'wx',mode:0o600});
   const receiptsFile=path.join(run,'execution-wake-receipts.json');
   let receipts={};try{receipts=read(receiptsFile);}catch{}
+  const schedule=require('./lane-schedule.cjs');
+  const paused=()=>fs.existsSync(path.join(run,'PAUSED.json'))||schedule.holds(run)||schedule.pausedLane(run);
   const stopped=()=>fs.existsSync(path.join(run,'STOP'))||read(path.join(run,'daemon-state.json')).phase==='accepted';
   try{
     while(!stopped()){
-      if(!fs.existsSync(path.join(run,'PAUSED.json'))&&!fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock'))){
+      if(!paused()&&!fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock'))){
         for(const name of fs.readdirSync(dir).filter(name=>uuid.test(name.slice(0,-5))&&name.endsWith('.json'))){
           const id=name.slice(0,-5),item=request(run,id,binding),p=paths(run,id);
           if(fs.existsSync(p.receipt))continue;
           let status={};try{status=read(p.state);}catch{}
           if(status.socketWrittenAt||status.fallbackAt)continue; // uncertain delivery is reconciled, never blindly resent
           const inspection=completion.inspect(binding,{event:item},snapshot(run,binding),pace.agentRuns(binding),receipts);
+          const wait={event:item,report:status.report};
+          if(require('./wait-report.cjs').advance(run,wait,inspection)&&wait.report){status.report=wait.report;save(p.state,status);}
           const due=item.kind==='progress'||Date.now()>=Date.parse(item.createdAt)+item.waitMinutes*60000;
-          if(inspection.blocked||item.kind!=='progress'&&!inspection.ready.length&&!(due&&!inspection.observable))continue;
-          if(stopped()||fs.existsSync(path.join(run,'PAUSED.json'))||fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock')))break;
+          if(inspection.blocked||item.kind!=='progress'&&!inspection.ready.length&&!wait.diagnose&&!(due&&!inspection.observable))continue;
+          if(stopped()||paused()||fs.existsSync(require('./lanes.cjs').taskFile(run,'contract-update.lock')))break;
           load(run);
           const marker='LONG_TASK_EXECUTION_RESUME:'+id;
           const prompt=marker+'\n'+completion.prompt(item,inspection)+'\n先讀 '+p.state+'，再以此參數陣列執行收件命令：'+
@@ -112,7 +119,7 @@ async function watch(run){
       // Same bounded local cadence as the existing Claude watcher; no model or cross-session API polling.
       await completion.waitChange(2000,()=>{
         const candidates=[];const files=[];
-        if(!fs.existsSync(path.join(run,'PAUSED.json'))){
+        if(!paused()){
           for(const name of fs.readdirSync(dir).filter(name=>uuid.test(name.slice(0,-5))&&name.endsWith('.json'))){
             const id=name.slice(0,-5),p=paths(run,id);if(fs.existsSync(p.receipt))continue;
             let state={};try{state=read(p.state);}catch{}

@@ -21,7 +21,7 @@ function stopLine(account,now){
 }
 const shared=account=>/共用/.test(String(account?.label||''));
 // A setting on a shared account is the long-task stop line. The ledger records
-// which pauses the watcher owns. Being unpaused does not grant a weekly exemption.
+// observations, never permission to omit an account. Being unpaused does not grant a weekly exemption.
 function stopsFile(run){
   if(process.env.LONG_TASK_ACCOUNT_STOPS_FILE)return process.env.LONG_TASK_ACCOUNT_STOPS_FILE;
   if(!process.env.LONG_TASK_HOME&&run&&temporary(run))return path.join(run,'claude-account-stops.json');
@@ -34,14 +34,51 @@ function accountKey(account,ledger){
   const owner=ledger.accounts[id]?.provider;
   return owner&&owner!==account.provider?qualified:id;
 }
-function loadStops(file,{strict=false}={}){
-  try{
-    const value=JSON.parse(fs.readFileSync(file,'utf8'));
-    if(value?.accounts&&typeof value.accounts==='object'&&!Array.isArray(value.accounts))return value;
-    if(strict)throw new Error('共用帳戶暫停紀錄格式錯誤');
-  }catch(error){if(strict&&error.code!=='ENOENT')throw error;}
-  return {accounts:{}};
+// Every row any version writes is an object with one of these states, its provider if any, and times taken from the
+// clock as it was written. resetAt and until are reset times and lie ahead by design.
+const STATES=['paused','managed','released'],PROVIDERS=['anthropic','openai'];
+const taipei=at=>new Date(at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false});
+// A value as written. Only a long one is cut, and the cut is marked, so a time string keeps its end (r5_measure 備註 5).
+const shown=value=>{const text=String(JSON.stringify(value));return text.length>40?text.slice(0,40)+'…':text;};
+// Each problem says what the field has to hold before the value found, which a long key or value may push to the end.
+function timeProblem(name,at,now){
+  if(at===undefined||at===null||Number.isFinite(at)&&at<=now)return undefined;
+  return name+(Number.isFinite(at)?' 是 '+taipei(at)+'，晚於現在':' 要寫成毫秒數字（Date.now() 的格式），現在是 '+shown(at));
 }
+function rowProblem(entry,now){
+  if(!entry||typeof entry!=='object'||Array.isArray(entry))return '是 '+shown(entry)+'，要是物件';
+  if(!STATES.includes(entry.state))return (entry.state===undefined?'沒有 state，':'的 state ')+'要是 '+STATES.join('、')+' 其中之一'+
+    (entry.state===undefined?'':'，現在是 '+shown(entry.state));
+  if(entry.provider!==undefined&&!PROVIDERS.includes(entry.provider))return '的 provider 要是 '+PROVIDERS.join(' 或 ')+'，現在是 '+shown(entry.provider);
+  const late=[['pausedAt',entry.pausedAt],['readAt',entry.readAt],['at',entry.at],['previous.at',entry.previous?.at]]
+    .map(([name,at])=>timeProblem(name,at,now)).find(Boolean);
+  return late&&'的 '+late;
+}
+// Every watcher on this computer shares the ledger. A missing file is an empty ledger. A file that cannot be read or
+// holds no accounts object comes back as a problem with an empty ledger in its place. A row no version writes (not an
+// object, an unknown state or provider, a time later than now) or a last round later than now makes the file damaged
+// too: that part is left out and the sound rows are used. Either way the round still checks every shared account
+// (#048), no round is skipped on a time that has not come, and the file stays as it is for someone to look at.
+function readStops(file,now=Date.now()){
+  const empty={accounts:{}};
+  let text,value;
+  try{text=fs.readFileSync(file,'utf8');}
+  catch(error){return error.code==='ENOENT'?{ledger:empty}:{ledger:empty,problem:{kind:'unreadable',file,error}};}
+  try{value=JSON.parse(text);}catch(error){return {ledger:empty,problem:{kind:'corrupt',file,error}};}
+  if(!value?.accounts||typeof value.accounts!=='object'||Array.isArray(value.accounts))
+    return {ledger:empty,problem:{kind:'corrupt',file,error:new Error('缺少 accounts 物件')}};
+  const found=[];
+  for(const [key,entry] of Object.entries(value.accounts)){
+    const why=rowProblem(entry,now);
+    if(why){found.push(key+' 這一列'+why);delete value.accounts[key];}
+  }
+  const cycleAt=timeProblem('lastCycleAt',value.lastCycleAt,now);
+  if(cycleAt){found.push('上次複查時間 '+cycleAt);delete value.lastCycleAt;}
+  if(!found.length)return {ledger:value};
+  const error=new Error(found[0]+(found.length>1?'，另有 '+(found.length-1)+' 處也不對':''));
+  return {ledger:value,problem:{kind:'corrupt',file,error}};
+}
+function loadStops(file){return readStops(file).ledger;}
 function saveStops(file,value){
   fs.mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
   const temp=file+'.'+process.pid+'.tmp';
@@ -56,8 +93,8 @@ function planStops(data,ledger,now=Date.now(),{requireFresh=false}={}){
     const entry=ledger.accounts[accountKey(account,ledger)], q=account.quota||{}, label=account.label||account.id, provider=account.provider;
     const line=shared(account)?stopLine(account,now):null, resetAt=millis(q.weeklyResetAt);
     const weekly=fresh(q.weeklyPercent,resetAt,now)?q.weeklyPercent:null;
-    if(entry?.state==='paused'&&account.paused){
-      if(!shared(account)||weekly!==null&&(line===null||weekly<line))
+    if(account.paused&&shared(account)){
+      if(weekly!==null&&line!==null&&weekly<line)
         actions.push({type:'resume',id:account.id,provider,label,line,weekly});
       else if(requireFresh&&weekly===null)
         actions.push({type:'recheck',id:account.id,provider,label,error:'暫停帳戶未取得有效週額度，維持暫停'});
@@ -115,30 +152,63 @@ function activeRun(run){
   }catch(error){if(error.code!=='ENOENT')return false;}
   return fs.existsSync(run);
 }
+// The bridge prints one JSON line, {"error":…} when it fails. Whatever stopped it, the supervisor reads why.
 function executeJson(bin,args,timeout){
-  return new Promise((resolve,reject)=>execFile(bin,args,{encoding:'utf8',timeout,maxBuffer:4*1024*1024},(error,out)=>{
-    if(error){reject(new Error(error.killed?'OpenCodex 額度檢查逾時':'OpenCodex 額度指令未完成'));return;}
-    try{resolve(JSON.parse(out));}catch{reject(new Error('OpenCodex 額度指令沒有回傳有效資料'));}
+  return new Promise((resolve,reject)=>execFile(bin,args,{encoding:'utf8',timeout,maxBuffer:4*1024*1024},(error,out,err)=>{
+    let value;try{value=JSON.parse(String(out||'').trim().split('\n').pop());}catch{/* explained below */}
+    if(!error&&value&&typeof value==='object'&&!value.error){resolve(value);return;}
+    const why=error?.killed?'OpenCodex 額度檢查逾時（超過 '+Math.round(timeout/60000)+' 分鐘）':error?.code==='ENOENT'?'找不到 '+bin:
+      value?.error||String(err||'').split('\n').map(line=>line.trim()).find(line=>/error/i.test(line))?.slice(0,200)||
+      (error?'OpenCodex 額度指令未完成':'OpenCodex 額度指令沒有回傳有效資料');
+    reject(new Error('共用帳號複查沒有跑完：'+why));
   }));
 }
 async function runSharedCycle(run,interval=0){
   if(!activeRun(run))return {skipped:true};
   const bin=process.env.OPENCODEX_OCX_BIN||'ocx';
-  const location=path.isAbsolute(bin)?bin:await new Promise((resolve,reject)=>execFile('/usr/bin/which',[bin],{encoding:'utf8',timeout:2000},
-    (error,out)=>error?reject(new Error('找不到 OpenCodex 指令')):resolve(out.trim())));
-  const packageRoot=path.resolve(fs.realpathSync(location),'../..');
+  const location=path.isAbsolute(bin)?bin:await new Promise(resolve=>execFile('/usr/bin/which',[bin],{encoding:'utf8',timeout:2000},
+    (error,out)=>resolve(error?'':out.trim())));
+  let found='';try{found=fs.realpathSync(location);}catch{/* not installed */}
+  if(!found)throw new Error('共用帳號複查沒有跑完：找不到 OpenCodex 指令 '+bin);
+  const packageRoot=path.resolve(found,'../..');
   const packagedBun=path.join(packageRoot,'node_modules','bun','bin','bun.exe');
   return executeJson(fs.existsSync(packagedBun)?packagedBun:'bun',
     [path.join(__dirname,'shared-quota-bridge.ts'),packageRoot,stopsFile(run),String(interval),run,String(process.pid)],240000);
 }
+// One sentence for the supervisor: which file, what went wrong, that the round still ran, and what to do about it.
+const LEDGER_TROUBLE={
+  lock:['的互斥鎖','建不起來','這一輪沒有上鎖，也不寫紀錄','請檢查這個資料夾的權限與磁碟空間'],
+  unreadable:['','讀不到','原檔沒有動','請檢查這個檔的權限'],
+  corrupt:['','格式損壞','原檔保留，沒有覆寫','請移走或修好這個檔，移走後下一輪會重建紀錄'],
+  write:['','寫不進去','這一輪的紀錄沒有存完整','請檢查這個檔所在資料夾的權限與磁碟空間，下一輪會再寫'],
+};
+function ledgerText({kind,file,error},count){
+  const [of,what,kept,todo]=LEDGER_TROUBLE[kind];
+  const code=[error?.cause?.code,error?.code].find(value=>/^E[A-Z]+$/.test(String(value)));
+  const why=code||String(error?.message||error).split('\n')[0].slice(0,120);
+  return '共用帳號暫停紀錄'+of+' '+file+' '+what+'（'+why+'），'+kept+'。已照這一輪讀到的額度查完 '+count+' 個共用帳號並照常暫停或恢復。'+todo;
+}
+// What the supervisor must hear from one round: a ledger problem as written, and each pause or resume that failed.
+function actionProblems(actions){
+  return (Array.isArray(actions)?actions:[]).filter(action=>action?.error&&action.type!=='recheck')
+    .map(action=>action.type==='ledger'?action.error:action.label+(action.type==='pause'?' 暫停':' 恢復')+'失敗：'+action.error);
+}
 async function sharedCycle(file,interval,probe,active,revision=()=>undefined,requestedAt=Infinity,
-  {inventory=()=>read(),pauseState}={}){
+  {inventory=()=>read(),pauseState,inRotation,lockError}={}){
   if(!active())return {skipped:true};
-  const ledger=loadStops(file,{strict:true}),now=Date.now();
+  const now=Date.now(),stored=readStops(file,now),ledger=stored.ledger;
   const cadence=ledger.lastCycleRetry?Math.min(interval,RETRY_MS):interval;
   if(ledger.lastCycleAt>=requestedAt||cadence&&now-(ledger.lastCycleAt||0)<cadence)
     return {skipped:true,retry:Boolean(ledger.lastCycleRetry)};
-  const actions=[],persist=()=>saveStops(file,ledger);
+  // A ledger that cannot be locked, read or written does not stop the round (#048): every shared account is still
+  // checked and paused or resumed on this round's reading. Nothing is written over a damaged file, and after a failed
+  // write the rest of the round writes nothing. The round then rejects with its result attached as cycle.
+  const problems=[lockError&&{kind:'lock',file:file+'.lock',error:lockError},stored.problem].filter(Boolean);
+  const actions=[],persist=()=>{
+    if(problems.length)return;
+    try{saveStops(file,ledger);}catch(error){problems.push({kind:'write',file,error});}
+  };
+  let sharedCount=0;
   // Older versions wrote the temporary value into OpenCodex. It may now be
   // a deliberate manual setting. Only the live setting has authority.
   delete ledger.thresholds;
@@ -150,64 +220,54 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
       const {id,provider,label}=account,key=accountKey(account,ledger),entry=ledger.accounts[key];
       const row=reading[provider]?.accounts?.find(other=>other.id===id&&other.provider===provider);
       const cached=row?.quota;
-      const snapshot=pauseState?.(account)??{paused:account.paused,revision:revision(account),threshold:setLine(account)};
-      const owned=entry?.state==='paused'&&(entry.revision===undefined||entry.revision===snapshot.revision);
-      const managed=shared(account)&&snapshot.threshold!==null;
-      if(snapshot.paused&&(!owned||snapshot.details)){
+      if(!shared(account)){
         if(entry){delete ledger.accounts[key];persist();}
         continue;
       }
-      if(!managed&&!owned){
-        if(entry){delete ledger.accounts[key];persist();}
-        continue;
-      }
-      if(snapshot.paused){
-        const current=pauseState?.(account)??snapshot;
-        if(!current.paused||current.revision!==snapshot.revision||current.details)continue;
-        const result=await ocx(['account','resume',provider,id]);
-        const after=pauseState?.(account);
-        if(result.error||after?.paused){
-          actions.push({type:'resume',id,provider,label,error:result.error||'OpenCodex 恢復未生效'});
-          if(!after||after.paused)continue;
-        }else actions.push({type:'resume',id,provider,label});
-      }
-      if(!managed){
-        delete ledger.accounts[key];persist();
-        if(row)row.paused=false;
-        continue;
-      }
-      // OpenCodex can now renew the account and supply a fresh account-bound
-      // reading. Complete the decision even if the run stops while awaiting it.
-      account.paused=false;
-      const opened=pauseState?.(account)??{...snapshot,paused:false};
+      sharedCount++;
+      // The ledger can lag a successful pause or be missing altogether. Always
+      // probe the live slot, and never clear a pause to obtain a reading.
+      const status=async()=>{
+        if(pauseState)return pauseState(account);
+        const slot=(await inventory())[provider]?.accounts?.find(a=>a.id===id&&a.provider===provider);
+        return slot&&{paused:!!slot.paused,revision:revision(slot),threshold:setLine(slot),shared:shared(slot)};
+      };
+      const before=await status();
       let checked;
-      try{if(!opened.paused&&active())checked=await probe(account);}catch{/* treat as unavailable */}
-      const current=pauseState?.(account)??opened;
-      const threshold=current.threshold,q=checked?.quota??null,at=Date.now(),resetAt=millis(q?.weeklyResetAt);
-      if(current.paused||current.revision!==opened.revision){
-        if(entry){delete ledger.accounts[key];persist();}
-        if(row){row.paused=current.paused;row.quota=null;row.autoSwitchThresholdOverride=threshold;}
+      try{if(before&&active())checked=await probe({...account,paused:before.paused});}catch{/* unavailable */}
+      const current=await status();
+      if(!active())return {skipped:true};
+      if(!before||!current||current.shared===false||current.paused!==before.paused||current.revision!==before.revision){
+        if(row){row.paused=current?.paused??true;row.quota=null;}
+        actions.push({type:'recheck',id,provider,label,error:'查詢期間帳號變更，下一輪重查'});
         continue;
       }
-      const valid=active()&&fresh(q?.weeklyPercent,resetAt,at);
+      const threshold=current.threshold,q=checked?.quota,at=Date.now(),resetAt=millis(q?.weeklyResetAt);
+      const valid=fresh(q?.weeklyPercent,resetAt,at);
       const line=stopLine({...account,quota:q,autoSwitchThresholdOverride:threshold},at);
       const weeklyUsed=valid?q.weeklyPercent:null;
-      const stop=threshold!==null&&(!valid||weeklyUsed>=line);
-      const result=stop?await ocx(['account','pause',provider,id]):{};
-      const final=pauseState?.(account);
-      const paused=final?.paused??(stop&&!result.error);
-      if(stop){
-        const error=result.error||(!paused?'OpenCodex 暫停未生效':undefined);
-        actions.push({type:'pause',id,provider,label,line,weekly:weeklyUsed,error});
+      const stop=line===null?current.paused:!valid||weeklyUsed>=line;
+      let final=current;
+      if(stop!==current.paused){
+        const type=stop?'pause':'resume';
+        const result=await ocx(['account',type,provider,id]);
+        final=await status();
+        const effective=final?.paused===stop&&(stop||!inRotation||await inRotation(account));
+        const error=result.error||(!effective?'OpenCodex '+(stop?'暫停':'恢復輪換')+'未生效':undefined);
+        actions.push({type,id,provider,label,line,weekly:weeklyUsed,error});
       }
+      const paused=final?.paused??current.paused;
       if(row){row.quota=valid?q:null;row.paused=paused;row.autoSwitchThresholdOverride=threshold;}
-      if(threshold===null){
+      if(threshold===null&&!paused){
         delete ledger.accounts[key];
       }else{
         ledger.accounts[key]={state:paused?'paused':'managed',provider,label,line,weeklyUsed,
           resetAt:valid?resetAt:entry?.resetAt,readAt:at,
           ...(paused?{pausedAt:at,revision:final?.revision??revision(account)}:{})};
-        if(!valid){
+        if(valid&&line===null){
+          ledger.accounts[key].failure='threshold_unavailable';
+          actions.push({type:'recheck',id,provider,label,weekly:weeklyUsed,error:'缺有效停用線，保留暫停'});
+        }else if(!valid){
           const last=Number.isFinite(entry?.weeklyUsed)?{weeklyUsed:entry.weeklyUsed,at:entry.readAt}:entry?.previous;
           const cachedAt=millis(cached?.updatedAt);
           const previous=Number.isFinite(cached?.weeklyPercent)&&(cachedAt||0)>=(last?.at||0)
@@ -225,7 +285,10 @@ async function sharedCycle(file,interval,probe,active,revision=()=>undefined,req
     ledger.lastCycleRetry=retry;
     persist();
   }
-  return {reading,ledger,actions,retry};
+  if(!problems.length)return {reading,ledger,actions,retry};
+  const error=problems.map(problem=>ledgerText(problem,sharedCount)).join('。');
+  actions.push({type:'ledger',label:'共用帳號暫停紀錄',file,error});
+  throw Object.assign(new Error(error),{cycle:{reading,ledger,actions,retry}});
 }
 function pausedAccounts(ledger){
   return Object.values(ledger.accounts).filter(entry=>entry.state==='paused')
@@ -235,11 +298,14 @@ function pausedAccounts(ledger){
 function describePause(entry){
   const {label,line,weeklyUsed,failure,previous}=entry;
   const reasons={
-    credential_refresh_failed:'恢復後未能續期或取得有效憑證',
+    threshold_unavailable:'本輪沒有有效停用線',
+    credential_refresh_failed:'未能取得有效憑證',
+    credential_expired:'憑證已到期，暫停中無法續期',
+    pause_not_remote_clearable:'帳戶另有權限或組織限制',
     reauth_required:'OpenCodex 標示憑證需要重新登入',
     usage_unavailable:'這輪未取得有效週額度',
   };
-  const old=previous?.at?new Date(previous.at).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false}):'時間未記錄';
+  const old=previous?.at?taipei(previous.at):'時間未記錄';
   const cached=Number.isFinite(previous?.weeklyUsed)?'，上次週用量 '+previous.weeklyUsed+'%（'+old+'，僅供參考）':'';
   const limit=Number.isFinite(line)?'，週用量停用線 '+line+'%':'';
   if(failure)return label+' 是共用帳號，'+(reasons[failure]||reasons.usage_unavailable)+cached+'，維持暫停';
@@ -274,11 +340,7 @@ function list(provider){
     }));
 }
 // A run under the system temp directory is a test: without a named file it never asks the real OpenCodex and the
-// reserve does not apply (the same rule notify.cjs uses for phone pushes).
-function temporary(run){
-  const real=file=>{try{return fs.realpathSync(file);}catch{return require('node:path').resolve(file);}};
-  const tmp=real(process.env.LONG_TASK_TEMP_ROOT||require('node:os').tmpdir()),at=real(run);
-  return at===tmp||at.startsWith(tmp+require('node:path').sep);
-}
-module.exports={fresh,millis,setLine,stopLine,shared,planStops,applyStops,stopsFile,loadStops,saveStops,stoppedIds,
-  pausedAccounts,describePause,read,temporary,activeRun,runSharedCycle,sharedCycle,READ_EVERY_MS,RETRY_MS};
+// reserve does not apply. notify.cjs holds the rule it uses for phone pushes.
+function temporary(run){return require('./notify.cjs').temporary(run);}
+module.exports={fresh,millis,setLine,stopLine,shared,planStops,applyStops,stopsFile,readStops,loadStops,saveStops,stoppedIds,
+  pausedAccounts,describePause,actionProblems,read,temporary,activeRun,runSharedCycle,sharedCycle,READ_EVERY_MS,RETRY_MS};

@@ -45,6 +45,8 @@ for(const [platform,adapter] of [['codex','codex/.agents'],['claude','claude-cod
       ['PARTIAL','agent:reader3',{...independentReview,criteria:[]}],
       ['VERIFIED','agent:reader4',independentReview],
     ]){
+      // This run is an older one. Like v1.33.0 it does not track the bare handle "original" (r4 L1), so SELF registers,
+      // and the independence check at adoption is what keeps the original worker from accepting its own delivery.
       pack(id,{list:'inFlight',handle});
       ok('from-wp');
       ok('collect',id,write(root,'review.json',{verdict:{kind:'adopt'},

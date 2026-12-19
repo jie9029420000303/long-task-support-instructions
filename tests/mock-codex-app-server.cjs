@@ -13,6 +13,11 @@ function advance(){
 }
 function call(name,args) {
   if (sentFile) fs.appendFileSync(sentFile+'.tools',name+'\n');
+  // Optional, for the skill's error log tests: every call with its thread (MOCK_CODEX_CALLS), and chats the App does not
+  // have (missingThreads: read and send both fail).
+  if (process.env.MOCK_CODEX_CALLS) fs.appendFileSync(process.env.MOCK_CODEX_CALLS,JSON.stringify({name,threadId:args?.threadId||null,at:Date.now()})+'\n');
+  if ((name==='read_thread'||name==='send_message_to_thread')&&(data.missingThreads||[]).includes(args.threadId))
+    throw Object.assign(Error('thread not found: '+args.threadId),{code:-32602});
   if (name==='wait_threads') {
     if(data.waitError)throw Object.assign(Error(data.waitError.message),{code:data.waitError.code});
     if(args.targets.some(target=>target.threadId===data.supervisorId)) throw Error('wait_threads cannot wait on the calling thread.');
@@ -52,7 +57,8 @@ function call(name,args) {
         status:{type:data.executorBusyGate&&fs.existsSync(data.executorBusyGate)?'active':'idle'}},turns:[{id:turnId,status:data.readTurnStatus||'completed',error:data.readTurnError||null,items:[...(finals[currentTurn]===null?[]:[{type:'agentMessage',phase:'final_answer',text:finals[currentTurn]}]),...sends.map(text=>({type:'userMessage',text})),
         ...(activity?[{type:'agentMessage',id:'executor-new-activity',text:'working'}]:[])]}]});
     }
-    const sends=data.receiptGate&&!fs.existsSync(data.receiptGate)?[]:(fs.existsSync(sentFile)?JSON.parse(fs.readFileSync(sentFile,'utf8')):[]);
+    // hiddenThreads: chats whose reads do not show what was sent to them, as a receipt not yet visible.
+    const sends=data.receiptGate&&!fs.existsSync(data.receiptGate)||(data.hiddenThreads||[]).includes(args.threadId)?[]:(fs.existsSync(sentFile)?JSON.parse(fs.readFileSync(sentFile,'utf8')):[]);
     const activity=data.supervisorActivityGate && fs.existsSync(data.supervisorActivityGate);
     // supervisorIdle: the supervisor finished a turn just now and sits idle, as after a dropped queued message.
     // supervisorQuietMinutes: the idle supervisor's last turn ended that long ago and nothing has started since.
@@ -68,6 +74,12 @@ function call(name,args) {
     return reply({thread:{id:data.supervisorId,...(data.supervisorCompletedGate?{status:{type:closed?'idle':'active'}}:data.supervisorIdle?{status:{type:data.supervisorStatus||'idle'}}:{})},turns:[latest,...(args.turnLimit===1?[]:sends.map((prompt,index)=>({id:'review-'+index,status:'inProgress',items:[{type:'userMessage',text:prompt}]})))]});
   }
   if (name==='send_message_to_thread') {
+    // sendErrorFile: the next N sends (only to sendErrorThread when one is named) fail as the App's tool request does,
+    // before anything is recorded, so a read-back cannot find them.
+    if(data.sendErrorFile&&fs.existsSync(data.sendErrorFile)&&(!data.sendErrorThread||args.threadId===data.sendErrorThread)){
+      const left=Number(fs.readFileSync(data.sendErrorFile,'utf8'));
+      if(left>0){fs.writeFileSync(data.sendErrorFile,String(left-1));throw Object.assign(Error(data.sendErrorMessage||'MCP error -32000: Codex app tool request failed'),{code:-32000});}
+    }
     // Model overrides are recorded beside the prompts so a rate-limit switch and its restore can be checked. They are
     // written first and whole: a test that sees the prompt count grow must find that call's arguments too (2026-11-09:
     // under full parallel load a test read the second prompt before its arguments existed).

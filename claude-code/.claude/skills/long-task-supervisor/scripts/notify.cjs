@@ -14,7 +14,8 @@ const retryMs=()=>Number(process.env.LONG_TASK_NOTIFY_RETRY_MS)||5000;
 const readJson=file=>{try{return JSON.parse(fs.readFileSync(file,'utf8'));}catch{return null;}};
 const hide=text=>String(text||'').replace(/bot\d+:[\w-]+/g,'bot<token>');
 function settings(){const telegram=readJson(configFile())?.telegram;return telegram?.chatId&&telegram.keychainService?telegram:null;}
-// User-level switch that survives upgrades (Jay 2026-11-23): questionPush, default off.
+// User-level switch that survives upgrades (Jay 2026-11-23): questionPush, default off. A test run reads the same switch
+// and writes nothing outside its run. sendOnce below keeps its pushes off Jay's phone and records them as not sent.
 const questionPush=()=>readJson(configFile())?.questionPush===true;
 function token(telegram){
   if(process.env.LONG_TASK_TELEGRAM_TOKEN)return process.env.LONG_TASK_TELEGRAM_TOKEN; // tests only
@@ -44,10 +45,21 @@ async function post(text){
 }
 const claimFile=(dir,key)=>path.join(dir,'notifications',String(key).replace(/[^\w.-]+/g,'_').slice(0,120)+'.json');
 function sent(dir,key){return readJson(claimFile(dir,key));}
-// Test runs live under the system temp directory: they never reach Jay's phone unless a test names its own config
-// and leaves LONG_TASK_NOTIFY_DISABLE unset. LONG_TASK_TEMP_ROOT lets a test place a real run inside its temp folder.
-const real=file=>{try{return fs.realpathSync(file);}catch{return path.resolve(file);}};
-const temporary=dir=>{const tmp=real(process.env.LONG_TASK_TEMP_ROOT||os.tmpdir()),at=real(dir);return at===tmp||at.startsWith(tmp+path.sep);};
+// Test runs live under the system temp directory or /tmp: they never reach Jay's phone unless a test names its own
+// config and leaves LONG_TASK_NOTIFY_DISABLE unset. LONG_TASK_TEMP_ROOT, when set, is the only temp root: it lets a
+// test place a real run inside its temp folder. Measurements, the monitoring centre, the machine limits and the
+// watch registry use this same boundary. Paths compare by their actual location (macOS: /tmp is /private/tmp, the
+// temp folder is under /private/var); a folder that is gone or not made yet resolves through its nearest existing
+// parent, so a deleted /var/folders/... run still counts (2026-12-17: /tmp runs landed in the permanent archive).
+function realPath(file){
+  const rest=[];
+  for(let dir=path.resolve(file);;){
+    try{return path.join(fs.realpathSync(dir),...rest);}
+    catch{const up=path.dirname(dir);if(up===dir)return path.resolve(file);rest.unshift(path.basename(dir));dir=up;}
+  }
+}
+const tempRoots=()=>(process.env.LONG_TASK_TEMP_ROOT?[process.env.LONG_TASK_TEMP_ROOT]:[os.tmpdir(),...(process.platform==='win32'?[]:['/tmp'])]).map(realPath);
+const temporary=dir=>{const at=realPath(dir);return tempRoots().some(tmp=>at===tmp||at.startsWith(tmp+path.sep));};
 // The first caller to create the claim file sends; any later caller with the same key gets the saved outcome.
 async function sendOnce(dir,key,text){
   const file=claimFile(dir,key);
@@ -69,16 +81,23 @@ function mark(dir,key,extra={}){
   try{fs.writeFileSync(file,JSON.stringify({key,at:new Date().toISOString(),ok:true,marked:true,...extra},null,2)+'\n',{flag:'wx'});return true;}
   catch(error){if(error.code==='EEXIST')return false;throw error;}
 }
-// Copy the recipient from an existing bot config without printing it; the token stays in the keychain.
+// Copy the recipient from an existing bot config without printing it; the token stays in the keychain. Only the telegram
+// section is written: notify.json also keeps Jay's other settings (questionPush, stallNotifyThread, skillIssueThread),
+// and setting the bot up again must not wipe them (2026-12-19: it rewrote the whole file). A file that cannot be read
+// as a JSON object is left alone for a person to fix.
 function configure(service,account,source){
   const chatId=readJson(source)?.chatId;
   if(!service||!chatId)throw Error('Usage: notify.cjs configure KEYCHAIN_SERVICE KEYCHAIN_ACCOUNT SOURCE_JSON_WITH_chatId');
+  let current={};
+  try{current=JSON.parse(fs.readFileSync(configFile(),'utf8'));}
+  catch(error){if(error.code!=='ENOENT')throw Error(configFile()+' cannot be read as JSON ('+error.message+'); fix it first so its other settings are kept');}
+  if(!current||typeof current!=='object'||Array.isArray(current))throw Error(configFile()+' is not a JSON object; fix it first so its other settings are kept');
   fs.mkdirSync(path.dirname(configFile()),{recursive:true});
-  fs.writeFileSync(configFile(),JSON.stringify({telegram:{keychainService:service,keychainAccount:account||'',chatId,configuredFrom:source,
+  fs.writeFileSync(configFile(),JSON.stringify({...current,telegram:{keychainService:service,keychainAccount:account||'',chatId,configuredFrom:source,
     configuredAt:new Date().toISOString()}},null,2)+'\n',{mode:0o600});
   return {configured:true,file:configFile()};
 }
-module.exports={post,sendOnce,sent,mark,settings,configFile,home,questionPush,temporary};
+module.exports={post,sendOnce,sent,mark,settings,configFile,home,questionPush,temporary,realPath};
 if(require.main===module){
   const [command,...args]=process.argv.slice(2);
   (async()=>{

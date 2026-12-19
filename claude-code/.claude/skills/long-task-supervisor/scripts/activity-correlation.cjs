@@ -33,27 +33,26 @@ function commandKind(command){
 const EDIT_TOOLS=['Edit','Write','MultiEdit','NotebookEdit'];
 // Not code or configuration: documents, status and work package files, evidence and the task's own state folders.
 const NOT_CODE=/\.(?:md|markdown|txt|log|png|jpe?g|gif|webp|pdf|csv)$/i;
-const OWN_FILES=/(?:^|\/)(?:wp|evidence|證據)[^/]*\/|\/\.(?:claude|codex)\/long-task\//i;
-// A collect result written for the dispatch tool ("status":{"list":…} or "verdict":{…}) is its data wherever it is put
-// (Jay 2026-11-27 decision 41).
-const DISPATCH_RESULT=/"status"\s*:\s*\{\s*"list"\s*:|"verdict"\s*:\s*\{/;
+
+// A collect result written for the dispatch tool is its data wherever it is put (Jay 2026-11-27 decision 41). Only the
+// whole written document in the collect format counts (work-package.cjs collectResult); an edit fragment shows none.
 // A supervisor run folder (event, research and decision inputs live there) holds binding.json and contract.json.
 function inRun(file){
   for(let dir=path.dirname(file),depth=0;depth<8&&dir!==path.dirname(dir);dir=path.dirname(dir),depth++)
     if(fs.existsSync(path.join(dir,'binding.json'))&&fs.existsSync(path.join(dir,'contract.json')))return true;
   return false;
 }
-function selfWorkOf(block){
+function selfWorkOf(block,run,wp){
   if(block?.type!=='tool_use')return null;
   const input=block.input||{};
   if(EDIT_TOOLS.includes(block.name)){
     const file=input.file_path||input.notebook_path||input.path;
-    const result=typeof file==='string'&&/\.json$/i.test(file)&&DISPATCH_RESULT.test(String(input.content??input.new_string??''));
-    return typeof file==='string'&&!require('./work-package.cjs').bookkeeping(file)&&!NOT_CODE.test(file)&&!OWN_FILES.test(file)&&!result&&!(path.isAbsolute(file)&&inRun(file))?{kind:'edit',item:file}:null;
+    const result=require('./work-package.cjs').collectResult(file,input.content);
+    return typeof file==='string'&&!require('./work-package.cjs').bookkeeping(file,run,wp)&&!NOT_CODE.test(file)&&!result&&!(path.isAbsolute(file)&&/\.jsonl?$/i.test(file)&&inRun(file))?{kind:'edit',item:file}:null;
   }
   if(block.name!=='Bash'||typeof input.command!=='string')return null;
   const kind=commandKind(input.command);
-  if(kind==='edit'&&require('./work-package.cjs').bookkeeping(input.command.trim()))return null;
+  if(kind==='edit'&&require('./work-package.cjs').bookkeeping(input.command.trim(),run,wp))return null;
   return kind?{kind,item:input.command.replace(/\s+/g,' ').trim().slice(0,160)}:null;
 }
 function selfWorkPrompt(hits){
@@ -66,14 +65,28 @@ function selfWorkPrompt(hits){
 // edit, test or sleep of a turn gets the note above from the executor's own hook; the watcher keeps the turn's hits so
 // a second one wakes the supervisor (Jay 2026-11-26 decision 35). The state keeps the kind, call id and time only, never
 // file paths, contents or commands; the supervisor reads the call itself in the executor transcript.
-function observeSelfWork(state,row){
+function observeSelfWork(state,row,run,wp){
   if(!row||row.isSidechain)return;
   if(inputSource(row)){state.selfWork={turn:row.uuid||row.timestamp||'turn',hits:[]};return;}
-  if(row.type!=='assistant'||!state.selfWork||!Array.isArray(row.message?.content))return;
+  if(!state.selfWork||!Array.isArray(row.message?.content))return;
+  const work=state.selfWork;
   for(const block of row.message.content){
-    const hit=selfWorkOf(block);
-    if(hit&&state.selfWork.hits.length<20&&!state.selfWork.hits.some(item=>item.callId===block.id))
-      state.selfWork.hits.push({kind:hit.kind,callId:block.id,at:row.timestamp||null});
+    if(row.type==='user'&&block?.type==='tool_result'&&work.edits?.[block.tool_use_id]){
+      const callId=block.tool_use_id;
+      delete work.edits[callId];
+      const file=row.toolUseResult?.filePath||row.toolUseResult?.file_path;
+      if(!block.is_error&&!file)continue;
+      work.hits=work.hits.filter(hit=>hit.callId!==callId);
+      if(block.is_error)continue;
+      const hit=selfWorkOf({type:'tool_use',name:'Write',input:{file_path:file,content:row.toolUseResult.content}},run,wp);
+      if(hit)work.hits.push({kind:hit.kind,callId,at:row.timestamp||null});
+      continue;
+    }
+    if(row.type!=='assistant')continue;
+    if(EDIT_TOOLS.includes(block?.name)&&block.id)(work.edits||={})[block.id]=true;
+    const hit=selfWorkOf(block,run,wp);
+    if(hit&&work.hits.length<20&&!work.hits.some(item=>item.callId===block.id))
+      work.hits.push({kind:hit.kind,callId:block.id,at:row.timestamp||null});
   }
 }
 
@@ -200,7 +213,7 @@ function hook(input){
   const notes=takeNotices(input.transcript_path);
   const current=selfWorkOf({type:'tool_use',name:input.tool_name,input:input.tool_input,id:input.tool_use_id});
   const earlier=current&&bound(input.transcript_path)?currentTurn(input.transcript_path).filter(row=>row.type==='assistant'&&!row.isSidechain&&Array.isArray(row.message?.content))
-    .flatMap(row=>row.message.content.filter(block=>block?.id!==input.tool_use_id).map(selfWorkOf)).filter(Boolean):null;
+    .flatMap(row=>row.message.content.filter(block=>block?.id!==input.tool_use_id).map(block=>selfWorkOf(block))).filter(Boolean):null;
   if(earlier&&!earlier.length)notes.push(selfWorkPrompt([current]));
   return notes.length?{hookSpecificOutput:{hookEventName:'PreToolUse',additionalContext:notes.join('\n\n')}}:null;
 }

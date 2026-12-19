@@ -13,16 +13,15 @@ const LABEL='com.long-task-supervisor.watch-guard';
 const INTERVAL_SECONDS=180;
 const runsDir=()=>path.join(notify.home(),'runs');
 const entryFile=run=>path.join(runsDir(),crypto.createHash('sha256').update(path.resolve(run)).digest('hex').slice(0,16)+'.json');
-const real=file=>{try{return fs.realpathSync(file);}catch{return path.resolve(file);}};
-const temporary=run=>{const tmp=real(os.tmpdir()),dir=real(run);return dir===tmp||dir.startsWith(tmp+path.sep);};
-// Test runs live under the system temp directory and never belong in the real registry, unless a test points
-// LONG_TASK_HOME at its own registry.
+// Test runs (notify.cjs temporary: the system temp directory, /tmp or LONG_TASK_TEMP_ROOT) never belong in the real
+// registry, unless a test points LONG_TASK_HOME at its own registry.
+const temporary=run=>notify.temporary(run);
 function register(run,info={}){
   if(process.env.LONG_TASK_REGISTER==='0'||(temporary(run)&&!process.env.LONG_TASK_HOME))return null;
   fs.mkdirSync(runsDir(),{recursive:true});
   const file=entryFile(run);
-  fs.writeFileSync(file+'.tmp',JSON.stringify({run:path.resolve(run),...info,registeredAt:new Date().toISOString()},null,2)+'\n');
-  fs.renameSync(file+'.tmp',file);
+  fs.writeFileSync(file+'.'+process.pid+'.tmp',JSON.stringify({run:path.resolve(run),...info,registeredAt:new Date().toISOString()},null,2)+'\n');
+  fs.renameSync(file+'.'+process.pid+'.tmp',file);
   return file;
 }
 function entries(){
@@ -37,7 +36,15 @@ async function check(){
     }
     try{
       const result=await require('./watch-health.cjs').check(entry.run);
-      if(result.ended)fs.rmSync(entry.file,{force:true});
+      // Unreadable state is not evidence of completion. A failed disk write must not deregister the run.
+      if(result.ended){
+        const binding=JSON.parse(fs.readFileSync(path.join(entry.run,'binding.json'),'utf8'));
+        if(!fs.existsSync(path.join(entry.run,'STOP'))){
+          const state=JSON.parse(fs.readFileSync(path.join(entry.run,'daemon-state.json'),'utf8'));
+          if(!binding||!['accepted','stopped'].includes(state?.phase))throw Error('Run state not confirmed terminal');
+        }
+        fs.rmSync(entry.file,{force:true});
+      }
       results.push(result);
     }catch(error){results.push({run:entry.run,error:error.message});}
   }

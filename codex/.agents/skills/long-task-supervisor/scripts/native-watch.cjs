@@ -63,7 +63,7 @@ function save(file, object) {
   fs.writeFileSync(file + '.tmp', JSON.stringify(object, null, 2) + '\n');
   fs.renameSync(file + '.tmp', file);
 }
-function checkpoint(){require('./watch-flow.cjs').bundle(state);state.updatedAt = now(); save(statePath, state); }
+function checkpoint(){require('./watch-flow.cjs').bundle(state);state.updatedAt = now(); save(statePath, state);require('./telemetry-hook.cjs').checkpoint(run,binding,state); }
 function unpack(result) {
   if (result.isError) throw Error(JSON.stringify(result));
   const block = result.content && result.content.find(item => item.type === 'text');
@@ -123,7 +123,12 @@ function appFailing(kind,message){
 async function rpc(name, args, timeout = 75000) {
   const asked=args;
   for(let attempt=0;;attempt++){
-    const response = await client.request('tools/call',{name,arguments:args,_meta:meta},timeout);
+    let response;
+    try { response=await client.request('tools/call',{name,arguments:args,_meta:meta},timeout); }
+    catch(error){
+      if(name!=='read_thread'||attempt>=READ_RETRY_MS.length||!(/timed out|EPIPE|ECONNRESET|ETIMEDOUT/i.test(error.message)))throw error;
+      await sleep(Number(process.env.LONG_TASK_READ_RETRY_MS)||READ_RETRY_MS[attempt]);continue;
+    }
     if (!(response.error || response.result?.isError)) {
       if(name==='read_thread'&&args.threadId===binding.executorId)appOk();
       return response.result;
@@ -143,7 +148,13 @@ async function rpc(name, args, timeout = 75000) {
       await sleep(Number(process.env.LONG_TASK_READ_RETRY_MS)||READ_RETRY_MS[attempt]);continue;
     }
     const error=Error(name + ': ' + JSON.stringify(response.error || response.result));
-    error.rpcError=response.error;appFailing('read',error.message);throw error;
+    // Only the bound executor and the supervisor tell whether the watch works. A failed call to any other chat (the
+    // skill's error log, Veda's thread, a live test's notice) stays in that sender's own record: while the supervisor
+    // reviews an event no executor read clears the mark, and watch-health would push Jay that the executor cannot be
+    // read (independent check V23-1).
+    error.rpcError=response.error;
+    if([binding.executorId,binding.supervisorId].includes(asked.threadId))appFailing('read',error.message);
+    throw error;
   }
 }
 // Every executor read goes through read_thread. wait_threads belongs to the supervisor's live turn: once that turn
@@ -199,13 +210,24 @@ async function idle(ms){
 }
 function completionNow(wait=state.progressWait){
   let snapshot=null;try{snapshot=read(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'));}catch{}
-  return executionWake.inspect(binding,wait,snapshot,pace.agentRuns(binding),state.executionWakeReceipts||{});
+  const result=executionWake.inspect(binding,wait,snapshot,pace.agentRuns(binding),state.executionWakeReceipts||{});
+  if(!isPaused()&&wait?.event?.resourceWait&&!wait.diagnose&&require('./wait-report.cjs').advance(run,wait,result))checkpoint();
+  return result;
 }
 async function resumeExecution(inspection){
   if(isPaused()||!state.progressWait&&!inspection.ready.length)return false;
   let wait=state.progressWait||{event:state.executionContinuation?{id:state.executionContinuation.eventId}:{
     id:'execution-'+require('node:crypto').createHash('sha256').update(JSON.stringify(inspection.ready.map(item=>item.key))).digest('hex').slice(0,24),
     nextAction:'收回這次已交回的成果與程序結果，核對原始證據，再依目前工作包整合、修正或續派。'}};
+  // After the lane closed (watch-flow laneClosed(), the check V4 S4-3 uses), a finished result is only recorded: a wake
+  // would have the executor collect, integrate or re-dispatch after acceptance (A7-N2, suite-5). The receipt stops the
+  // idle wait from treating the same result as new on every pass. A continuation already started still finishes.
+  if(!state.executionContinuation&&require('./watch-flow.cjs').laneClosed(run,binding,state)){
+    fs.appendFileSync(path.join(run,'auto-continue.jsonl'),JSON.stringify({at:now(),eventId:wait.event.id,kind:'execution_continue',sentTo:'none',laneClosed:true})+'\n');
+    for(const source of inspection.ready)(state.executionWakeReceipts||={})[source.key]={eventId:wait.event.id,packageId:source.packageId,
+      deliveryKey:null,laneClosed:true,recordedAt:now()};
+    checkpoint();return false;
+  }
   // Read the current owner before sending: a newer question, submission, or an already active main line wins.
   const detail=unpack(await rpc('read_thread',{threadId:binding.executorId,turnLimit:1,includeOutputs:false,maxOutputCharsPerItem:500}));
   need(detail.thread?.id===binding.executorId,'Bound executor missing from execution resume read');
@@ -235,7 +257,40 @@ async function resumeExecution(inspection){
 }
 // One warning in the supervisor chat per outage, when the App still takes a message (a read can fail while sends work).
 // It is marked before sending, so a lost reply never repeats it; Jay's push comes from watch-health.cjs either way.
+// A disputed alert does not take the working lane's regular inflight slot. Reconcile its own marker first.
+async function relayIncident(){
+  const incidents=require('./watch-incidents.cjs'),item=incidents.claim(run,binding);
+  if(!item)return;
+  const target=binding.supervisorId,key=item.id,marker=deliveryMarker(key);
+  const change=fields=>incidents.update(run,binding,key,fields);
+  const confirmed=async()=>localReceipt(target,key)||contains(await rpc('read_thread',{
+    threadId:target,turnLimit:3,includeOutputs:false,maxOutputCharsPerItem:4000}),marker);
+  if(item.attemptedAt){
+    if(await confirmed()){change({receivedAt:now()});return;}
+    if(!await provenLost({key,target,at:item.attemptedAt,resentAt:item.resentAt}))return;
+  }
+  if(!change(item.attemptedAt?{resentAt:now()}:{attemptedAt:now()}))return;
+  try{
+    await rpc('send_message_to_thread',{threadId:target,prompt:marker+'\n'+incidents.text(item)},20000);
+    change({acceptedAt:now()});
+  }finally{if(await confirmed())change({receivedAt:now()});}
+}
+// The skill's error log (Jay 2026-12-19): each skill error or revision suggestion the supervisor registered goes to the
+// chat notify.json names (skillIssueThread), marked and read back like relayIncident, and sent again only on proven loss.
+// skill-issues.cjs keeps the order and the receipts; only the integrating lane sends.
+async function relaySkillIssues(){
+  await require('./skill-issues.cjs').relay(run,binding,{
+    send:(target,prompt)=>rpc('send_message_to_thread',{threadId:target,prompt},20000),
+    confirmed:async(target,key)=>localReceipt(target,key)||contains(await rpc('read_thread',{
+      threadId:target,turnLimit:3,includeOutputs:false,maxOutputCharsPerItem:4000}),deliveryMarker(key)),
+    lost:(target,key,at,note)=>provenLost({key,target,at},note)});
+  delete state.skillIssueRelayError;
+}
 async function warnSupervisor(){
+  if(binding.workflowRevision===4){
+    await require('./watch-health.cjs').check(run);
+    return;
+  }
   const health=state.appHealth;
   if(!health?.failingSince||health.warnedFor===health.failingSince||Date.now()-Date.parse(health.failingSince)<OUTAGE_MS)return;
   health.warnedFor=health.failingSince;health.warnedOk=false;checkpoint();
@@ -254,6 +309,8 @@ function contains(value, needle) {
   return Boolean(value && typeof value === 'object' && Object.values(value).some(item => contains(item, needle)));
 }
 function checkSources() {
+  // add-root extends allowedRoots while this watcher runs. Read them back; an unreadable or partial file keeps the last.
+  try { const roots = JSON.parse(fs.readFileSync(path.join(run, 'binding.json'), 'utf8')).allowedRoots; if (Array.isArray(roots)) binding.allowedRoots = roots; } catch {}
   need(hash(contractPath) === binding.contractSha256, 'Locked contract changed');
   return validateContract(require('./contract-state.cjs').effective(run,binding), {run, binding});
 }
@@ -285,11 +342,12 @@ function outgoing(target,prompt,key=''){
   const openRouter=require('./openrouter-route.cjs');
   if(openRouter.isOpen(selected)){
     reminder='\n目前執行路線為 '+selected+'。一般與介面子代理用 model-route 解析指定模型、推理與獨立上下文；研究子代理沿用主線的完整模型及推理。既有代理從原包讀交付檔與原件。';
-  }else{
+  }
+  if(!openRouter.isOpen(selected)||binding.workflowRevision===4){
     try{
-      const workers=pace.agentRuns(binding).filter(agent=>!(openRouter.isOpen(agent.model)&&agent.effort==='max'));
-      const found=executionWake.modelReminder(workers,{mainModel:selected,reported:state.modelReminded||[]});
-      if(found){reminder='\n\n'+found.text;state.modelReminded=[...(state.modelReminded||[]),...found.ids].slice(-500);}
+      const workers=pace.agentRuns(binding).filter(agent=>agent.expertTicket||!openRouter.isOpen(selected)&&!(openRouter.isOpen(agent.model)&&agent.effort==='max'));
+      const found=executionWake.modelReminder(workers,{run,binding,mainModel:selected,reported:state.modelReminded||[]});
+      if(found){reminder+='\n\n'+found.text;state.modelReminded=[...(state.modelReminded||[]),...found.ids].slice(-500);}
     }catch{}
   }
   if(key.startsWith('answer-') && state.pending?.kind==='submission'){
@@ -317,10 +375,12 @@ function localReceipt(target, key) {
 // sent at 22:07 never reached the supervisor and the watcher restarted every 30 seconds for half an hour). Resend
 // once, only with proof it was not taken in: the target has local rollouts, it is idle, a turn finished after the
 // send, and no segment holds the delivery marker. Without that proof the delivery stays uncertain as before.
-async function provenLost(delivery) {
+// note.why says when the log conversation has no rollout here, so skill-issues.cjs words its push and status from this
+// same check (V23-21). A read that fails throws to the caller as before.
+async function provenLost(delivery, note={}) {
   if (delivery.resentAt) return false;
   const pace=require('./pace.cjs');
-  if (!pace.sessionFiles(delivery.target).length) return false;
+  if (!pace.sessionFiles(delivery.target).length) { note.why='noLocalLog'; return false; }
   const detail=unpack(await rpc('read_thread',{threadId:delivery.target,turnLimit:3,includeOutputs:false,maxOutputCharsPerItem:500}));
   const sentAt=Date.parse(delivery.at)/1000;
   // Any chat that is not running a turn has taken in or dropped the message; a turn that ended in an error leaves it
@@ -677,8 +737,15 @@ async function pendingDecision() {
     await changed(run,()=>fs.existsSync(file)||fs.existsSync(heldMarker));
     const wake=state.supervisorWake[event.id];
     if(fs.existsSync(file)||fs.existsSync(heldMarker)||fs.existsSync(path.join(run,'STOP'))||isPaused())return;
+    const detail=unpack(await rpc('read_thread',{threadId:binding.supervisorId,turnLimit:1,includeOutputs:false,maxOutputCharsPerItem:500}));
+    // From the delivery on, the last time the chat gained a turn or an item is kept (group 25, unanswered below): a
+    // supervisor adding work on the event is not reported as not responding. A turn that only shows as running is no
+    // move, so a turn stuck with nothing new reaches Jay once its ten minutes are up, reminder or not (a running turn
+    // gets none). The first read compares with the marker armed for the delivery, the one the wake reminder goes by.
+    const marker=require('./supervisor-response.cjs').activityMarker(detail);
+    if(marker!==(wake.seenMarker===undefined?wake.activityMarker:wake.seenMarker))wake.seenWorkingAt=Date.now();
+    if(wake.seenMarker!==marker){wake.seenMarker=marker;checkpoint();}
     if(!wake.completionWakeSentAt){
-      const detail=unpack(await rpc('read_thread',{threadId:binding.supervisorId,turnLimit:1,includeOutputs:false,maxOutputCharsPerItem:500}));
       const closed=require('./supervisor-response.cjs').closedWithoutDecision(detail,wake.deliveredAt);
       if(closed&&!wake.completionRecovery){
         // Persist the key and exact prompt before sending, so a restart reconciles this delivery instead of
@@ -706,10 +773,14 @@ async function pendingDecision() {
     return;
   }
   const contract = checkSources();
+  const commit = require('./decision-commit.cjs');
+  // Once the answer is out (the record that also refuses a second submission), the ruling is the executor's. The files it
+  // cites were checked before the send and are not checked again, so a restart finishes applying it (r4 2A).
+  const sent = Boolean(commit.answerRecord(state,event.id));
   let decision;
   let submitted;
-  try { submitted = require('./decision-commit.cjs').load(run,binding,contract,event);
-    decision = validateDecision(binding,contract,event,submitted.decision,state.eventQueue,run);
+  try { submitted = commit.load(run,binding,contract,event);
+    decision = validateDecision(binding,contract,event,submitted.decision,state.eventQueue,run,sent);
     for(const row of decision.packageRulings||[])if(row.failed?.length)
       require('./acceptance-audit.cjs').validateFailureBasis(contract,row.failed,row.failureBasis,row.id); }
   catch (error) { await refuseDecision(event,file,error); return; }
@@ -799,7 +870,14 @@ async function pendingDecision() {
     state.seen.push(event.id); state.pending = null;
     state.phase = 'accepted'; state.acceptedAt = now(); checkpoint(); return;
   }
+  // V4: what the cited files held at that last check is kept with the ruling (resolved verifiedEvidence).
+  if (commit.recordsOnApply(binding) && !sent) { (state.verifiedEvidence ||= {})[event.id] = require('./watch-flow.cjs').closeHashes(decision.laneClose); checkpoint(); }
   await sendAndRead(binding.executorId,decision.reply,'answer-' + event.id);
+  // V4: the ruling's adoptions and failures are written once the executor has the answer, so a refused decision leaves none.
+  if (commit.recordsOnApply(binding)) require('./rework.cjs').recordRuling(run,event,decision);
+  // V4: each lane's ruling on a shared review becomes that lane's own cross-lane row (R5L-1). The main loop delivers it
+  // (lane-schedule messages) and keeps it open until that lane's own receipt; a restart writes no second row.
+  if (commit.recordsOnApply(binding)) require('./lane-coordination.cjs').dispose(run,event,decision);
   // A failed criterion of a segment another lane works on goes back to that lane with the ruling (Jay 2026-12-02).
   for (const lane of require('./lanes.cjs').reworkTargets(run,binding,decision)){
     const message='LONG_TASK_LANE_REWORK：監督對 '+event.id+' 的判定裡，'+lane.criteria.join('、')+' 屬於你這條線（'+lane.id+'）。請依判定處理。\n'+decision.reply;
@@ -813,7 +891,8 @@ async function pendingDecision() {
     sentAt:Date.now(),deadlineMs:(given?.deadlineMinutes || 30)*60000,misses:0,...(given?.done?{done:given.done}:{})};
   state.coveredOverdue=require('./review-followup.cjs').coverage(clock.snapshotOf(run,binding),event,given?.coveredOverdue,state.instruction.sentAt+state.instruction.deadlineMs);
   if(event.kind==='progress_review'){state.lastProgressReviewAt=Date.now();state.failedCommands={};}
-  (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256,resolvedAt:now()};
+  const verifiedEvidence = state.verifiedEvidence?.[event.id]; delete state.verifiedEvidence?.[event.id];
+  (state.resolved ||= {})[event.id] = {event,decision,decisionSha256:submitted.decisionSha256,...(verifiedEvidence?{verifiedEvidence}:{}),resolvedAt:now()};
   if(event.kind==='progress_review')require('./parallel-test.cjs').clear(state,event);
   state.seen.push(event.id); state.pending = null;
   state.phase = 'watching'; checkpoint();
@@ -851,14 +930,16 @@ async function recheckDeferred(){
   return false;
 }
 let lastDashboardAt = 0;
-function writeDashboard() {
-  if (Date.now() - lastDashboardAt < 60000) return;
+// alive false: the watcher is ending. That last write always goes through, so the page never shows a watch that stopped
+// as running (r4_e2e E2E-3).
+function writeDashboard(alive = true) {
+  if (alive && Date.now() - lastDashboardAt < 60000) return;
   lastDashboardAt = Date.now();
   try {
     // A paused run skips the clock, so the permission mode is read here too.
     if (!state.executorSettings) { const found = fallback.settingsOf(binding.executorId); if (found) state.executorSettings = found; }
     const snapshot = clock.snapshotOf(run,binding);
-    dashboard.write(run,{binding,state,snapshot,paced:clock.paceNow(run,binding,state,snapshot),alive:true,paused:isPaused(),imageBuilds:imageBuildCount()});
+    dashboard.write(run,{binding,state,snapshot,paced:clock.paceNow(run,binding,state,snapshot),alive,paused:isPaused(),imageBuilds:imageBuildCount()});
   } catch (error) { state.dashboardError = {message:error.message,at:now()}; }
 }
 // Jay's questions reach his phone once the supervisor has finished the event that raised them (Jay 2026-11-09: on
@@ -988,9 +1069,27 @@ async function deployNotice(){
     checkpoint();
   }
 }
-// The whole task stalled on Jay (stall.cjs): Veda's background thread hears it once, with every open question.
+// Group 25 (Jay 2026-12-19, flowchart V7): an event delivered to the supervisor is unanswered when the chat has not moved
+// for a stall time since the latest of the delivery, the last reminder and its last move (pendingDecision); a turn
+// already running at the delivery gets no reminder (working), so its time runs from the delivery. Once a reminder is
+// out, it is unanswered too when every route of the supervisor is out (routeWaiting, shown on the dashboard as waiting
+// for a model).
+// Nothing is judged before this watcher has read the chat once after the delivery (seenMarker, written on that read,
+// null for a chat without turns): the stall check runs ahead of the read on each pass, and a record handed over by a
+// watcher from before group 25 holds no moves, so on a restart it would page Jay about a supervisor at work all along.
+// A ruling written to the committed or held file is an answer, though the event stays pending until it is applied
+// (finding five). Claude Code does not count such events yet (待對齊Codex清單.md).
+function unanswered({event,local,lane,states,now:at}){
+  const wake=local.supervisorWake?.[event.id],commit=require('./decision-commit.cjs'),sent=Math.max(wake?.wakeSentAt||0,wake?.completionWakeSentAt||0);
+  if(!wake?.deliveredAt||wake.seenMarker===undefined||fs.existsSync(commit.file(lane.run,event.id))||fs.existsSync(commit.held(lane.run,event.id)))return null;
+  const reminded=sent>0,moved=Math.max(wake.deliveredAt,sent,wake.seenWorkingAt||0);
+  if(reminded&&states.some(item=>item?.routeWaiting?.[binding.supervisorId]))return {since:wake.deliveredAt,why:'no_model',reminded};
+  return at-moved>=stall.STALL_MS()?{since:wake.deliveredAt,why:'no_response',at:moved,reminded}:null;
+}
+// The whole task stalled on Jay (stall.cjs): Veda's background thread hears it once, with every open question, late
+// cross-lane row and unanswered event.
 async function stallNotice(){
-  let found=null;try{found=stall.check(run,binding,state,{paused:isPaused()});}catch{return;}
+  let found=null;try{found=stall.check(run,binding,state,{paused:isPaused(),unanswered});}catch{return;}
   if(!found||!stall.due(state,found))return;
   await stall.tell(run,state,found,{title:state.threadTitles?.supervisor,supervisorId:binding.supervisorId,platform:'codex',
     sendToThread:(threadId,prompt)=>rpc('send_message_to_thread',{threadId,prompt})});
@@ -1264,7 +1363,8 @@ async function handleRateLimits({fresh=false}={}) {
       const notice='rate-subagent-'+fallback.hashId(id+'/'+hit.at);
       await sendAndRead(binding.executorId,'子代理 '+(hit.path||id)+' 遇額度限速。按原工作包角色重跑 model-route。'+
         (target?'一般與介面子代理候選為 '+target+'。':'一般與介面子代理暫無可用候選。')+
-        '研究沿用主線的模型與推理，該路線受限時先繼續其他工作。',notice);
+        '研究沿用主線的模型與推理，該路線受限時先繼續其他工作。'+
+        (binding.workflowRevision===4?'專家重新執行 expert-route.cjs prepare，依本案裁決或呼叫方設定，受限時交監督。':''),notice);
       delete waiting[id];checkpoint();continue;
     }
     if(record?.delivery){
@@ -1385,7 +1485,8 @@ async function handleRateLimits({fresh=false}={}) {
   }
 }
 async function watch() {
-  lock();
+  if(binding.workflowRevision===4&&require('./watch-incidents.cjs').paused(run))return;
+  require('./lanes.cjs').withTaskLock(run,'watch-start.lock',lock);
   if(fs.existsSync(path.join(run,'STOP'))||['accepted','stopped'].includes(state.phase))return;
   need(state.phase!=='needs_reconcile'||state.inflight,'Receipt recovery requires a saved inflight delivery');
   checkSources();
@@ -1412,11 +1513,18 @@ async function watch() {
     // An answer left in the target's queue can belong to an earlier event than the one now pending (2026-11-25 工區 E:
     // the answer to progress-review-367 waited behind a stuck turn while 372 became pending, and every restart refused
     // to start). It is checked against its own committed decision; only that exact reply is ever confirmed or resent.
+    // What went out is the reply the watcher validated, with 「監督提議、未經 Jay 決定：」 before each proposal
+    // (task-policy sourced). The committed decision is validated the same way, or for an event already resolved read
+    // from its resolved record of that commit; its raw reply never matched a prefixed answer (r4 batch 9). An answer
+    // whose event has neither is compared with the committed reply as before.
     const eventId = state.inflight.key.slice('answer-'.length), event = state.pending?.id === eventId ? state.pending : null, contract = checkSources();
     const commit = require('./decision-commit.cjs');
-    let submitted = null;
-    try { submitted = event ? commit.load(run,binding,contract,event) : commit.readSnapshot(run,eventId); } catch {}
-    need(submitted?.decision?.eventId === eventId && submitted.decision.reply === state.inflight.prompt,
+    let sent = null;
+    try {
+      if (event) sent = validateDecision(binding,contract,event,commit.load(run,binding,contract,event).decision,state.eventQueue,run,true);
+      else sent = commit.sentDecision(commit.readSnapshot(run,eventId),state);
+    } catch {}
+    need(sent?.eventId === eventId && sent.reply === state.inflight.prompt,
       'Legacy or mismatched in-flight answer requires manual receipt reconciliation; no resend');
   }
   if (state.inflight) await reconcile(state.inflight);
@@ -1424,10 +1532,20 @@ async function watch() {
   state.phase = state.pending ? 'awaiting_decision' : 'watching';
   checkpoint();
   while (!fs.existsSync(path.join(run,'STOP'))) {
+    if(binding.workflowRevision===4&&!isPaused()&&!state.inflight){
+      try{await relayIncident();}catch(error){state.relayError={at:now(),message:error.message};}
+    }
+    if(!binding.lane&&!isPaused()&&!state.inflight){
+      try{await relaySkillIssues();}catch(error){state.skillIssueRelayError={at:now(),message:error.message};}
+    }
     const laneSchedule=require('./lane-schedule.cjs');
-    if(!binding.lane&&!isPaused()&&!state.inflight&&!state.pending){
+    if(!binding.lane&&!isPaused()&&!state.inflight&&(!state.pending||binding.workflowRevision===4)){
       const grants=laneSchedule.reconcile(run);
-      for(const delivery of laneSchedule.messages(run,grants))await sendAndRead(delivery.executorId,delivery.prompt,delivery.key);
+      for(const delivery of laneSchedule.messages(run,grants)){
+        if(isPaused())break;
+        if(state.pending&&delivery.executorId===binding.supervisorId)continue;
+        await sendAndRead(delivery.executorId,delivery.prompt,delivery.key);
+      }
     }
     if(binding.lane&&laneSchedule.pausedLane(run)){await sleep(2000);continue;}
     // A segment's conversation ends when the segment has passed (lanes.finish); the conversation itself stays.
@@ -1502,7 +1620,7 @@ async function watch() {
     state.pausedSeen = paused;
     if(!paused){
       const completion=completionNow();
-      if(!completion.blocked&&(completion.ready.length||state.progressWait&&(state.progressWait.immediate||Date.now()>=state.progressWait.deadline&&!completion.observable))&&await resumeExecution(completion))continue;
+      if(!completion.blocked&&(completion.ready.length||state.progressWait&&(state.progressWait.diagnose||state.progressWait.immediate||Date.now()>=state.progressWait.deadline&&!completion.observable))&&await resumeExecution(completion))continue;
     }
     const audit=inspectDispatch(run,binding,state);
     // Repair a known follow-up via the same locked writer the executor uses. Unknown owners,
@@ -1582,11 +1700,12 @@ async function watch() {
       if(['waiting','progress'].includes(event.kind)&&asksSupervisor(event.text))event.kind='question';
       if(event.kind==='waiting'){
         if(waitingHasBlocker(event.text))event.kind='blocked';
-        else if(!(event.waitMinutes>=1&&event.waitMinutes<=120))Object.assign(event,protocolError('waitMinutes','是 1～120 分鐘',event.waitMinutes));
+        else if(!(event.waitMinutes>=1&&
+          ((binding.workflowRevision===4&&require('./wait-report.cjs').register(binding,event,completionNow({event})))||event.waitMinutes<=120)))Object.assign(event,protocolError('waitMinutes','是 1～120 分鐘',event.waitMinutes));
         else{
           // Every declared wait goes to the supervisor at once (Jay 2026-11-08): the executor's own claim no longer keeps
           // both chats idle. Its sources stay registered, so after the ruling a result still goes straight to the executor.
-          state.progressWait={event,deadline:Date.now()+event.waitMinutes*WAIT_MINUTE_MS};
+          state.progressWait={event,deadline:event.resourceWait?.until??Date.now()+event.waitMinutes*WAIT_MINUTE_MS};
           event.completion=executionWake.facts(completionNow());
         }
       }
@@ -1605,11 +1724,18 @@ async function watch() {
       // test environment is told to hand over instead of submitting. Neither wakes the supervisor.
       const laneStep=require('./lanes.cjs').route(run,binding,event);
       if(laneStep){
-        await sendAndRead(laneStep.target,laneStep.prompt,laneStep.key);
-        if(laneStep.handoff)fs.appendFileSync(require('./lanes.cjs').taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff})+'\n');
+        if(!laneStep.deferred)await sendAndRead(laneStep.target,laneStep.prompt,laneStep.key);
+        if(laneStep.handoff)require('./telemetry-hook.cjs').append(require('./lanes.cjs').taskFile(run,'lane-handoffs.jsonl'),JSON.stringify({at:now(),eventId:event.id,...laneStep.handoff})+'\n');
         state.seen.push(turn.id);state.cursor=nextCursor;checkpoint();continue;
       }
       const autoKind=paused?null:autoContinueKind(event);
+      // After the lane closed (watch-flow closed()), a progress report or a turn that ends with no event is the expected
+      // end. It is only recorded: no fixed reply to the executor and no wake-up for the supervisor (V4 S4-3, suite-4).
+      if((event.kind==='progress'||autoKind==='unmarked_final')&&require('./watch-flow.cjs').closed(run,binding,state,event)){
+        if(autoKind)fs.appendFileSync(path.join(run,'auto-continue.jsonl'),JSON.stringify({at:now(),eventId:event.id,kind:autoKind,sentTo:'none',laneClosed:true})+'\n');
+        delete state.lastAutoContinue;
+        state.seen.push(turn.id);state.cursor=nextCursor;state.lastClosedProgress=event.id;checkpoint();continue;
+      }
       if(autoKind&&state.lastAutoContinue?.kind!==autoKind){
         const inspection=event.kind==='waiting'?completionNow():{ready:[]};
         await sendAndRead(binding.executorId,autoContinuePrompt(autoKind,event),'auto-'+event.id);
@@ -1626,9 +1752,6 @@ async function watch() {
       }
       delete state.lastAutoContinue;
       if (event.kind === 'progress') {
-        if(require('./watch-flow.cjs').closed(run,binding,state,event)){
-          state.seen.push(turn.id);state.cursor=nextCursor;state.lastClosedProgress=event.id;checkpoint();continue;
-        }
         const repeated = event.needsSupervisor?2:state.lastProgressAction === event.nextAction ? (state.repeatedProgress || 0) + 1 : 1;
         state.lastProgressAction = event.nextAction;
         state.repeatedProgress = repeated;
@@ -1653,11 +1776,11 @@ async function watch() {
       if(await recheckDeferred())continue;
       if(!paused){
         const completion=completionNow();
-        if(!completion.blocked&&(completion.ready.length||state.progressWait&&(state.progressWait.immediate||Date.now()>=state.progressWait.deadline&&!completion.observable))&&await resumeExecution(completion))continue;
+        if(!completion.blocked&&(completion.ready.length||state.progressWait&&(state.progressWait.diagnose||state.progressWait.immediate||Date.now()>=state.progressWait.deadline&&!completion.observable))&&await resumeExecution(completion))continue;
       }
       // An executor's own pace no longer silences the supervisor (Jay 2026-10-07): silence, an overdue or
       // unbaselined package, a stalled test process, a blocked command and repeated failures each start a check.
-      const hadCheckedWait=Boolean(state.checkedWait),found=paused?null:clock.check(run,binding,state,turnEndReads>0),silent=paused?false:progressDue(state);
+      const hadCheckedWait=Boolean(state.checkedWait),found=paused?null:clock.check(run,binding,state,turnEndReads>0),silent=paused?false:progressDue(state,Date.now(),run);
       // A wait that just ended leaves one line in the run whether or not it is reviewed (checked-wait.cjs).
       if(hadCheckedWait&&!state.checkedWait)checkedWait.logRelease(run,state);
       if(silent||found){
@@ -1696,7 +1819,13 @@ async function watch() {
     }
   } finally {
     if (ownsLock) {
-      state.endedAt = now();checkpoint();
+      // A run that was stopped or accepted gets no later round to deliver the skill's error log, so Jay hears once of
+      // what is left. skill-issues.cjs watchEnded reads whether the run has ended. Nothing here may keep the page and
+      // lock below from being written and released.
+      if(!binding.lane)try{await require('./skill-issues.cjs').watchEnded(run,binding);}catch{}
+      // The page is written once more as the watcher ends, so it says the watch has stopped (r4_e2e E2E-3, older runs
+      // too since r5 R5-CD-2).
+      state.endedAt = now();writeDashboard(false);checkpoint();
       try {
         if (read(lockPath).pid === process.pid) fs.unlinkSync(lockPath);
       } catch {}

@@ -107,20 +107,22 @@ function main(command, run, inputFile, output) {
       required(input.purpose==='formal' && ['id','workPackage','criterionId','caseId','revision'].every(k=>string(input[k])), 'Formal request needs attempt, package, criterion, case and revision IDs');
       required(input.revision===progress.revision,'Candidate revision has changed');
       const pkg=snapshot.packages.inFlight.find(p=>p.id===input.workPackage);
+      if(binding.workflowRevision===4)required(string(pkg?.handle),'正式測試需先登記派工身分');
       required(pkg?.testKind==='formal' && pkg.acceptanceIds?.includes(input.criterionId) && pkg.caseIds?.includes(input.caseId),'Register the in-flight formal package with its criterion and case first');
       validatePackage(pkg,progress.items);
       checkMappings([pkg],state);
       const receiptCase = nativeCase(pkg,input.caseId);
       required(input.receiptCase === undefined || input.receiptCase===receiptCase, 'Requested native case differs from registered mapping');
       required(input.preflight === undefined || isDeepStrictEqual(pkg.preflight,input.preflight), 'Preflight differs from the one registered with dispatch');
-      if (entry) required(!entry.finished && receiptCase===entry.permit.receiptCase &&
+      const identity=binding.workflowRevision===4?{executor:pkg.handle,attempt:pkg.attemptId??null,commit:pkg.commit??null}:undefined;
+      if (entry) required(isDeepStrictEqual(entry.permit.identity,identity)&&!entry.finished && receiptCase===entry.permit.receiptCase &&
         ['workPackage','criterionId','caseId','revision','purpose'].every(k=>input[k]===entry.permit[k]),'Attempt ID already used');
       required(!rows.some(r=>r.kind==='attempt' && r.id===input.id),'Attempt ID already recorded');
       required(!state.permits.some(r=>!r.finished && r!==entry && sameCase(r.permit,input)), 'A previous launch for this case is awaiting its receipt');
       eligible(rows,input.criterionId);
       const permit=entry?.permit || {id:input.id,workPackage:input.workPackage,criterionId:input.criterionId,caseId:input.caseId,
         revision:input.revision,receiptCase,suite:pkg.suite||'default',purpose:'formal',nonce:crypto.randomUUID(),runId:binding.executorId,
-        ...(pkg.target?{target:pkg.target,preflight:pkg.preflight}:{})};
+        ...(identity?{identity}:{}),...(pkg.target?{target:pkg.target,preflight:pkg.preflight}:{})};
       if (fs.existsSync(output)) required(isDeepStrictEqual(read(output),permit),'Permit output already belongs to another attempt');
       if (!entry) { state.permits.push({permit}); write(stateFile,state); }
       if (!fs.existsSync(output)) preserve(output,permit);
@@ -138,6 +140,13 @@ function main(command, run, inputFile, output) {
     const outcome=result.interrupted || result.cleanupOk===false || native==='STOPPED' ? 'BLOCKED' : native;
     const hash=crypto.createHash('sha256').update(JSON.stringify(receipt)).digest('hex');
     if (entry.finished) {required(entry.finished===hash,'Conflicting receipt for completed attempt');return {duplicate:true,id:p.id};}
+    if(binding.workflowRevision===4){
+      const active=snapshot.packages.inFlight.find(pkg=>pkg.id===p.workPackage&&pkg.testKind==='formal');
+      required(active&&progress.revision===p.revision&&p.runId===binding.executorId&&active.caseIds.includes(p.caseId)&&
+        active.acceptanceIds.includes(p.criterionId)&&nativeCase(active,p.caseId)===p.receiptCase&&
+        isDeepStrictEqual(p.identity,{executor:active.handle,attempt:active.attemptId??null,commit:active.commit??null}),
+        '遲到回執的工作包、版本、測題或執行者已變，保留原件待核，不掛到新派工');
+    }
     const directory=require('./lanes.cjs').taskFile(run,'formal-receipts');
     fs.mkdirSync(directory,{recursive:true,mode:0o700});
     const evidence=path.join(directory,p.nonce+'.json');

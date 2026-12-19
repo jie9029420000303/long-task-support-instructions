@@ -139,7 +139,7 @@ for(const [platform,scripts] of versions){
         const copy=path.join(outside,'jay.md');fs.copyFileSync(f.source,copy);
         assert.throws(()=>change(f,{answer:[{key:'r24',quote:'R24R21: A 兩個都重登',source:{path:copy,sha256:sha(copy)}}]}),/outside allowed roots/);
       }finally{fs.rmSync(outside,{recursive:true,force:true});}
-      assert.throws(()=>change(f,{answer:[{key:'r24',quote:'R24R21: B',source:{path:f.source,sha256:sha(f.source)}}]}),/quote is absent/);
+      assert.throws(()=>change(f,{answer:[{key:'r24',quote:'R24R21: B',source:{path:f.source,sha256:sha(f.source)}}]}),/存檔原文裡找不到這段引文/);
       change(f,{answer:[{key:'r24',choice:'A',quote:'R24R21: A 兩個都重登',source:{path:f.source,sha256:sha(f.source)}}]});
       change(f,{answer:[{key:'mail',choice:'B',quote:'B'}]});
       assert.throws(()=>change(f,{answer:[{key:'webhook',amendmentId:'AMEND-NONE'}]}),/Unknown amendment AMEND-NONE/);

@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 const fs=require('node:fs');
 const wp=require('./work-package.cjs');
+const reservations=require('./action-reservations.cjs');
 const contractState=require('./contract-state.cjs');
 const path=require('node:path');
-const {parse,planningBasis,planReview}=require('./dispatch-audit.cjs');
+const {parse,planningBasis,planReview,readSnapshot}=require('./dispatch-audit.cjs');
 const acceptance=require('./acceptance-audit.cjs');
 const formal=require('./formal-case.cjs');
 const rework=require('./rework.cjs');
@@ -11,7 +12,7 @@ const rework=require('./rework.cjs');
 const review=require('./guard.cjs').packageReview?.();
 const workerStart=review?require('./worker-start.cjs'):null;
 const LISTS=['ready','inFlight','returned','blocked','completed'];
-const USAGE='Usage: dispatch.cjs write ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | summary ABSOLUTE_RUN | reconcile ABSOLUTE_RUN | from-wp ABSOLUTE_RUN ABSOLUTE_STATE_DIR [--activity A] [--revision R] [--base ABSOLUTE_JSON] [--reviewed REASON] | mark ABSOLUTE_RUN ABSOLUTE_STATE_DIR PACKAGE_ID STATUS_JSON [--estimate MODEL[:OUTPUT_TOKENS[:TOOL_MINUTES]]] [same options] | collect ABSOLUTE_RUN ABSOLUTE_STATE_DIR PACKAGE_ID ABSOLUTE_RESULT_JSON [PACKAGE_ID ABSOLUTE_RESULT_JSON ...] [same options] | submit ABSOLUTE_RUN ABSOLUTE_STATE_DIR ABSOLUTE_MANIFEST PACKAGE_ID [PACKAGE_ID ...] (called by candidate.cjs)';
+const USAGE='Usage: dispatch.cjs template work|fix|test|review | reserve RUN STATE ID STATUS_JSON | launch RUN STATE ID ATTEMPT | cancel-reservation RUN ID ATTEMPT | resolve-start RUN ID DECISION_JSON | write ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | summary ABSOLUTE_RUN | reconcile ABSOLUTE_RUN | from-wp ABSOLUTE_RUN ABSOLUTE_STATE_DIR [--activity A] [--revision R] [--base ABSOLUTE_JSON] [--reviewed REASON] | mark ABSOLUTE_RUN ABSOLUTE_STATE_DIR PACKAGE_ID STATUS_JSON [--estimate MODEL[:OUTPUT_TOKENS[:TOOL_MINUTES]]] [same options] | collect ABSOLUTE_RUN ABSOLUTE_STATE_DIR PACKAGE_ID ABSOLUTE_RESULT_JSON [PACKAGE_ID ABSOLUTE_RESULT_JSON ...] [same options] | submit ABSOLUTE_RUN ABSOLUTE_STATE_DIR ABSOLUTE_MANIFEST PACKAGE_ID [PACKAGE_ID ...] (called by candidate.cjs)';
 
 // Work-package files are the bookkeeping (Jay 2026-10-15). In GDB v1.2.0 the main line spent 99 minutes and 506 turns
 // on records alone, rewriting snapshot JSON and a generator of its own by hand. Each wp/<id>.md carries one
@@ -22,14 +23,19 @@ const USAGE='Usage: dispatch.cjs write ABSOLUTE_RUN ABSOLUTE_INPUT_JSON | summar
 // are read the same way here, so prose such as "拋棄式 postgres:17（名稱加本包前綴）" is no claim. Reading every key:value
 // anywhere woke the WebRPA learning-mode supervisor 22 times on 12/02 for conflicts on 容器:無 and postgres:17.
 const NEGATIVE=new Set(['','-','無','none','n/a','na','null','disabled','禁止','not-used','not_use','not-use']);
-const KINDS={worktree:'worktree','工作區':'worktree',browser:'browser','瀏覽器':'browser',account:'account','帳號':'account',database:'database',db:'database',
-  '資料庫':'database','資料':'database',host:'test_environment','主機':'test_environment',test_environment:'test_environment',env:'test_environment',environment:'test_environment','測試環境':'test_environment'};
+const {KINDS}=wp;
 const NOTE=/(?:（[^（）]*）|\([^()]*\))(?=\s*(?:[、，,;；]|$))/g,CLAIM=/^([A-Za-z_\u4e00-\u9fff]+)[:：](\S+)$/u;
-const claims=text=>{
-  return section(text,'共用資源').split('\n').flatMap(line=>line.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/,'').replace(NOTE,'').split(/[、，,;；]/))
-    .map(part=>part.trim().replace(/^[`\s]+|[`\s。]+$/g,'').match(CLAIM)).filter(Boolean)
+function claims(text,id,v4=false){
+  const parts=section(text,'共用資源').split('\n').flatMap(line=>line.trim().replace(/^(?:[-*+]\s+|\d+[.)]\s+)/,'').replace(NOTE,'').split(/[、，,;；]/))
+    .map(part=>part.trim().replace(/^[\x60\s]+|[\x60\s。]+$/g,'')).filter(Boolean);
+  if(v4&&((text.match(/^\[共用資源\]/gm)||[]).length>1||parts.some(x=>/^(依賴|名額|容量|dependencies|capacity|uses)[:：]/i.test(x))))
+    throw Error(id+'：[共用資源] 僅一段，只放獨占，依賴寫在 [工作包] 表頭，名額用 capacity.resources 和 [狀態] uses');
+  if(id&&(!parts.length||parts.some(s=>!NEGATIVE.has(s.toLowerCase())&&!CLAIM.test(s))))throw Error(id+'：共用資源寫「種類:名稱」或「無」');
+  const declared=parts.map(part=>part.match(CLAIM)).filter(Boolean)
     .flatMap(([,prefix,value])=>value.split('|').map(item=>item.trim()).filter(item=>!NEGATIVE.has(item.toLowerCase())&&!item.startsWith('不'))
-      .map(item=>({key:prefix+':'+item,kind:KINDS[prefix]||KINDS[prefix.toLowerCase()]||'other'})));};
+      .map(item=>({key:prefix+':'+item,kind:KINDS[prefix.toLowerCase()]||'other'})));
+  return v4?wp.resourceClaims(declared):declared;
+}
 const listOf=text=>{const value=(text||'').trim();return !value||/^(無|none|-)$/i.test(value)?[]:value.split(/[、,，\s]+/).map(item=>item.trim()).filter(Boolean);};
 const section=(text,tag)=>(text.match(new RegExp('^\\['+tag+'\\]([\\s\\S]*?)(?=\\n\\[|\\n## |$(?![\\s\\S]))','m'))||[])[1]||'';
 // [可修改範圍]: one path per line, notes in brackets ignored, as scope-overlap.py reads it; a path inside the package's
@@ -46,16 +52,41 @@ function status(value,where){
   if(!state||typeof state!=='object'||!(LISTS.includes(state.list)||state.list==='archived'))throw Error(where+': status list must be one of '+LISTS.join(', ')+' or archived');
   return state;
 }
+// R6I-13 rule 1 (/root 2026-12-18). Where a package is registered, a new task stores every package's workspace base and a
+// test or review package's commit as the full commit acceptance.entryCommit resolves, so the sealed plan, test run and
+// receipt that copy it later meet one spelling. A legacy task, a full or non-hex value and a fix package's delivered
+// commit stay as written.
+function entryVersions(run,binding,item){
+  if(!item||typeof item!=='object')return item;
+  const at=field=>({id:item.id,field});
+  if(typeof item.workspace?.base==='string')item.workspace={...item.workspace,base:acceptance.entryCommit(run,binding,item.workspace.base,at('[工作區] base'))};
+  if(item.commit!==undefined&&[item.deliveryRole,item.purpose].some(role=>role==='test'||role==='review'))
+    item.commit=acceptance.entryCommit(run,binding,item.commit,at('[狀態] commit'));
+  return item;
+}
+// A delivered package is submitted as it was adopted at collect (#016): the collected commit, its own criteria, and for
+// each criterion at least one adopted evidence file cited with an unchanged hash.
+function citesAdopted(tracked,before,manifest,criteria){
+  const commit=manifest.source?.commit||manifest.source?.revision,cited=manifest.review?.evidence||{};
+  return Boolean(tracked.collectedAt&&tracked.commit&&tracked.commit===commit&&tracked.commit===before.commit&&criteria.length&&
+    criteria.every(c=>tracked.acceptanceIds?.includes(c)&&tracked.adoptedEvidence?.some(row=>
+      cited[c]?.includes(row.path)&&manifest.files.some(f=>f.path===row.path&&f.sha256===row.sha256))));
+}
 // 收包 (Jay 2026-10-29): taking a package back was four separate steps (status line, evidence, acceptance table,
 // snapshot), each a round of hand-written JSON. One result file now does all four: {"status":{list,...,evidence},
 // "acceptance":[{id,status,evidence,lastAttempt?}]}. Every path and ID is checked before anything is written.
 // A subagent's delivery also carries "verdict":{kind:adopt|fail|external,reason,criteria?} (rework.cjs).
-function collected(file){
+function collected(file,binding={}){
   let input;try{input=JSON.parse(fs.readFileSync(file,'utf8'));}catch(error){throw Error('RESULT_JSON: '+error.message);}
+  // A V4 receipt holds the collect fields only, the list the supervisor's activity check also reads (work-package
+  // collectResult): a misspelt or wrapped field is refused by name instead of passing unread (V4 F6).
+  const extra=binding.workflowVersion===11&&binding.workflowRevision===4?wp.unknownFields('收件檔',input,wp.COLLECT_FIELDS):'';
+  if(extra)throw Error(extra);
   const state=status(input?.status,'RESULT_JSON status');
   const updates=input.acceptance===undefined?[]:input.acceptance;
   if(!Array.isArray(updates))throw Error('RESULT_JSON acceptance must be a list of {id,status,evidence}');
-  const paths=[...(state.evidence||[]),...updates.flatMap(item=>item?.evidence||[])].filter(item=>typeof item==='string'&&item.startsWith('/'));
+  if(state.evidence!==undefined&&!Array.isArray(state.evidence))throw Error('status.evidence 須為字串陣列');
+  const paths=[...(state.evidence||[]),...(Array.isArray(state.resultEvidence)?state.resultEvidence:[]),...updates.flatMap(item=>item?.evidence||[])].filter(item=>typeof item==='string'&&item.startsWith('/'));
   const missing=paths.filter(item=>!fs.existsSync(item));
   if(missing.length)throw Error('RESULT_JSON evidence does not exist: '+missing.join(', '));
   return {input,state,updates,ruling:input.ruling,verdict:input.verdict,commit:input.commit};
@@ -121,7 +152,19 @@ function applyAcceptance(value,updates){
     if(update.lastAttempt)item.lastAttempt=update.lastAttempt;
   }
 }
-function packagesFrom(stateDir,overrides,strict=false){
+function instructions(text,record){
+  const tags=[...text.matchAll(/^\[驗證規格\]/gm)];
+  if(!tags.length)return;
+  if(tags.length>1)throw Error(record.id+'：[驗證規格] 重複，請保留唯一規格');
+  const raw=section(text,'驗證規格').trim();
+  if(!raw)throw Error(record.id+'：[驗證規格] 空白，須填一份 JSON 物件');
+  let spec;
+  try{spec=JSON.parse(raw);}catch{throw Error(record.id+'：[驗證規格] JSON 語法錯誤，限一個物件（可跨行）');}
+  if(record.instructions!==undefined&&!require('node:util').isDeepStrictEqual(record.instructions,spec))
+    throw Error(record.id+'：[狀態].instructions 與 [驗證規格] 衝突');
+  record.instructions=spec;
+}
+function packagesFrom(stateDir,overrides,strict=false,v4=false,previous,entry=item=>item){
   const dir=path.join(stateDir,'wp');
   const realDir=fs.realpathSync(dir);
   const files=fs.readdirSync(dir).filter(name=>name.endsWith('.md')).sort().map(name=>{const file=path.join(dir,name);
@@ -129,8 +172,15 @@ function packagesFrom(stateDir,overrides,strict=false){
   let deploymentTargets;
   const out=Object.fromEntries(LISTS.map(name=>[name,[]])),missing=[];
   for(const file of files){
-    const text=fs.readFileSync(file,'utf8'),over=(overrides||[]).find(item=>item.file===file),raw=over?over.state:tagLine(text,'狀態');
-    if(raw===null){missing.push(file);continue;}
+    const text=fs.readFileSync(file,'utf8'),over=overrides.find(item=>item.file===file);
+    if((text.match(/^\[狀態\]/gm)||[]).length>1)throw Error(file+'：[狀態] 重複');
+    let raw=over?over.state:tagLine(text,'狀態');
+    if(raw===null){
+      const known=Object.values(previous?.packages||{}).flat().some(p=>p.id===packageId(text,file));
+      if(!v4||known||!['from-wp','mark'].includes(command)){missing.push(file);continue;}
+      raw={list:'blocked',kind:'uninitialized'};
+      overrides.push({file,state:raw,initialized:true,text:'[狀態] '+JSON.stringify(raw)+'\n'+text});
+    }
     const {list,...extra}=status(raw,file);if(list==='archived')continue;
     const header=tagLine(text,'工作包')||'',ids=listOf(tagLine(text,'驗收條目'));
     const record={id:packageId(text,file),...extra,evidence:[file,...(extra.evidence||[])]};
@@ -139,16 +189,26 @@ function packagesFrom(stateDir,overrides,strict=false){
     if(tagLine(text,'區段動作'))record.segmentAction=tagLine(text,'區段動作');
     // [缺陷] names the smoke-test defects a fix package fixes (segment-tests.cjs deployCheck, v1.29.0).
     const defects=listOf(tagLine(text,'缺陷'));if(defects.length)record.defects=defects;
-    if(strict&&list==='inFlight'&&extra.handle!=='main'&&!String(extra.handle).startsWith('resource:')){
-      const parts=section(text,'共用資源').replace(NOTE,'').split(/[\n、，,;；]/).map(x=>x.trim().replace(/^[-*+]\s+|^\x60|\x60$/g,'')).filter(Boolean);
-      if(!parts.length||parts.some(s=>!NEGATIVE.has(s.toLowerCase())&&!CLAIM.test(s)))throw Error(record.id+'：共用資源寫「種類:名稱」或「無」');
-      if(!section(text,'可修改範圍').trim()||!section(text,'工作區').trim())throw Error(record.id+'：工作區與可修改範圍必填，唯讀寫無');
-      record.exclusiveResources=claims(text);
+    if(v4&&['ready','inFlight','blocked'].includes(list)&&!(list==='blocked'&&extra.kind==='uninitialized')||strict&&list==='inFlight'&&extra.handle!=='main'&&!String(extra.handle).startsWith('resource:')){
+      record.exclusiveResources=claims(text,record.id,v4);
+      if(list==='inFlight'&&(!section(text,'可修改範圍').trim()||!section(text,'工作區').trim()))throw Error(record.id+'：工作區與可修改範圍必填，唯讀寫無');
+      if(v4&&extra.exclusiveResources&&JSON.stringify(wp.resourceClaims(extra.exclusiveResources))!==JSON.stringify(record.exclusiveResources))
+        throw Error(record.id+'：[狀態] exclusiveResources 與 [共用資源] 宣告不同');
     }
     const editable=editableOf(text);
     if(editable.length||/^\[可修改範圍\]/m.test(text))record.editable=editable;
     if(section(text,'工作區'))record.workspace=wp.fromText(section(text,'工作區'));
-    if(tagLine(text,'驗證規格'))record.instructions=JSON.parse(tagLine(text,'驗證規格'));
+    instructions(text,record);
+    if(list==='inFlight'&&record.purpose!==undefined)wp.assignRole(record,true);
+    // The [狀態] line keeps the commit the snapshot stores, because collect compares the two as written. The [工作區]
+    // text stays as the person wrote it, since rewriting it would change the package file a reservation was made on.
+    const written=record.commit;entry(record);
+    if(record.commit!==written){
+      const state=over?over.state:{list,...extra};state.commit=record.commit;
+      const update=body=>body.replace(/^\[狀態\].*$/m,()=>'[狀態] '+JSON.stringify(state));
+      if(over)over.text=update(over.text);
+      else if(['from-wp','mark'].includes(command))overrides.push({file,state,text:update(text)});
+    }
     if(workerStart && list==='inFlight' && !record.baseline && !record.activeTurnId){
       const fromFile=workerStart.declared(tagLine(text,'baseline'));
       if(fromFile && (!record.startedAt || Date.parse(record.startedAt)===Date.parse(fromFile.startedAt)))record.baseline=fromFile;
@@ -183,7 +243,7 @@ function packagesFrom(stateDir,overrides,strict=false){
         record.preflight=JSON.parse(fs.readFileSync(preflight,'utf8').replace(/^\uFEFF/,''));
       }
     }
-    if(['ready','inFlight','blocked'].includes(list)&&!extra.exclusiveResources)record.exclusiveResources=claims(text);
+    if(['ready','inFlight','blocked'].includes(list)&&record.exclusiveResources===undefined)record.exclusiveResources=claims(text);
     if(['ready','inFlight','blocked'].includes(list)&&!extra.dependencies)record.dependencies=listOf((header.match(/依賴\s*[：:]\s*([^；;]*)/)||[])[1]);
     if(list==='ready'){
       if(record.independent===undefined)record.independent=true;if(record.safe===undefined)record.safe=true;}
@@ -201,10 +261,9 @@ function trustedPackageDir(binding,stateDir){
   return dir;
 }
 function build(run,binding,stateDir,options,overrides,packageDir){
-  const file=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
-  const previous=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{},base=options.base?JSON.parse(fs.readFileSync(options.base,'utf8')):{};
+  const previous=readSnapshot(run,binding,true)||{},base=options.base?JSON.parse(fs.readFileSync(options.base,'utf8')):{};
   if(!previous.capacity&&!base.capacity)throw Error('The first snapshot needs --base ABSOLUTE_JSON with capacity (and acceptance when this run tracks it)');
-  const packages=packagesFrom(stateDir,overrides,binding.workflowVersion===11);
+  const packages=packagesFrom(stateDir,overrides,binding.workflowVersion===11,binding.workflowRevision===4,previous,item=>entryVersions(run,binding,item));
   // Defaults keep missed dispatch visible: nothing in flight reads as waiting, so ready work still raises a review.
   const activity=options.activity||(packages.inFlight.length?'working':packages.returned.some(item=>!item.integrated)?'integrating':'waiting');
   return {...previous,...base,schemaVersion:1,executorId:binding.executorId,planningRevision:options.revision||base.planningRevision||previous.planningRevision||'wp',
@@ -230,7 +289,7 @@ function checked(run,binding,value){
       if(unknown.length)throw Error('工作包 '+item.id+' 的 [驗收條目] 只能寫現行契約的條文 ID，這些不是：'+unknown.join('、')+'。區段代號寫在 [區段]，說明文字寫在其他行');
     }
   }
-  if(value.acceptance)acceptance.validate(value.acceptance,contractState.effective(run,binding));
+  if(value.acceptance)acceptance.validate(value.acceptance,contractState.effective(run,binding),run);
   else if(binding.dispatchAudit?.acceptance||fs.existsSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl')))throw Error('Acceptance progress is missing from the current snapshot');
   return value;
 }
@@ -239,24 +298,25 @@ function reviewed(run,value,binding,reason){
     value.planningReview={basis:planningBasis(binding,run),reason,at:new Date().toISOString()};}
   return value;
 }
-let lock;
+let lock,wrote=false;
 function acquire(run){
   if(lock)return;
   const lockFile=path.join(run,'dispatch-write.lock');
   try{fs.writeFileSync(lockFile,JSON.stringify({pid:process.pid,at:new Date().toISOString()})+'\n',{flag:'wx'});lock=lockFile;}catch(error){if(error.code==='EEXIST')throw Error('Dispatch writer is active or recovery is required: inspect '+lockFile+' and retry the same attempt IDs after the owner exits');throw error;}
 }
-function save(run,binding,value){
+function save(run,binding,value,overrides=[]){
   const output=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),temporary=output+'.tmp-'+process.pid;
   acquire(run);
-  const previous=fs.existsSync(output)?JSON.parse(fs.readFileSync(output,'utf8')):null;
+  const previous=readSnapshot(run,binding,true);
   if(workerStart){workerStart.fill(value,previous,binding,run);parse(value,binding);}
+  require('./segment-actions.cjs').dispatchCheck(run,value,previous);
   if(command==='write')wp.preflight(run,binding,value,previous);
   validateGlmAdoptions(value,previous,binding);
   review?.validateSnapshot(value,previous,run,binding);
-  require('./segment-actions.cjs').dispatchCheck(run,value,previous);
   formal.dispatchCheck(run,value,previous);
   rework.dispatchCheck(run,value,previous);
   require('./efficiency.cjs').dispatchCheck(run,value,previous);
+  const confirm=reservations.validate(run,binding,value,previous,command);
   acceptance.record(run,value.acceptance,output,value.packages,value.acceptance?.change?contractState.effective(run,binding):null);
   if(value.acceptance)acceptance.mirror(run,value);
   const ledger=new Map(rework.status(run).map(r=>[r.criterionId,r.directions]));
@@ -266,43 +326,68 @@ function save(run,binding,value){
   }
   fs.writeFileSync(temporary,JSON.stringify(value,null,2)+'\n',{flag:'wx'});
   fs.renameSync(temporary,output);
+  // The snapshot goes before the reservations' registeredAt. machine.cjs otherRuns reads the reservations first, so a
+  // registration between its two reads counts the seat twice and never loses it (r9 R9P-2).
+  confirm?.();
   // A short line per write, so a finished run shows when work waited while packages were ready or criteria open.
-  const ids=list=>(list||[]).map(item=>item.id);
-  // writer: which conversation wrote it (2026-11-22 a subagent's writes read as the mainline's in its own audit).
-  const {thread,session}=rework.caller();
-  fs.appendFileSync(path.join(run,'dispatch-history.jsonl'),JSON.stringify({at:new Date().toISOString(),writer:{thread,session},planningRevision:value.planningRevision,activity:value.activity,
-    capacity:value.capacity?.verified,ready:ids(value.packages.ready),inFlight:(value.packages.inFlight||[]).map(item=>({id:item.id,handle:item.handle})),blocked:ids(value.packages.blocked),
-    openCriteria:(value.acceptance?.items||[]).filter(item=>!['PASS','EXCLUDED'].includes(item.status)).map(item=>item.id)})+'\n');
+  const hook=require('./telemetry-hook.cjs');
+  hook.append(path.join(run,'dispatch-history.jsonl'),JSON.stringify(hook.line(run,binding,value,overrides,new Date().toISOString()))+'\n');
   return output;
 }
 const args=process.argv.slice(2),[command,runArg]=args;
 const flag=name=>{const at=args.indexOf('--'+name);return at>=0?args[at+1]:undefined;};
 try{
+  if(command==='template'){
+    console.log(JSON.stringify(wp.template(runArg),null,2));
+    return;
+  }
   const absolute=value=>path.isAbsolute(value||'');
   const positional=args.filter((value,at)=>!value.startsWith('--')&&!(at>0&&args[at-1].startsWith('--')));
-  const valid={'resume-observed':workerStart&&absolute(positional[2])&&positional.length===5,write:absolute(positional[2]),summary:true,reconcile:true,'from-wp':absolute(positional[2]),mark:absolute(positional[2])&&positional[3]&&positional[4],
+  const preparing=command==='reserve'||command==='launch';
+  const valid={reserve:absolute(positional[2])&&positional.length===5,launch:absolute(positional[2])&&positional.length===5,
+    'cancel-reservation':positional.length===4,'resolve-start':positional.length===4,'resume-observed':workerStart&&absolute(positional[2])&&positional.length===5,write:absolute(positional[2]),summary:true,reconcile:true,'from-wp':absolute(positional[2]),mark:absolute(positional[2])&&positional[3]&&positional[4],
     collect:absolute(positional[2])&&positional.length>=5&&positional.length%2===1&&positional.slice(3).every((value,at)=>at%2?absolute(value):Boolean(value)),
     submit:absolute(positional[2])&&absolute(positional[3])&&positional.length>=5}[command];
   if(!valid||!absolute(runArg)||(flag('base')!==undefined&&!absolute(flag('base'))))throw Error(USAGE);
   // Only the execution mainline writes dispatch state (Jay 2026-11-23「4這一版就做」); the prompt line telling a
   // subagent what it is stays as a reminder, the tool is the stop.
-  if(!['summary','reconcile'].includes(command))rework.mainlineOnly('改派工狀態（'+command+'）');
   const run=path.resolve(runArg),binding=JSON.parse(fs.readFileSync(path.join(run,'binding.json'),'utf8'));
+  // Launch permits exist only under workflowRevision 4. A legacy run keeps v1.33.0's mark and collect. A V4 package that
+  // continues takes a new permit; resume-observed would put it back in flight without one.
+  if(['reserve','launch','cancel-reservation','resolve-start'].includes(command)&&!reservations.managed(run,binding))
+    throw Error('舊案（未啟用 workflowRevision 4）不用預留與啟動許可，照原流程以 mark 登記在途、collect 收件');
+  if(command==='resume-observed'&&reservations.managed(run,binding))
+    throw Error('V4 案件不用 resume-observed。已收件的包要原代理續做：reserve 的 STATUS 填原 handle，launch 後請它在新回合的第一個工具呼叫執行讀回指令，再 mark。代理已自行開工時先查 reconcile，照 next 用 resolve-start 處理');
+  if(!['summary','reconcile'].includes(command)){
+    rework.mainlineOnly('改派工狀態（'+command+'）');
+    if(binding.workflowRevision===4){
+      const caller=binding.platform==='codex'?process.env.CODEX_THREAD_ID:
+        binding.platform==='claude-code'?process.env.CLAUDE_SESSION_ID:null;
+      if(!caller||caller!==binding.executorId)throw Error('派工 '+command+' 僅限本線登記的執行對話，請由原主線核對與接手');
+    }
+  }
   if(!binding.dispatchAudit?.enabled&&!fs.existsSync(path.join(run,'DISPATCH_AUDIT')))throw Error('Dispatch auditing is not attached to this run');
     // Staggered starts: when this machine sets "stagger" (machine.cjs), marking a subagent in flight waits here, before
     // the write lock, so the delay costs no model turn and blocks no other dispatch command.
     const machine=require('./machine.cjs');let staggeredMs=0;
     // A package already in flight under the same handle (a new baseline for its next stage) is not a start.
-    const starting=command==='mark'&&(()=>{const state=status(positional[4],'STATUS_JSON');
+    const starting=command==='launch'||command==='mark'&&!reservations.managed(run,binding)&&(()=>{const state=status(positional[4],'STATUS_JSON');
       if(state.list!=='inFlight'||state.handle==='main'||String(state.handle||'').startsWith('resource:'))return false;
-      try{return !JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')).packages.inFlight.some(item=>item.id===positional[3]&&item.handle===state.handle);}catch{return true;}})();
+      try{return !readSnapshot(run,binding).packages.inFlight.some(item=>item.id===positional[3]&&item.handle===state.handle);}catch{return true;}})();
     if(starting){staggeredMs=machine.staggerWait(run);if(staggeredMs>0)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,staggeredMs);}
-  if(command==='summary'){const snapshot=checked(run,binding,JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')));
+  if(command==='summary'){const snapshot=checked(run,binding,readSnapshot(run,binding));
     console.log(JSON.stringify(acceptance.summarize(run,snapshot.acceptance)));}
-  else if(command==='reconcile'){const snapshot=checked(run,binding,JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8')));
+  else if(command==='reconcile'){const snapshot=checked(run,binding,readSnapshot(run,binding));
     console.log(JSON.stringify(planReview(snapshot,binding,run)));}
-  else require('./lanes.cjs').withTaskLock(require('./lanes.cjs').taskRun(run),'workspaces.lock',()=>{
-  if(command==='write'){const value=checked(run,binding,reviewed(run,JSON.parse(fs.readFileSync(positional[2],'utf8')),binding,flag('reviewed')));
+  // dispatch-write.lock is removed before workspaces.lock is let go, the reverse of taking them. Removed after it, the
+  // next writer queued on workspaces.lock could still find it and stop with "recovery is required" (r9 R9P-3). A writer
+  // that dies inside leaves it behind for that recovery, as before. wrote keeps the telemetry capture for every writer.
+  else require('./lanes.cjs').withTaskLock(require('./lanes.cjs').taskRun(run),'workspaces.lock',()=>{try{
+  if(command==='cancel-reservation')return console.log(JSON.stringify(reservations.cancel(run,binding,positional[2],positional[3])));
+  if(command==='resolve-start')return console.log(JSON.stringify(reservations.resolve(run,binding,readSnapshot(run,binding),positional[2],positional[3])));
+  if(command==='write'){const input=JSON.parse(fs.readFileSync(positional[2],'utf8'));
+    for(const item of Object.values(input?.packages||{}).flat())entryVersions(run,binding,item);
+    const value=checked(run,binding,reviewed(run,input,binding,flag('reviewed')));
     console.log(JSON.stringify({written:true,path:save(run,binding,value),planningRevision:value.planningRevision,reconciliation:planReview(value,binding,run)}));}
   else{
     const stateDir=path.resolve(positional[2]),options={activity:flag('activity'),revision:flag('revision'),base:flag('base')};
@@ -310,10 +395,9 @@ try{
     acquire(run);
     const overrides=[],updates=[],counted=[],submittedSegments=[];
     const reviewScope=require('./submission-review.cjs');
-    const priorSnapshot=path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json');
-    const previous=fs.existsSync(priorSnapshot)?JSON.parse(fs.readFileSync(priorSnapshot,'utf8')):null;
+    const previous=readSnapshot(run,binding,true);
     if(command==='resume-observed'){
-      const snapshot=JSON.parse(fs.readFileSync(path.join(run,binding.dispatchAudit?.snapshot||'dispatch.json'),'utf8'));
+      const snapshot=readSnapshot(run,binding);
       const [threadId,turnId]=positional.slice(3);
       const agents=require('./pace.cjs').agentRuns(binding);
       const agent=agents.find(a=>a.id===threadId && a.turnId===turnId);
@@ -339,11 +423,15 @@ try{
       console.log(JSON.stringify({written:false,replayed:true,event:'LONG_TASK_EVENT '+JSON.stringify(priorEvent)}));
       return;
     }
-    if(command==='mark'||command==='collect'||command==='submit'){
+    if(preparing||command==='mark'||command==='collect'||command==='submit'){
+      if(preparing){
+        if(options.base)throw Error('預留及啟動沿用現行快照，不接受 --base');
+        positional[4]=JSON.stringify(reservations.prepare(run,command,positional[3],positional[4]));
+      }
       const dir=path.join(stateDir,'wp');
       const pairs=command==='collect'?positional.slice(3):command==='submit'?positional.slice(4).flatMap(id=>[id,null]):[positional[3],positional[4]];
       for(let at=0;at<pairs.length;at+=2){
-        const id=pairs[at],result=command==='collect'?collected(pairs[at+1]):command==='submit'?{state:null,updates:[]}:{state:estimated(binding,status(pairs[at+1],'STATUS_JSON'),flag('estimate')),updates:[]};
+        const id=pairs[at],result=command==='collect'?collected(pairs[at+1],binding):command==='submit'?{state:null,updates:[]}:{state:estimated(binding,status(pairs[at+1],'STATUS_JSON'),flag('estimate')),updates:[]};
         if(!/^[A-Za-z0-9_-]+$/.test(id))throw Error('Invalid work-package ID');
         const wpFile=[path.join(dir,id+'.md'),...fs.readdirSync(dir).filter(name=>name.endsWith('.md')).sort().map(name=>path.join(dir,name))]
           .find(file=>fs.existsSync(file)&&path.dirname(fs.realpathSync(file))===packageDir&&packageId(fs.readFileSync(file,'utf8'),file)===id);
@@ -351,11 +439,60 @@ try{
         if(overrides.some(item=>item.file===wpFile))throw Error('Work package '+id+' is named twice in one collect');
         const text=fs.readFileSync(wpFile,'utf8'),before=JSON.parse(tagLine(text,'狀態')||'{}');
         const tracked=Object.values(previous?.packages||{}).flat().find(item=>item.id===id);
+        if(command==='collect'&&binding.workflowRevision===4&&tracked?.attemptId){
+          // A new task's result names the attempt it delivers. One naming another attempt or none is late, also once the
+          // package left flight: a withdrawn or void attempt, or one collected before, never delivers over the one it holds.
+          // A legacy run collects as v1.33.0 did, also when its own STATUS carried an attemptId field (r6 R6P-3).
+          if(!result.ruling&&result.input.attemptId!==tracked.attemptId){
+            // Neither refusal prints the attempt the package holds now, so a stale result is not relabelled from it.
+            const named=result.input.attemptId;
+            throw Error(named==null||named===''?id+' 的結果檔沒有寫 attemptId。新案的結果檔頂層要寫產出這份交件的那次派工的 attemptId（見那次派工的回執），補上後重跑 collect。那次派工已撤回或作廢時，這份交件不會被採用':
+              '遲到交件，'+id+' 的結果檔寫的 attemptId '+JSON.stringify(named)+' 屬於已撤回、作廢或先前收過的那次派工，這份交件不採用，這包目前的派工照常進行');
+          }
+          result.state.attemptId=tracked.attemptId;
+        }
+        if(result.state?.list==='inFlight'&&result.state.purpose!==undefined)wp.assignRole(result.state,true);
+        // The records collect and submit made stay on the package. A ruling's result file names status and ruling only:
+        // applying it clears the submitted version and its time and keeps every other record (r4 E2E-2), and an adopted
+        // fix package keeps the commit its receipt registered (r5 A5-D1, below).
+        if(binding.workflowRevision===4&&tracked&&result.state){
+          for(const key of ['testRun','testHistory','adoptedEvidence','registration','submission','submittedAt']){
+            if(result.state[key]!==undefined&&!require('node:util').isDeepStrictEqual(result.state[key],tracked[key]))
+              throw Error(id+'：不能改寫原收件紀錄 '+key);
+            if(tracked[key]!==undefined)result.state[key]=tracked[key];
+          }
+          if(result.ruling)delete result.state.submittedAt;
+          if(!result.ruling&&before.list==='inFlight'&&command==='collect'&&result.verdict?.kind!=='format')delete result.state.adoptedEvidence;
+        }
+        if(command==='collect'&&before.list==='inFlight'&&tracked&&binding.workflowRevision===4){
+          if(!previous.packages.inFlight.includes(tracked)||['handle','deliveryRole','purpose','commit','attemptId'].some(k=>before[k]!==tracked[k]))
+            throw Error(id+'：原派工與工作包狀態不符，先核對原件');
+          if(result.state.handle!==undefined&&result.state.handle!==before.handle)throw Error(id+'：收件 handle 與原派工不同');
+        }
+        if(command==='mark'&&binding.workflowRevision===4&&result.state.list==='archived'){
+          // A reservation still open on the package is settled first, by the step reconcile names for it.
+          const held=['blocked','ready'].includes(before.list)&&reservations.pending(run).find(r=>r.id===id);
+          if(held)throw Error(id+' 還有未收回的預留（attemptId '+held.attemptId+'）。撤回工作包前先查 reconcile，照這筆的 next 撤回預留或釋放許可');
+          if(!['blocked','ready'].includes(before.list)||before.attemptId||!result.state.reason?.trim())
+            throw Error('未啟動的登記失誤須填 reason 撤回；已派出的工作包請用 collect 對帳');
+          result.state={...before,...result.state,withdrawnAt:new Date().toISOString()};
+        }
         if(submission){
-          if(['completed','archived'].includes(before.list))throw Error('送審：'+id+' 已是 '+before.list+'，不能登記送審版本；改登記仍在進行的工作包，或先開新的工作包');
-          const requested=JSON.parse(fs.readFileSync(submission.manifest,'utf8')).review;
-          const criteria=requested?.packageCriteria?.[id]||before.acceptanceIds||listOf(tagLine(text,'驗收條目'));
+          if(before.list==='archived'||before.list==='completed'&&binding.workflowRevision!==4)throw Error('送審：'+id+' 已是 '+before.list+'，不能登記送審版本；改登記仍在進行的工作包，或先開新的工作包');
+          const manifest=JSON.parse(fs.readFileSync(submission.manifest,'utf8'));
+          const criteria=manifest.review?.packageCriteria?.[id]||before.acceptanceIds||listOf(tagLine(text,'驗收條目'));
           result.state={...before,submission:{...submission,criteria},submittedAt:before.submission?.revision===submission.revision?before.submittedAt:new Date().toISOString()};
+          // The first submission of a completed package and every later one that repeats a criterion already sent from
+          // it (pending, or named in an applied ruling) cite the same adopted delivery.
+          const sent=new Set([...(before.submission?.criteria||[]),...(before.appliedRulings||[]).flatMap(r=>[...(r.accepted||[]),...(r.failed||[]),...(r.remaining||[])])]);
+          const resend=before.list==='returned'&&before.integrated&&tracked?.adoptedEvidence&&criteria.some(c=>sent.has(c));
+          if((before.list==='completed'||resend)&&(!previous?.packages[before.list]?.includes(tracked)||!citesAdopted(tracked,before,manifest,criteria)))
+            throw Error(resend?'送審：'+id+' 再送已送過的條文，原件或版本與收件時採用的交件不同；改過的原件要重新派工收件（collect）或另開工作包重驗後再送':
+              '送審：'+id+' 已完成，須對應原採用交件的版本、條文與證據');
+          if(before.list==='completed'){
+            result.state.list='returned';result.state.integrated=true;
+            result.state.resultEvidence=tracked.adoptedEvidence.map(r=>r.path);
+          }
           submittedSegments.push(before.segment||tagLine(text,'區段'));
         }
         if(result.state.appliedRulings && JSON.stringify(result.state.appliedRulings)!==JSON.stringify(before.appliedRulings))throw Error('Use collect with the delivered ruling');
@@ -383,14 +520,36 @@ try{
           // appear to be its independent reviewer. The returned report must also be named among the package evidence.
           if(before.handle&&(before.deliveryRole||result.commit))result.state.handle=before.handle;
           if(before.deliveryRole){
+            if(binding.workflowRevision===4&&result.verdict?.kind==='adopt'&&!result.commit&&!result.state.commit)
+              throw Error(id+'：採用測試或審碼結果須明列收回 commit');
             if(!['test','review'].includes(before.deliveryRole)||!before.commit)throw Error('派測與獨立審碼的工作包須先登記 deliveryRole 及 commit');
-            if(result.commit&&before.commit!==result.commit)throw Error('派工候選與收回候選不符');
+            // Either spelling has to name the dispatched commit. The package keeps the registered text, the version its
+            // sealed plan, test run and work-package receive compare. A V4 dispatch registers the workspace base, the
+            // full commit its read-back checked.
+            for(const value of [result.commit,result.state.commit]){
+              if(value!==undefined){acceptance.matchCommit(run,binding,{id,registered:before.commit,submitted:value,lead:'派工登記的提交是'});result.commit=before.commit;}
+            }
             result.state.deliveryRole=before.deliveryRole;result.state.commit=before.commit;
           }
-          const defects=listOf(tagLine(text,'缺陷')),commit=typeof result.commit==='string'&&result.commit.trim();
-          if(defects.length&&['returned','completed'].includes(result.state.list)&&!['fail','external'].includes(result.verdict?.kind)&&!commit)
+          const defects=listOf(tagLine(text,'缺陷')),fix=defects.length||before.purpose==='fix';
+          let commit=typeof result.commit==='string'&&result.commit.trim();
+          // The receipt that adopted a fix package from its agent (adoptedEvidence) already checked and registered the
+          // delivered commit, and keepAssigned below carries it. A V4 ruling keeps that commit: the result file may leave
+          // it out and may not name another one (r5 A5-D1). It may name the same one in any spelling the task repo resolves
+          // to it, through the same match as a test or review package, and the package then keeps the full commit (r6 R6-CD-2).
+          const owner=tracked||before,registered=fix&&binding.workflowRevision===4&&result.ruling&&owner.adoptedEvidence?.length&&
+            typeof owner.commit==='string'&&owner.commit.trim();
+          if(registered){
+            const same=value=>acceptance.matchCommit(run,binding,{id,registered,submitted:value,lead:'套用裁決時，修正包沿用收件採用時登記的提交',
+              copy:'結果檔不寫 commit，或照抄 '});
+            if(commit)commit=same(commit);
+            if(result.state.commit)result.state.commit=same(result.state.commit);
+          }
+          if(fix&&['returned','completed'].includes(result.state.list)&&!['fail','external','registration'].includes(result.verdict?.kind)&&!commit&&!registered)
             throw Error('收件 '+id+'：修正包（[缺陷] '+defects.join('、')+'）採用時，結果檔要寫 "commit":"交件的提交"');
-          if(commit)result.state.commit=commit;
+          // R6I-13 rule 1: a new task stores the full commit a fix package delivered, as a ruling does above, so test-batch.cjs
+          // candidate() and deploy-check meet one spelling. The result file stays as the agent wrote it.
+          if(commit)result.state.commit=fix?acceptance.entryCommit(run,binding,commit,{id:'收件 '+id,field:'結果檔的 commit',next:'改結果檔的 commit 後重新 collect'}):commit;
         }
         if(hasGlm(result.state)&&result.verdict?.kind==='adopt'){
           const delivery={...result.state,id,acceptanceIds:listOf(tagLine(text,'驗收條目'))};
@@ -402,13 +561,22 @@ try{
           result.state.independentAcceptancePackage??=before.independentAcceptancePackage;
           result.state.glmAcceptance=before.glmAcceptance;
         }
+        // A V4 collect, received, integrated or ruled, keeps what the dispatch assigned unless the result writes it (r4 19-2).
+        if(binding.workflowRevision===4&&command==='collect')wp.keepAssigned(result.state,tracked||before);
         if(command==='collect'&&!result.ruling&&before.list==='inFlight'&&before.handle!=='main'&&!String(before.handle).startsWith('resource:')){
           wp.receive(run,binding,tracked||before,result);
         }
         if(command==='collect'&&fromSubagent(before,result))
           counted.push(...rework.verdictRows(run,binding,{id,verdict:result.verdict,before,tagIds:listOf(tagLine(text,'驗收條目')),handle:before.handle}));
+        if(binding.workflowRevision===4&&command==='collect'&&!result.ruling&&result.verdict?.kind==='adopt'&&before.list==='inFlight'){
+          const files=[...new Set([...(result.state.evidence||[]),...(Array.isArray(result.state.resultEvidence)?result.state.resultEvidence:[])])];
+          result.state.adoptedEvidence=files.filter(f=>typeof f==='string'&&path.isAbsolute(f)&&
+            binding.allowedRoots.some(root=>require('./guard.cjs').inside(fs.realpathSync(f),fs.realpathSync(root)))&&fs.statSync(f).isFile())
+            .map(file=>({path:file,sha256:require('./guard.cjs').hash(file)}));
+        }
         const line='[狀態] '+JSON.stringify(result.state);
-        overrides.push({file:wpFile,state:result.state,collectedId:id,
+        overrides.push({file:wpFile,state:result.state,collectedId:id,submitting:Boolean(submission||result.ruling),
+          ...(command==='collect'&&!result.replayed&&result.verdict?{verdict:{pkg:id,kind:result.verdict.kind,at:result.state.collectedAt,acceptanceIds:result.state.acceptanceIds||tracked?.acceptanceIds||[]}}:{}),
           text:/^\[狀態\].*$/m.test(text)?text.replace(/^\[狀態\].*$/m,()=>line):/^\[工作包\].*$/m.test(text)?text.replace(/^\[工作包\].*$/m,match=>match+'\n'+line):line+'\n'+text});
         updates.push(...result.updates);
       }
@@ -424,47 +592,58 @@ try{
         if(criteria.some(id=>!segment.criteria.includes(id)))throw Error('工作包的送審條文不屬於這次區段');
         segmentOf={segment:segment.id,criteria};}}
     // Validate the whole snapshot before touching any package file, so a rejected change leaves everything as it was.
-    const draft=build(run,binding,stateDir,options,overrides,packageDir);applyAcceptance(draft,updates);reviewed(run,draft,binding,flag('reviewed'));
+    const draft=build(run,binding,stateDir,options,overrides,packageDir);
+    if(binding.workflowRevision===4&&draft.acceptance&&updates.length)
+      acceptance.validate(draft.acceptance,contractState.effective(run,binding),run);
+    applyAcceptance(draft,updates);reviewed(run,draft,binding,flag('reviewed'));
     const notes=review && command==='collect'?require('./review-followup.cjs').collectionNotes(run).filter(n=>!draft.readCollectionNotes?.includes(n.eventId)):[];
     if(notes.length)draft.readCollectionNotes=[...(draft.readCollectionNotes||[]),...notes.map(n=>n.eventId)];
     workerStart?.fill(draft,previous,binding,run);
     const value=checked(run,binding,draft);
-    wp.preflight(run,binding,value,previous,command==='collect'?overrides.map(i=>i.collectedId):[]);
+    require('./segment-actions.cjs').dispatchCheck(run,value,previous);
+    wp.preflight(run,binding,value,previous,command==='collect'?overrides.map(i=>i.collectedId):[],overrides.filter(i=>i.submitting).map(i=>i.collectedId));
     validateGlmAdoptions(value,previous,binding);
     review?.validateSnapshot(value,previous,run,binding);
-    require('./segment-actions.cjs').dispatchCheck(run,value,previous);
-  formal.dispatchCheck(run,value,previous);
+    formal.dispatchCheck(run,value,previous);
     rework.dispatchCheck(run,value,previous);
     require('./efficiency.cjs').dispatchCheck(run,value,previous);
+    if(preparing){
+      const receipt=reservations.reserve(run,binding,value,previous,positional[3],overrides[0].state,command);
+      if(starting)machine.recordStart(run);
+      return console.log(JSON.stringify(receipt));
+    }
+    reservations.validate(run,binding,value,previous,command);
     let sectionBatches;
     if(submission){
       const manifest=JSON.parse(fs.readFileSync(submission.manifest,'utf8'));
       const ids=positional.slice(4), criteria=segmentOf?.criteria||[...new Set(overrides.flatMap(row=>row.state.submission.criteria))];
       if(manifest.review){
+        if(!segmentOf&&binding.workflowRevision===4)segmentOf={criteria};
         const scoped=reviewScope.scopeOf(value.packages,ids,manifest.review);
         reviewScope.checkManifest(run,binding,manifest,scoped);
       }
       sectionBatches=require('./lane-delivery.cjs').assertSubmission(run,manifest,criteria,value.packages);
-      acceptance.checkSubmission(run,binding,value,manifest.source,manifest.review?{criteria,intent:manifest.review.intent}:null);
+      acceptance.checkSubmission(run,binding,value,manifest.source,manifest.review?{criteria,intent:manifest.review.intent,evidenceOnly:manifest.review.evidenceOnly}:null);
     }
     for(const override of overrides){
-      if(override.state.list!=='inFlight'||override.state.baseline)continue;
+      if(override.state.list!=='inFlight')continue;
       const row=value.packages.inFlight.find(r=>r.evidence[0]===override.file);
-      if(row?.baseline){
-        override.state.baseline=row.baseline;
+      if(row?.baseline||row?.activeTurnId){
+        if(row.activeTurnId)override.state.activeTurnId=row.activeTurnId;
+        if(row.baseline)override.state.baseline=row.baseline;
         override.text=override.text.replace(/^\[狀態\].*$/m,()=>'[狀態] '+JSON.stringify(override.state));
       }
     }
     for(const item of overrides){const temporary=item.file+'.tmp-'+process.pid;fs.writeFileSync(temporary,item.text,{flag:'wx'});fs.renameSync(temporary,item.file);}
     const counts=Object.fromEntries(LISTS.map(name=>[name,value.packages[name].length]));
-    const written=save(run,binding,value);if(starting)machine.recordStart(run);
+    const written=save(run,binding,value,overrides);if(starting)machine.recordStart(run);
     if(submission){
       const manifest=JSON.parse(fs.readFileSync(submission.manifest,'utf8'));
       if(manifest.review)reviewScope.record(run,submission,manifest.review,sectionBatches);
     }
-    if(counted.length)fs.appendFileSync(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl'),counted.map(row=>JSON.stringify(row)).join('\n')+'\n');
+    if(counted.length)require('./telemetry-hook.cjs').append(require('./lanes.cjs').taskFile(run,'acceptance-history.jsonl'),counted.map(row=>JSON.stringify(row)).join('\n')+'\n');
     const rework_=counted.length?rework.status(run).filter(row=>counted.some(c=>c.criterionId===row.criterionId)):[];
-    console.log(JSON.stringify({written:true,path:written,planningRevision:value.planningRevision,activity:value.activity,packages:counts,reconciliation:planReview(value,binding,run),
+    console.log(JSON.stringify({written:true,path:written,planningRevision:value.planningRevision,activity:value.activity,packages:counts,initialized:overrides.filter(i=>i.initialized).map(i=>i.file),reconciliation:planReview(value,binding,run),
       ...(staggeredMs>0?{staggeredSeconds:Math.round(staggeredMs/1000)}:{}),
       ...(notes.length?{collectionNotes:notes}:{}),
       directions:value.packages.inFlight.filter(w=>w.directions).map(w=>({id:w.id,directions:w.directions})),
@@ -472,6 +651,9 @@ try{
       ...(rework_.length?{rework:rework_.map(r=>({criterionId:r.criterionId,failures:r.failures,held:r.held,next:r.next}))}:{}),
       ...(command==='collect'?{acceptance:updates.map(item=>({id:item.id,status:item.status}))}:{})}));
   }
-  });
+  }finally{if(lock){wrote=true;fs.unlinkSync(lock);lock=undefined;}}});
 }catch(error){console.error(error.message);process.exitCode=1;}
-finally{if(lock)fs.unlinkSync(lock);}
+finally{
+  // Cancelling or releasing a reservation frees a seat under workspaces.lock alone.
+  if(wrote||command==='cancel-reservation'||command==='resolve-start')require('./telemetry-hook.cjs').capture(runArg);
+}

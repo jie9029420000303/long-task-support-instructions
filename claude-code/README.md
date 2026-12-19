@@ -127,7 +127,7 @@
 
 對應 SPEC 不變量 12 與 tests 17／18：工作區（worktree／整體測試）也是共用資源；多個 B 技術包並行改程式時，主線預設為每包建立綁定同一 base 的隔離 worktree，成果在主線整合進單一候選版並跑完整回歸前只是草稿；否定宣告（不使用／不安裝）不算占用。Claude Code 的落地方式：
 
-- 工作包必填 `[工作區]`（`path:` 絕對路徑、`worktree:` 唯一識別值、`base:` commit／SHA-256）；`scope-overlap.py` 相同 path 或 worktree 判交集、相同 base 可並行，舊工作包缺段 exit 2。只讀或只寫 evidence 的包以自己的 evidence 目錄當工作區，避免 A／C／介面包因共用 canonical 路徑被誤擋。
+- 工作包必填 `[工作區]`（`path:` 絕對路徑、`worktree:` 唯一識別值、`base:` Git 工作區寫提交，非 Git 工作區寫 sha256: 加版本檔的 64 碼小寫雜湊）；`scope-overlap.py` 相同 path 或 worktree 判交集、相同 base 可並行，舊工作包缺段 exit 2。只讀或只寫 evidence 的包以自己的 evidence 目錄當工作區，避免 A／C／介面包因共用 canonical 路徑被誤擋。
 - worktree 由主線 `git worktree add` 預建（登記「主線自做」），不用 Agent 的 `isolation: "worktree"`：它的路徑派工前不存在、無法先過閘。子代理 hook 照擋 `git worktree` 等寫入；`lt-tech-worker-*` 只在 `[工作區] path` 內讀寫與測試。
 - 路徑解析改成以空白與標點切出完整 token（根因：舊 regex 的目錄段不收「.」且沒有結尾邊界），保留 Claude 既有的無目錄檔名、行內註記與 `app/(group)/` 支援。
 - 新增 `sidecar-guard.py`（Codex 版同門檻；工作包列與批次列改按節計數，因 Claude 狀態檔的 id 是 `B-1` 形式）。

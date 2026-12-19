@@ -11,6 +11,8 @@ function validateWait(config,wait){
   }
   if(wait.resumeAt!==undefined)need(Number.isFinite(Date.parse(wait.resumeAt))&&Date.parse(wait.resumeAt)>Date.now(),'Wait resumeAt must be a future, source-backed deadline');
   need(wait.kind==='user_approval'||wait.conditions.length||wait.resumeAt,'External wait needs an observable result or deadline');
+  if(wait.upstream!==undefined)need(wait.kind==='external_result'&&Array.isArray(wait.upstream)&&wait.upstream.length&&
+    wait.upstream.every(id=>typeof id==='string'&&/^[a-zA-Z0-9_-]+$/.test(id)),'upstream 請列上游執行線 ID');
   if(wait.dependsOn!==undefined){
     need(wait.kind==='user_approval'&&Array.isArray(wait.dependsOn),'dependsOn belongs to a user_approval wait and must be a list');
     for(const item of wait.dependsOn)need(item&&[item.id,item.pendingKey,item.reason].every(value=>typeof value==='string'&&value.trim()),
@@ -22,6 +24,7 @@ function validateWait(config,wait){
 // still 7.2 hours behind questions for Jay. An approval wait silences the idle and hourly reviews only when nothing is
 // ready and every open criterion is named in dependsOn against a pending item that is still open; otherwise those
 // reviews fire as usual. A run without an acceptance table cannot be compared and keeps the earlier behaviour.
+// The caller passes the acceptance as counted (acceptance-audit counted): in a V4 run an executor's own PASS stays open.
 function silencesIdle(wait,snapshot,openKeys){
   if(wait?.kind!=='user_approval')return false;
   if(!snapshot?.acceptance)return true;
@@ -46,16 +49,43 @@ function remember(state,decision,binding){
 function release(state,wait,reasons,now){
   const review=!reasons.every(reason=>reason==='executor_activity');
   delete state.checkedWait;
-  state.waitReleased={sources:(wait.conditions||[]).map(c=>c.path),eventId:wait.eventId||null,kind:wait.kind,reasons,at:now,review};
+  state.waitReleased={...(wait.upstreamConflict?{upstream:wait.upstreamConflict}:{}),sources:(wait.conditions||[]).map(c=>c.path),eventId:wait.eventId||null,kind:wait.kind,reasons,at:now,review};
   if(review)state.lastProgressReviewAt=0;
 }
-function unchanged(state,now=Date.now()){
+// Inspect only the declared chain. A changed heartbeat, a running test or a reminder is not a new result.
+function upstream(run,ids){
+  const lanes=require('./lanes.cjs'),schedule=require('./lane-schedule.cjs');
+  const all=lanes.all(run),state=require('./segment-actions.cjs').view(run),rows=[];
+  const queue=[...new Set(ids||[])],visited=new Set();
+  for(const id of queue){
+    if(visited.has(id))continue;
+    visited.add(id);
+    const lane=all.find(l=>l.id===id);
+    if(!lane){rows.push({id,unknown:true});continue;}
+    const info=schedule.facts(lane,state),p=path.join(lane.run,'daemon-state.json');
+    const named=fs.existsSync(p)?JSON.parse(fs.readFileSync(p)).checkedWait?.upstream||[]:[];
+    const next=[...new Set([...named,...info.waits.map(w=>w.upstream).filter(Boolean)])];
+    rows.push({id,seat:schedule.seat(lane),upstream:next,...info});
+    queue.push(...next);
+  }
+  return rows;
+}
+function unchanged(state,now=Date.now(),run){
   const wait=state.checkedWait;if(!wait)return false;
   const reasons=[];
   if(wait.executorMarker!==state.lastExecutorActivityMarker||wait.executorAt!==state.lastExecutorActivityAt)reasons.push('executor_activity');
   if((wait.supervisorMarker||null)!==(state.lastSupervisorInputMarker||null))reasons.push('user_input');
   if(wait.resumeAt&&now>=Date.parse(wait.resumeAt))reasons.push('resume_at');
   try{if(wait.conditions.some(item=>sha(item.path)!==item.sha256))reasons.push('condition_changed');}catch{reasons.push('condition_changed');}
+  if(run&&wait.upstream&&!require('./lane-schedule.cjs').holds(run)){
+    const chain=upstream(run,wait.upstream);
+    const unresolved=chain.filter(i=>i.unknown||i.seat==='yielded'&&(i.returned.length||i.delivered.length)||
+      ['error','needs_reconcile','stopped'].includes(i.phase)&&(i.actionable.length||i.delivered.length));
+    const key=JSON.stringify(unresolved.map(i=>[i.id,i.unknown,i.returned,i.delivered,i.actionable]));
+    if(unresolved.length&&state.lastUpstreamConflict!==key){
+      state.lastUpstreamConflict=key;wait.upstreamConflict=unresolved;reasons.push('upstream_unclaimed');
+    }else if(!unresolved.length)delete state.lastUpstreamConflict;
+  }
   if(!reasons.length)return true;
   release(state,wait,reasons,now);
   return false;
@@ -87,4 +117,4 @@ function observeSupervisorInput(state,detail){
   const human=turn?.items?.filter(item=>item.type==='userMessage'&&!JSON.stringify(item).includes('LONG_TASK_DELIVERY:')).at(-1);
   if(human)state.lastSupervisorInputMarker=human.id||turn.id;
 }
-module.exports={validateWait,silencesIdle,remember,unchanged,logRelease,supervisorInput,observeSupervisorInput};
+module.exports={upstream,validateWait,silencesIdle,remember,unchanged,logRelease,supervisorInput,observeSupervisorInput};
